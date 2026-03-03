@@ -1,0 +1,136 @@
+
+function main(workbook: ExcelScript.Workbook) {
+    // ===== DEMO SETTING - limit number of sheets to create =====
+    const MAX_SHEETS = 3; // Set to 0 or negative for no limit
+    // ============================================================
+
+    // Footer text to add at the end of each sheet
+    const FOOTER_TEXT = " *В случае, если поступающий не использует право на прием без вступительных испытаний, то ему предоставляется право на 100 баллов по предмету, соответствующему олимпиаде, а если предмет не является общеобразовательным предметом, то по общеобразовательному предмету, которым подтверждается соответствующее особое право";
+
+    // Get the source sheet
+    let sourceSheet = workbook.getWorksheet("Лист1");
+    if (!sourceSheet) {
+        console.log("Sheet 'Лист1' not found!");
+        return;
+    }
+
+    // Get used range
+    let usedRange = sourceSheet.getUsedRange();
+    if (!usedRange) {
+        console.log("No data found!");
+        return;
+    }
+
+    let allValues = usedRange.getValues();
+    let totalRows = allValues.length;
+    let totalCols = usedRange.getColumnCount();
+
+    // Header is rows 1-9 (indices 0-8)
+    const HEADER_ROWS = 9;
+
+    // Pre-fetch column widths from source (they're the same for all sheets)
+    let columnWidths: number[] = [];
+    for (let c = 0; c < totalCols; c++) {
+        let col = sourceSheet.getRangeByIndexes(0, c, 1, 1);
+        columnWidths.push(col.getFormat().getColumnWidth());
+    }
+
+    // Pre-fetch header row heights
+    let headerRowHeights: number[] = [];
+    for (let r = 0; r < HEADER_ROWS; r++) {
+        let row = sourceSheet.getRangeByIndexes(r, 0, 1, 1);
+        headerRowHeights.push(row.getFormat().getRowHeight());
+    }
+
+    // Find all section starts (rows with "Направление подготовки")
+    let sections: { startRow: number; name: string }[] = [];
+
+    for (let i = HEADER_ROWS; i < totalRows; i++) {
+        let firstCellValue = String(allValues[i][0] || "").trim();
+        if (firstCellValue.startsWith("Направление подготовки")) {
+            // Extract numbers from the string for sheet name
+            let numbers = firstCellValue.match(/\d+/g);
+            let sheetName = numbers ? numbers.join("_") : `Section_${sections.length + 1}`;
+            
+            // Excel sheet names max 31 chars
+            if (sheetName.length > 31) {
+                sheetName = sheetName.substring(0, 31);
+            }
+
+            sections.push({
+                startRow: i,
+                name: sheetName
+            });
+        }
+    }
+
+    console.log(`Found ${sections.length} sections`);
+
+    // Limit sections for demo if MAX_SHEETS is set
+    let sectionsToProcess = (MAX_SHEETS > 0) ? Math.min(sections.length, MAX_SHEETS) : sections.length;
+
+    // Process each section
+    for (let s = 0; s < sectionsToProcess; s++) {
+        let section = sections[s];
+        let startRow = section.startRow;
+        let endRow = (s < sections.length - 1) ? sections[s + 1].startRow - 1 : totalRows - 1;
+
+        // Check if sheet already exists, delete it
+        let existingSheet = workbook.getWorksheet(section.name);
+        if (existingSheet) {
+            existingSheet.delete();
+        }
+
+        // Create new sheet
+        let newSheet = workbook.addWorksheet(section.name);
+
+        // Set column widths first
+        for (let c = 0; c < totalCols; c++) {
+            let col = newSheet.getRangeByIndexes(0, c, 1, 1);
+            col.getFormat().setColumnWidth(columnWidths[c]);
+        }
+
+        // Copy header (rows 1-9) WITH FORMATTING using copyFrom
+        let headerSourceRange = sourceSheet.getRangeByIndexes(0, 0, HEADER_ROWS, totalCols);
+        let headerDestRange = newSheet.getRangeByIndexes(0, 0, HEADER_ROWS, totalCols);
+        headerDestRange.copyFrom(headerSourceRange, ExcelScript.RangeCopyType.all);
+
+        // Set header row heights
+        for (let r = 0; r < HEADER_ROWS; r++) {
+            let row = newSheet.getRangeByIndexes(r, 0, 1, 1);
+            row.getFormat().setRowHeight(headerRowHeights[r]);
+        }
+
+        // Copy section data WITH FORMATTING using copyFrom
+        let sectionRowCount = endRow - startRow + 1;
+        let sectionSourceRange = sourceSheet.getRangeByIndexes(startRow, 0, sectionRowCount, totalCols);
+        let sectionDestRange = newSheet.getRangeByIndexes(HEADER_ROWS, 0, sectionRowCount, totalCols);
+        sectionDestRange.copyFrom(sectionSourceRange, ExcelScript.RangeCopyType.all);
+
+        // Copy section row heights
+        for (let r = 0; r < sectionRowCount; r++) {
+            let sourceRow = sourceSheet.getRangeByIndexes(startRow + r, 0, 1, 1);
+            let destRow = newSheet.getRangeByIndexes(HEADER_ROWS + r, 0, 1, 1);
+            let rowHeight = sourceRow.getFormat().getRowHeight();
+            if (rowHeight && rowHeight > 0) {
+                destRow.getFormat().setRowHeight(rowHeight);
+            }
+        }
+
+        // Add footer: 1 empty row + footer text row merged A-K
+        let lastDataRow = HEADER_ROWS + sectionRowCount; // This is the empty row
+        let footerRow = lastDataRow + 1; // This is where footer text goes
+
+        // Merge A-K (columns 0-10, 11 columns) for footer row
+        let footerRange = newSheet.getRangeByIndexes(footerRow, 0, 1, 11); // A to K
+        footerRange.merge();
+        footerRange.setValue(FOOTER_TEXT);
+        footerRange.getFormat().setWrapText(true);
+        footerRange.getFormat().setRowHeight(40); // Fixed height for ~2 lines of text
+        footerRange.getFormat().getFont().setItalic(true);
+
+        console.log(`Created sheet '${section.name}' with ${sectionRowCount} data rows`);
+    }
+
+    console.log(`Done! Created ${sectionsToProcess} sheets.`);
+}
