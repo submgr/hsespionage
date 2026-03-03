@@ -11,7 +11,7 @@ module.exports = {
     },
     instances: 1,
     autorestart: true,
-    max_memory_restart: '513M',
+    max_memory_restart: '1013M',
     error_file: './logs/error.log',
     out_file: './logs/output.log',
     merge_logs: true,
