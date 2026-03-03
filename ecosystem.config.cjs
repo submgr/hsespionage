@@ -1,7 +1,7 @@
 module.exports = {
   apps: [{
     name: 'hsespionage',
-    script: '.output/server/index.mjs',
+    script: '.output/server/index.mjs', 
     env: {
       NODE_ENV: 'production',
       PORT: 3000,
@@ -11,7 +11,7 @@ module.exports = {
     },
     instances: 1,
     autorestart: true,
-    max_memory_restart: '512M',
+    max_memory_restart: '513M',
     error_file: './logs/error.log',
     out_file: './logs/output.log',
     merge_logs: true,
