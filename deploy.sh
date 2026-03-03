@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-APP_DIR="/home/deploy/hsejackbox"
+APP_DIR="/home/Game/hsespionage"
 cd "$APP_DIR"
 
 # Fetch latest from remote
