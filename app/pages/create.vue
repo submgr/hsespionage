@@ -214,12 +214,20 @@ onMounted(() => {
               </template>
             </button>
             
-            <NuxtLink 
-              to="/"
-              class="block text-center text-purple-300 hover:text-white text-sm font-bold transition-colors py-2"
-            >
-              ← Назад
-            </NuxtLink>
+            <div class="flex items-center justify-center gap-4 pt-2">
+              <NuxtLink 
+                to="/"
+                class="text-purple-300 hover:text-white text-sm font-bold transition-colors"
+              >
+                ← Назад
+              </NuxtLink>
+              <NuxtLink 
+                to="/simulate"
+                class="text-purple-400/80 hover:text-yellow-300 text-xs font-bold transition-colors"
+              >
+                Simulate 100 players
+              </NuxtLink>
+            </div>
           </div>
         </div>
       </div>
