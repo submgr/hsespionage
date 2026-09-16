@@ -630,6 +630,7 @@ watch(isHostLobby, (on) => {
 
 // Scene-specific state
 const revealedPercentage = ref(0);
+const isPercentageSlammed = ref(false);
 const resultsPhase = ref<'percentage' | 'players' | 'points'>('percentage');
 const revealedPlayerIndex = ref(-1);
 const resultsRevealReady = ref(false);
@@ -950,6 +951,7 @@ function scheduleNextLobbyVoice() {
 const startResultsScene = () => {
   currentScene.value = 'results';
   revealedPercentage.value = 0;
+  isPercentageSlammed.value = false;
   resultsPhase.value = 'percentage';
   revealedPlayerIndex.value = -1;
   resultsRevealReady.value = false;
@@ -1663,20 +1665,24 @@ const revealPointsSequentially = () => {
 };
 
 const animatePercentage = (target: number) => {
-    const duration = 9000; // ~9s to match percentage_reveal.mp3 (9.5s)
-    const start = 0;
+    const duration = 3800; // 3.8s energetic suspense roll synced to percentage_reveal.mp3 build-up
     const startTime = Date.now();
+    isPercentageSlammed.value = false;
     
     const animate = () => {
         const elapsed = Date.now() - startTime;
         const progress = Math.min(elapsed / duration, 1);
         
-        // Easing function for dramatic effect - slow at end
-        const eased = 1 - Math.pow(1 - progress, 4);
-        revealedPercentage.value = Math.round(start + (target - start) * eased);
+        // Easing curve: swift start building suspense up to the target slam
+        const eased = 1 - Math.pow(1 - progress, 3);
+        revealedPercentage.value = Math.min(100, Math.max(0, Math.round(target * eased)));
         
         if (progress < 1) {
             requestAnimationFrame(animate);
+        } else {
+            revealedPercentage.value = target;
+            isPercentageSlammed.value = true;
+            playSfx('points_pop_perfect.mp3', 0.85);
         }
     };
     animate();
@@ -2097,9 +2103,9 @@ const formatPlayerAnswer = (playerId: string) => {
             <span class="font-mono font-black text-base md:text-2xl ml-1 md:ml-2 text-white">{{ game.roomCode }}</span>
           </div>
           
-          <!-- Music Control (host only when mainActivitiesOnlyOnHost) -->
+          <!-- Music Control (when standalone) -->
           <button 
-            v-if="musicStarted && (isHostMode || audioEnabledForPlayers)"
+            v-if="musicStarted && (isHostMode || audioEnabledForPlayers) && (!isHostMode || isHostLobby || currentScene === 'game_intro')"
             @click="toggleMute"
             class="fixed right-4 top-4 z-[40] w-10 h-10 md:w-12 md:h-12 rounded-full bg-black/40 backdrop-blur border-2 border-white/20 flex items-center justify-center hover:bg-white/20 transition-all hover:scale-110"
             :title="isMuted ? 'Включить музыку' : 'Выключить музыку'"
@@ -2109,20 +2115,44 @@ const formatPlayerAnswer = (playerId: string) => {
        </div>
     </header>
 
-      <!-- HOST: Big Join Code Display (Jackbox sticker style) -->
+      <!-- HOST: Clean Broadcast Top Bar ("Полоска сверху" matching demo) -->
       <Transition name="fade">
-        <div v-if="game && isHostMode && !isHostLobby" class="fixed top-4 left-4 z-30 transform -rotate-3">
-          <!-- Simple chunky sticker -->
-          <div class="bg-yellow-400 rounded-2xl p-4 md:p-5 border-[6px] border-black shadow-[8px_8px_0_0_#000]">
-            <div class="text-black text-sm md:text-lg font-black uppercase">Играй на</div>
-            <div class="text-black text-2xl md:text-4xl font-black">hsespionage.ru</div>
-            
-            <div class="mt-3 bg-black rounded-xl p-3 md:p-4">
-              <div class="text-yellow-400 text-xs md:text-sm font-black uppercase text-center mb-1">Код комнаты</div>
-              <div class="text-white text-5xl md:text-7xl lg:text-8xl font-black font-mono text-center tracking-wider">
-                {{ game.roomCode }}
-              </div>
+        <div
+          v-if="game && isHostMode && !isHostLobby && currentScene !== 'game_intro'"
+          class="fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 sm:px-6 py-2.5 bg-[#0b031d]/90 backdrop-blur-md border-b-2 border-white/15 shadow-[0_4px_25px_rgba(0,0,0,0.8)]"
+        >
+          <!-- Left: Live Badge + Site URL -->
+          <div class="flex items-center gap-2.5 sm:gap-3">
+            <div class="flex items-center gap-1.5 bg-red-600 text-white text-[10px] sm:text-xs font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider shadow animate-pulse">
+              <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
+              <span>ЭФИР</span>
             </div>
+            <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-white">
+              <span class="text-purple-300 font-bold uppercase text-[10px] sm:text-xs tracking-wider">Играйте на:</span>
+              <span class="font-mono font-black text-yellow-300 tracking-wider">hsespionage.ru</span>
+            </div>
+          </div>
+
+          <!-- Center: HSE SPIONAGE title (hidden on small screens) -->
+          <div class="hidden md:flex items-center gap-2 text-xs font-black tracking-widest text-white/60 uppercase">
+            <span>🕵️‍♂️ ВШЭШПИОНАЖ</span>
+          </div>
+
+          <!-- Right: Room Code + Sound toggle -->
+          <div class="flex items-center gap-2 sm:gap-3">
+            <div class="flex items-center gap-2 bg-yellow-400 text-black px-3.5 py-1 rounded-xl font-black shadow-[0_2px_0_#000] border-2 border-black">
+              <span class="text-[10px] sm:text-xs tracking-wider uppercase font-black">КОД:</span>
+              <span class="font-mono text-sm sm:text-lg font-black tracking-widest">{{ game.roomCode }}</span>
+            </div>
+
+            <button
+              v-if="musicStarted"
+              @click="toggleMute"
+              class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/50 backdrop-blur border border-white/20 flex items-center justify-center hover:bg-white/20 transition-all hover:scale-105"
+              :title="isMuted ? 'Включить звук' : 'Выключить звук'"
+            >
+              <span class="text-sm sm:text-base emo">{{ isMuted ? '🔇' : '🔊' }}</span>
+            </button>
           </div>
         </div>
       </Transition>
@@ -3087,18 +3117,89 @@ const formatPlayerAnswer = (playerId: string) => {
             <Transition name="reveal">
               <div v-if="resultsRevealReady" class="text-center">
                 
-                <!-- SLIDER: Show percentage -->
+                <!-- SLIDER: Show percentage - Jackbox Vault Gauge Reveal -->
                 <template v-if="game.currentRoundType === 'slider'">
-                  <div class="text-purple-300 text-xl md:text-2xl mb-4 font-bold uppercase tracking-widest">
-                    Правильный ответ
-                  </div>
-                  <div class="relative inline-block">
-                    <div class="text-[8rem] md:text-[12rem] font-black leading-none bg-gradient-to-r from-green-400 via-emerald-400 to-cyan-400 bg-clip-text text-transparent">
-                      {{ revealedPercentage }}%
+                  <div class="flex flex-col items-center justify-center max-w-3xl mx-auto w-full px-4">
+                    
+                    <!-- STAMP / BADGE -->
+                    <div
+                      class="cinematic-round-stamp mb-4 !border-emerald-400 transition-transform duration-300"
+                      :class="{ 'scale-105 shadow-[0_0_25px_rgba(52,211,153,0.8)]': isPercentageSlammed }"
+                    >
+                      <span class="text-emerald-400">★</span>
+                      <span class="cinematic-stamp-text">ПРАВИЛЬНЫЙ ОТВЕТ</span>
+                      <span class="text-emerald-400">★</span>
+                      <div class="cinematic-stamp-sub text-emerald-300">РЕАЛЬНАЯ СТАТИСТИКА</div>
                     </div>
-                    <div class="absolute -inset-8 bg-green-500/20 blur-[60px] rounded-full -z-10 animate-pulse"></div>
+
+                    <!-- HERO PERCENTAGE VAULT CARD -->
+                    <div
+                      class="relative w-full max-w-xl p-6 sm:p-8 rounded-3xl bg-[#170c2e]/95 border-4 border-white/80 shadow-[0_16px_40px_rgba(0,0,0,0.8),0_0_35px_rgba(16,185,129,0.3)] flex flex-col items-center transition-all duration-300"
+                      :class="isPercentageSlammed ? 'scale-100 border-emerald-400 shadow-[0_20px_55px_rgba(0,0,0,0.9),0_0_55px_rgba(16,185,129,0.6)]' : 'scale-[0.98]'"
+                    >
+                      <!-- Pulsing Aura Behind Numbers -->
+                      <div
+                        class="cinematic-icon-aura"
+                        :style="{ background: isPercentageSlammed ? 'radial-gradient(circle, rgba(16,185,129,0.55) 0%, transparent 70%)' : 'radial-gradient(circle, rgba(139,92,246,0.3) 0%, transparent 70%)' }"
+                        aria-hidden="true"
+                      ></div>
+
+                      <!-- Impact Shockwave Ring (when slammed) -->
+                      <div
+                        v-if="isPercentageSlammed"
+                        class="percentage-shockwave"
+                        aria-hidden="true"
+                      ></div>
+
+                      <!-- BIG NUMBER DISPLAY -->
+                      <div class="relative z-10 my-1">
+                        <div
+                          class="percentage-number font-black text-7xl sm:text-9xl md:text-[10.5rem] leading-none tracking-tight transition-transform duration-200"
+                          :class="isPercentageSlammed ? 'text-emerald-300 scale-105' : 'text-yellow-300'"
+                        >
+                          {{ revealedPercentage }}<span class="text-5xl sm:text-7xl md:text-8xl align-top">%</span>
+                        </div>
+                      </div>
+
+                      <!-- 0% - 100% VISUAL ACCURACY GAUGE -->
+                      <div class="w-full mt-6 px-2 sm:px-4">
+                        <!-- Gauge Scale Markers -->
+                        <div class="flex justify-between text-[11px] sm:text-xs font-black text-white/50 mb-1.5 uppercase tracking-wider font-mono">
+                          <span>0%</span>
+                          <span>25%</span>
+                          <span>50%</span>
+                          <span>75%</span>
+                          <span>100%</span>
+                        </div>
+
+                        <!-- Gauge Track -->
+                        <div class="relative w-full h-5 sm:h-6 bg-black/70 rounded-full p-1 border-2 border-white/30 overflow-visible shadow-inner">
+                          <!-- Filled progress bar -->
+                          <div
+                            class="h-full rounded-full transition-all duration-150 bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]"
+                            :style="{ width: `${revealedPercentage}%` }"
+                          ></div>
+
+                          <!-- Glowing target needle marker -->
+                          <div
+                            class="absolute top-1/2 -translate-y-1/2 -ml-3.5 sm:-ml-4 w-7 sm:w-8 h-7 sm:h-8 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_15px_rgba(250,204,21,1)] flex items-center justify-center transition-all duration-150"
+                            :style="{ left: `${revealedPercentage}%` }"
+                          >
+                            <span class="w-2 sm:w-2.5 h-2 sm:h-2.5 bg-black rounded-full"></span>
+                          </div>
+                        </div>
+                      </div>
+
+                    </div>
+
+                    <!-- QUESTION PLAQUE -->
+                    <div class="cinematic-plaque w-full max-w-xl p-4 sm:p-5 mt-5 text-center">
+                      <p class="text-base sm:text-xl font-bold text-white tracking-wide leading-snug drop-shadow">
+                        {{ game.currentQuestion?.text }}
+                      </p>
+                    </div>
+
                   </div>
-                  <p class="text-lg md:text-xl text-purple-200 mt-6 max-w-lg mx-auto px-4">{{ game.currentQuestion?.text }}</p>
                 </template>
                 
                 <!-- HIGHER/LOWER: Staged dramatic reveal -->
@@ -4577,5 +4678,36 @@ body {
 .fact-fade-leave-to {
   opacity: 0;
   transform: translateY(-12px) scale(0.96);
+}
+
+.percentage-number {
+  text-shadow: 
+    0 2px 0 #fff,
+    0 5px 0 #047857,
+    0 9px 0 #064e3b,
+    0 14px 0 #0c041e,
+    0 22px 35px rgba(0, 0, 0, 0.9);
+}
+
+.percentage-shockwave {
+  position: absolute;
+  inset: -12px;
+  border-radius: 32px;
+  border: 4px solid rgba(52, 211, 153, 0.85);
+  pointer-events: none;
+  animation: shockwave-burst 0.9s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+}
+
+@keyframes shockwave-burst {
+  0% {
+    transform: scale(0.95);
+    opacity: 1;
+    border-width: 6px;
+  }
+  100% {
+    transform: scale(1.15);
+    opacity: 0;
+    border-width: 1px;
+  }
 }
 </style>
