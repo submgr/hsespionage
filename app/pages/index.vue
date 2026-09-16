@@ -2274,10 +2274,10 @@ const formatPlayerAnswer = (playerId: string) => {
           @start="startGame"
         />
 
-        <!-- VIEW: GAME INTRO (Pre-match Host & Player Guide) -->
+        <!-- VIEW: GAME INTRO (Host Only) -->
         <Transition name="fade">
           <div
-            v-if="currentScene === 'game_intro'"
+            v-if="currentScene === 'game_intro' && isHostMode"
             class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-between select-none overflow-hidden"
           >
             <!-- Background effects -->
@@ -2496,15 +2496,38 @@ const formatPlayerAnswer = (playerId: string) => {
             <!-- Bottom Indicator Dots -->
             <div class="w-full max-w-md pb-6 px-4 z-30 flex items-center justify-center gap-3">
               <div
-                v-for="p in [1, 2, 3]"
+                v-for="p in [1]"
                 :key="p"
-                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all"
-                :class="gameIntroPart === p ? 'bg-yellow-400 text-black border-yellow-300 font-black scale-105' : 'bg-black/40 text-white/60 border-white/10 font-bold'"
+                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all bg-yellow-400 text-black border-yellow-300 font-black scale-105"
               >
-                <span class="text-xs">ЧАСТЬ {{ p }}</span>
+                <span class="text-xs">ИНСТРУКТАЖ</span>
               </div>
             </div>
 
+          </div>
+        </Transition>
+
+        <!-- PLAYER VIEW: Waiting during game intro (No audio, just wait screen) -->
+        <Transition name="fade">
+          <div
+            v-if="currentScene === 'game_intro' && !isHostMode"
+            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+          >
+            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-yellow-400/40 shadow-2xl">
+              <div class="w-20 h-20 rounded-2xl bg-yellow-400/20 border-2 border-yellow-400/60 flex items-center justify-center text-4xl mb-4 shadow-[0_0_25px_rgba(250,204,21,0.35)] animate-pulse">
+                <span>📺</span>
+              </div>
+              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+                Смотри на экран!
+              </h2>
+              <p class="text-sm font-bold text-purple-200 mb-6">
+                Ведущий знакомит всех с игрой
+              </p>
+              <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/20">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                <span class="text-xs font-black text-white/90 uppercase tracking-wider">Вы в игре • Скоро старт</span>
+              </div>
+            </div>
           </div>
         </Transition>
 
@@ -2531,10 +2554,10 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- VIEW: ROUND INTRO (Cinematic Jackbox Round Reveal) -->
+        <!-- VIEW: ROUND INTRO (Host Only) -->
         <Transition name="fade">
           <div
-            v-if="currentScene === 'round_intro'"
+            v-if="currentScene === 'round_intro' && isHostMode"
             class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-center select-none overflow-hidden"
             :style="{
               '--round-accent': currentRoundTheme.accentColor,
@@ -2770,9 +2793,36 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- VIEW: QUESTION INTRO (Typing animation) -->
+        <!-- PLAYER VIEW: Waiting during round intro -->
         <Transition name="fade">
-          <div v-if="currentScene === 'question_intro'" class="fixed inset-0 z-40 flex flex-col items-center justify-center" style="background: rgba(0,0,0,0.95);">
+          <div
+            v-if="currentScene === 'round_intro' && !isHostMode"
+            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+          >
+            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-white/20 shadow-2xl">
+              <div class="w-20 h-20 rounded-2xl bg-purple-500/20 border-2 border-purple-400/60 flex items-center justify-center text-4xl mb-4 shadow-[0_0_25px_rgba(168,85,247,0.35)] animate-pulse">
+                <span>{{ currentRoundTheme.icon }}</span>
+              </div>
+              <div class="cinematic-round-stamp mb-3 !border-yellow-400 !px-3 !py-1">
+                <span class="cinematic-stamp-text text-xs">{{ currentRoundTheme.numberLabel }}</span>
+              </div>
+              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+                Смотри на экран!
+              </h2>
+              <p class="text-sm font-bold text-purple-200 mb-6">
+                Ведущий объясняет правила раунда
+              </p>
+              <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/20">
+                <span class="w-2 h-2 rounded-full bg-yellow-400 animate-ping"></span>
+                <span class="text-xs font-black text-white/90 uppercase tracking-wider">Приготовьтесь отвечать</span>
+              </div>
+            </div>
+          </div>
+        </Transition>
+
+        <!-- VIEW: QUESTION INTRO (Host Only) -->
+        <Transition name="fade">
+          <div v-if="currentScene === 'question_intro' && isHostMode" class="fixed inset-0 z-40 flex flex-col items-center justify-center" style="background: rgba(0,0,0,0.95);">
             <div class="text-center px-4">
               <div class="font-mono text-green-400 text-2xl md:text-4xl lg:text-5xl mb-6 tracking-wide">
                 <span class="text-purple-500">&gt;</span> {{ typedText }}<span class="animate-pulse text-white">_</span>
@@ -2787,6 +2837,27 @@ const formatPlayerAnswer = (playerId: string) => {
               <div class="w-4 h-4 md:w-5 md:h-5 bg-purple-500 rounded-full animate-bounce" style="animation-delay: 0ms"></div>
               <div class="w-4 h-4 md:w-5 md:h-5 bg-pink-500 rounded-full animate-bounce" style="animation-delay: 150ms"></div>
               <div class="w-4 h-4 md:w-5 md:h-5 bg-cyan-500 rounded-full animate-bounce" style="animation-delay: 300ms"></div>
+            </div>
+          </div>
+        </Transition>
+
+        <!-- PLAYER VIEW: Waiting during question intro -->
+        <Transition name="fade">
+          <div
+            v-if="currentScene === 'question_intro' && !isHostMode"
+            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+          >
+            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-cyan-400/40 shadow-2xl">
+              <div class="text-5xl mb-4 animate-bounce"><span>🎯</span></div>
+              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+                Внимание!
+              </h2>
+              <p class="text-sm font-bold text-cyan-200 mb-4">
+                {{ categoryText || 'Новый вопрос' }}
+              </p>
+              <div class="text-xs font-bold text-purple-300">
+                Приготовьтесь отвечать со смартфона
+              </div>
             </div>
           </div>
         </Transition>
