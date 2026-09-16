@@ -1247,12 +1247,11 @@ const currentRoundTheme = computed(() => {
   }
 });
 
-// Presentation facts to reinforce host voiceover during round intro
+// Presentation facts to reinforce host voiceover during round intro (minimalist, 1-glance reading)
 interface RoundIntroFact {
   tag: string;
   badge: string;
   headline: string;
-  subtext: string;
   icon: string;
   visualType: 'slider' | 'counter' | 'scoring' | 'ab' | 'duel' | 'order' | 'crown';
 }
@@ -1261,26 +1260,23 @@ const ROUND_FACTS: RoundIntroFact[][] = [
   // Round 0: slider (Разведка боем)
   [
     {
-      tag: 'ШАГ 1 • ЧТО ДЕЛАТЬ',
-      badge: 'ОПРОС СТУДЕНТОВ',
-      headline: 'Угадайте, какой процент студентов ответил «ДА»',
-      subtext: 'Вам будут показаны реальные данные опросов студентов Вышки',
+      tag: 'ЦЕЛЬ',
+      badge: 'СЛАЙДЕР',
+      headline: 'Угадайте процент студентов Вышки',
       icon: '🎯',
       visualType: 'slider',
     },
     {
-      tag: 'ШАГ 2 • ФОРМАТ',
+      tag: 'ФОРМАТ',
       badge: '4 ВОПРОСА',
-      headline: 'В этом раунде вас ждут 4 вопроса подряд',
-      subtext: 'Двигайте ползунок на телефоне от 0% до 100% и жмите кнопку',
+      headline: 'Двигайте ползунок на телефоне от 0 до 100%',
       icon: '📱',
       visualType: 'counter',
     },
     {
-      tag: 'ШАГ 3 • СИСТЕМА ОЧКОВ',
-      badge: 'ДО 1000 ОЧКОВ',
-      headline: 'Чем ближе догадка к правде — тем больше очков!',
-      subtext: 'Идеальное попадание в яблочко приносит максимальный балл',
+      tag: 'ОЧКИ',
+      badge: 'ДО 1000 БАЛЛОВ',
+      headline: 'Чем ближе к правде — тем больше очков',
       icon: '⭐',
       visualType: 'scoring',
     },
@@ -1288,26 +1284,23 @@ const ROUND_FACTS: RoundIntroFact[][] = [
   // Round 1: higher_lower (Больше или Меньше?)
   [
     {
-      tag: 'ШАГ 1 • ЧТО ДЕЛАТЬ',
-      badge: 'СРАВНЕНИЕ',
-      headline: 'Определите, где процент студентов ВЫШЕ: А или Б',
-      subtext: 'Два жизненных студенческих факта схлестнутся в поединке',
+      tag: 'ЦЕЛЬ',
+      badge: 'ДУЭЛЬ',
+      headline: 'Где процент выше: в варианте А или Б?',
       icon: '⚖️',
       visualType: 'ab',
     },
     {
-      tag: 'ШАГ 2 • ФОРМАТ',
+      tag: 'ФОРМАТ',
       badge: '2 ДУЭЛИ',
-      headline: 'Всего 2 вопроса — решайте быстро и уверенно',
-      subtext: 'Выбирайте карточку А или Б на экране своего смартфона',
+      headline: 'Всего 2 вопроса — удвоенный риск!',
       icon: '🔥',
       visualType: 'duel',
     },
     {
-      tag: 'ШАГ 3 • СТАВКИ',
-      badge: 'УДВОЕННЫЙ РИСК',
-      headline: 'Очки начисляются только за правильный выбор',
-      subtext: 'Права на ошибку меньше — прислушайтесь к своей интуиции',
+      tag: 'СТАВКИ',
+      badge: 'ДВОЙНОЙ КУШ',
+      headline: 'Очки только за победу в дуэли',
       icon: '⚡',
       visualType: 'scoring',
     },
@@ -1315,26 +1308,23 @@ const ROUND_FACTS: RoundIntroFact[][] = [
   // Round 2: ordering (Тройная угроза / Финал)
   [
     {
-      tag: 'ШАГ 1 • ФИНАЛ',
+      tag: 'ФИНАЛ',
       badge: 'СОРТИРОВКА',
       headline: 'Расставьте 3 факта по убыванию процента',
-      subtext: 'От самого высокого показателя к самому низкому',
       icon: '🪜',
       visualType: 'order',
     },
     {
-      tag: 'ШАГ 2 • ОДИН ШАНС',
+      tag: 'ОДИН ШАНС',
       badge: '1 ВОПРОС',
-      headline: 'Всего один решающий вопрос определит победителя',
-      subtext: 'Перетаскивайте утверждения на телефоне в нужном порядке',
+      headline: 'Всего 1 вопрос определит победителя!',
       icon: '👑',
       visualType: 'crown',
     },
     {
-      tag: 'ШАГ 3 • ГЛАВНЫЙ КУШ',
-      badge: 'СУПЕР-ФИНАЛ',
-      headline: 'Максимальный куш за каждую правильную позицию',
-      subtext: 'Финальный раунд может перевернуть всю таблицу лидеров!',
+      tag: 'СУПЕР-КУШ',
+      badge: 'МАКСИМУМ',
+      headline: 'Куш за каждую точную позицию',
       icon: '🏆',
       visualType: 'scoring',
     },
@@ -1360,7 +1350,7 @@ const startRoundSlideCycle = () => {
   roundSlideTimer = window.setInterval(() => {
     const list = currentRoundFactsList.value;
     currentRoundSlide.value = (currentRoundSlide.value + 1) % list.length;
-  }, 3800);
+  }, 5000);
 };
 
 const stopRoundSlideCycle = () => {
@@ -2659,64 +2649,59 @@ const formatPlayerAnswer = (playerId: string) => {
                     </div>
                   </div>
 
-                  <!-- ACTIVE FACT PRESENTATION CONTENT -->
+                  <!-- ACTIVE FACT PRESENTATION CONTENT (UNCLUTTERED, 1-GLANCE READING) -->
                   <Transition name="fact-fade" mode="out-in">
-                    <div :key="currentRoundSlide" class="py-1">
+                    <div :key="currentRoundSlide" class="py-2 flex flex-col items-center text-center">
                       
-                      <!-- MAIN FACT HEADLINE (e.g. "Угадайте, какой процент студентов ответил 'ДА'") -->
-                      <h2 class="text-xl sm:text-2xl md:text-3xl font-black text-white leading-snug drop-shadow-md">
+                      <!-- MAIN FACT HEADLINE (Clean, punchy, 4-6 words) -->
+                      <h2 class="text-xl sm:text-2xl md:text-3xl font-black text-white leading-snug drop-shadow-md px-2">
                         {{ activeFact.headline }}
                       </h2>
 
-                      <!-- SUBTEXT DETAIL -->
-                      <p class="text-xs sm:text-sm md:text-base text-purple-200/90 font-medium mt-1.5">
-                        {{ activeFact.subtext }}
-                      </p>
-
                       <!-- VISUAL INFOGRAPHIC REINFORCEMENT -->
-                      <div class="mt-3 pt-2.5 border-t border-white/10">
+                      <div class="mt-4 pt-3 border-t border-white/10 w-full flex justify-center">
                         
                         <!-- 1. SLIDER VISUAL -->
-                        <div v-if="activeFact.visualType === 'slider'" class="flex items-center gap-3 max-w-md mx-auto px-3 py-2 bg-black/40 rounded-2xl border border-white/15 shadow-inner">
+                        <div v-if="activeFact.visualType === 'slider'" class="flex items-center gap-3 w-full max-w-sm px-3 py-2 bg-black/40 rounded-2xl border border-white/15 shadow-inner">
                           <span class="text-xs font-mono font-bold text-white/50">0%</span>
-                          <div class="relative flex-1 h-3.5 bg-black/70 rounded-full border border-white/20">
-                            <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full" style="width: 63%;"></div>
-                            <div class="absolute top-1/2 -mt-3.5 -ml-3.5 w-7 h-7 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_12px_rgba(250,204,21,0.8)] flex items-center justify-center text-[10px] font-black text-black" style="left: 63%;">
-                              63%
+                          <div class="relative flex-1 h-3 bg-black/70 rounded-full border border-white/20">
+                            <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full" style="width: 65%;"></div>
+                            <div class="absolute top-1/2 -mt-3 -ml-3 w-6 h-6 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_10px_rgba(250,204,21,0.8)] flex items-center justify-center text-[9px] font-black text-black" style="left: 65%;">
+                              65%
                             </div>
                           </div>
                           <span class="text-xs font-mono font-bold text-white/50">100%</span>
                         </div>
 
                         <!-- 2. COUNTER VISUAL (4 questions) -->
-                        <div v-else-if="activeFact.visualType === 'counter'" class="flex items-center justify-center gap-3">
+                        <div v-else-if="activeFact.visualType === 'counter'" class="flex items-center justify-center gap-2.5">
                           <div
                             v-for="q in 4"
                             :key="q"
-                            class="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-b from-yellow-300 to-amber-500 text-black font-black flex flex-col items-center justify-center border-2 border-white shadow-[0_3px_0_#92400e] text-xs"
+                            class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-b from-yellow-300 to-amber-500 text-black font-black flex flex-col items-center justify-center border-2 border-white shadow-[0_2px_0_#92400e] text-xs"
                           >
-                            <span class="text-[8px] font-bold uppercase tracking-wider leading-none text-black/70">№</span>
-                            <span class="text-sm sm:text-base font-black leading-none">{{ q }}</span>
+                            <span class="text-[7px] font-bold uppercase tracking-wider leading-none text-black/70">№</span>
+                            <span class="text-sm font-black leading-none">{{ q }}</span>
                           </div>
                         </div>
 
                         <!-- 3. AB DUEL VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'ab'" class="flex items-center justify-center gap-3">
-                          <div class="flex-1 max-w-[140px] py-1.5 px-3 rounded-xl bg-blue-600/90 border-2 border-blue-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#1e3a8a]">
+                        <div v-else-if="activeFact.visualType === 'ab'" class="flex items-center justify-center gap-3 w-full max-w-xs">
+                          <div class="flex-1 py-1.5 px-3 rounded-xl bg-blue-600/90 border-2 border-blue-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#1e3a8a]">
                             ВАРИАНТ А
                           </div>
-                          <span class="text-xs font-black text-yellow-300 px-1">VS</span>
-                          <div class="flex-1 max-w-[140px] py-1.5 px-3 rounded-xl bg-amber-600/90 border-2 border-amber-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#78350f]">
+                          <span class="text-xs font-black text-yellow-300">VS</span>
+                          <div class="flex-1 py-1.5 px-3 rounded-xl bg-amber-600/90 border-2 border-amber-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#78350f]">
                             ВАРИАНТ Б
                           </div>
                         </div>
 
                         <!-- 4. DUEL COUNTER (2 questions) -->
-                        <div v-else-if="activeFact.visualType === 'duel'" class="flex items-center justify-center gap-4">
+                        <div v-else-if="activeFact.visualType === 'duel'" class="flex items-center justify-center gap-3">
                           <div
                             v-for="q in 2"
                             :key="q"
-                            class="px-4 py-2 rounded-2xl bg-gradient-to-b from-orange-400 to-red-500 text-white font-black flex items-center gap-2 border-2 border-white shadow-[0_3px_0_#991b1b] text-xs sm:text-sm"
+                            class="px-3.5 py-1.5 rounded-xl bg-gradient-to-b from-orange-400 to-red-500 text-white font-black flex items-center gap-1.5 border-2 border-white shadow-[0_2px_0_#991b1b] text-xs"
                           >
                             <span>🔥</span>
                             <span>ДУЭЛЬ {{ q }}</span>
@@ -2733,21 +2718,17 @@ const formatPlayerAnswer = (playerId: string) => {
                         </div>
 
                         <!-- 6. CROWN / FINAL VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'crown'" class="flex items-center justify-center gap-2">
-                          <span class="text-xl animate-bounce">👑</span>
-                          <span class="text-xs sm:text-sm font-black text-yellow-300 uppercase tracking-wider">
-                            1 Финальный вопрос решает всю игру
-                          </span>
-                          <span class="text-xl animate-bounce" style="animation-delay: 150ms;">👑</span>
+                        <div v-else-if="activeFact.visualType === 'crown'" class="flex items-center justify-center gap-3 py-1">
+                          <span class="text-3xl animate-bounce">👑</span>
+                          <span class="text-2xl animate-pulse">⚔️</span>
+                          <span class="text-3xl animate-bounce" style="animation-delay: 150ms;">👑</span>
                         </div>
 
                         <!-- 7. SCORING BONUS VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'scoring'" class="flex items-center justify-center gap-2">
-                          <span class="text-lg animate-bounce">⭐</span>
-                          <span class="text-xs sm:text-sm font-black text-yellow-300 uppercase tracking-widest bg-black/40 px-3.5 py-1 rounded-full border border-yellow-400/30">
-                            Максимальные баллы за точность
-                          </span>
-                          <span class="text-lg animate-bounce" style="animation-delay: 150ms;">⭐</span>
+                        <div v-else-if="activeFact.visualType === 'scoring'" class="flex items-center justify-center gap-2 py-1">
+                          <span class="text-xl animate-bounce">⭐</span>
+                          <span class="text-xl animate-bounce" style="animation-delay: 100ms;">⭐</span>
+                          <span class="text-xl animate-bounce" style="animation-delay: 200ms;">⭐</span>
                         </div>
 
                       </div>
@@ -4657,7 +4638,7 @@ body {
 
 /* Presentation Stories Progress and Fact Transitions */
 .slide-progress-fill {
-  animation: slideFillAnim 3.8s linear forwards;
+  animation: slideFillAnim 5.0s linear forwards;
 }
 
 @keyframes slideFillAnim {
