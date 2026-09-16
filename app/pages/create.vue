@@ -72,12 +72,12 @@ onMounted(() => {
     <!-- Background Image -->
     <div class="fixed inset-0 z-0 min-h-screen min-w-full">
       <img 
-        src="/images/backgrounds/game_bg.png" 
+        src="/images/backgrounds/host_bg.jpg" 
         alt="" 
-        class="w-full h-full min-w-full min-h-full object-cover object-center"
+        class="w-full h-full min-w-full min-h-full scale-[1.06] object-cover object-center blur-[2px]"
       >
       <div class="absolute inset-0 center-spotlight"></div>
-      <div class="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/50"></div>
+      <div class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
     </div>
     
     <!-- Animated light effects -->
@@ -89,11 +89,17 @@ onMounted(() => {
     <div class="relative z-10 min-h-screen flex flex-col items-center p-4">
       <!-- Header -->
       <header class="w-full flex justify-center items-center max-w-6xl relative">
-        <NuxtLink to="/">
+        <NuxtLink to="/" class="relative inline-flex items-center justify-center">
+          <span
+            class="pointer-events-none absolute left-1/2 top-[58%] z-0 h-[70%] w-[90%] -translate-x-1/2 -translate-y-1/2 rounded-[46%] bg-[#070418]/70 blur-2xl md:blur-3xl"
+            aria-hidden="true"
+          ></span>
           <img 
-            src="/images/graphics/logo_v1.png" 
-            alt="ВШЭшпионаж" 
-            class="h-32 md:h-44 lg:h-56 w-auto max-w-[90vw] object-contain drop-shadow-2xl hover:scale-105 transition-transform"
+            src="~/assets/images/logo.png" 
+            alt="ВШЭшпионаж"
+            width="673"
+            height="475"
+            class="relative z-10 h-44 md:h-44 lg:h-56 w-auto max-w-[96vw] object-contain drop-shadow-2xl hover:scale-105 transition-transform"
           >
         </NuxtLink>
       </header>

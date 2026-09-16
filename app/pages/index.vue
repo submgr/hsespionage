@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import type { GameState, Player, Question, RoundType, QuestionPair, QuestionTriplet, ROUNDS } from '~/server/utils/gameState';
+import { bindDebugRuntime } from '~/debug/registry';
+import { createMockGame } from '~/debug/mockGame';
+import type { ApplySceneOptions, DebugScene } from '~/debug/types';
+import type { AvatarSelection } from '~/utils/avatar';
+import { decodeAvatarSelection, emptySelection, encodeAvatarSelection, selectionFromPreset } from '~/utils/avatar';
+import { gameHasQuestion, useGameFlow } from '~/composables/useGameFlow';
+import HostLobby from '~/components/host/HostLobby.vue';
+
+const QrJoinScanner = defineAsyncComponent(() => import('~/components/player/QrJoinScanner.client.vue'));
 
 const { $socket } = useNuxtApp();
 const socket = $socket;
@@ -69,6 +78,31 @@ import { avataaars } from '@dicebear/collection';
 
 const selectedAvatar = ref('');
 const showAvatarSelect = ref(false);
+const { manifest: avatarManifest, load: loadAvatarManifest } = useAvatarManifest();
+const kitSelection = ref<AvatarSelection | null>(null);
+const isPlayerLobby = computed(() =>
+  !!game.value && game.value.status === 'LOBBY' && !isHostMode.value,
+);
+
+const ensureKitSelection = async () => {
+  const manifest = avatarManifest.value ?? await loadAvatarManifest();
+  if (!kitSelection.value) {
+    const preset = manifest.presets[0];
+    kitSelection.value = preset
+      ? selectionFromPreset(manifest, preset)
+      : emptySelection(manifest);
+  }
+  return manifest;
+};
+
+const randomizeKit = async () => {
+  const manifest = await ensureKitSelection();
+  const presets = manifest.presets;
+  const preset = presets[Math.floor(Math.random() * Math.max(presets.length, 1))];
+  kitSelection.value = preset
+    ? selectionFromPreset(manifest, preset)
+    : emptySelection(manifest);
+};
 
 // Avatar customization options (avataaars style)
 const avatarOptions = ref({
@@ -158,22 +192,443 @@ const guessPercentage = ref(50);
 const hasGuessed = ref(false);
 
 // ============ SCENE SYSTEM ============
-// Only ONE scene active at a time - no overlaps!
-type Scene = 
-  | 'lobby'           // Waiting for players
-  | 'countdown'       // 3, 2, 1, GO!
-  | 'round_intro'     // Show round name/emoji
-  | 'question_intro'  // "База знаний 2.0" typing
-  | 'question'        // Show question + input
-  | 'results'         // Show answers + scores
-  | 'game_over';      // Final standings
-
-const currentScene = ref<Scene>('lobby');
-
-// Scene-specific state
 const countdownNumber = ref(3);
 const typedText = ref('');
 const categoryText = ref('');
+const timerVisible = ref(false);
+
+const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resolve, reject) => {
+  hasGuessed.value = false;
+  timerVisible.value = false;
+  guessPercentage.value = 50;
+  higherLowerChoice.value = null;
+  orderingItems.value = [0, 1, 2];
+  confidenceCenter.value = 50;
+  confidenceWindowSize.value = 20;
+  typedText.value = '';
+  categoryText.value = '';
+  startTypingSound();
+
+  const fail = () => {
+    stopTypingSound();
+    reject(new Error('stale'));
+  };
+
+  const titleText = 'База знаний 2.0';
+  let i = 0;
+  const typeTitle = window.setInterval(() => {
+    if (!isCurrent()) {
+      window.clearInterval(typeTitle);
+      fail();
+      return;
+    }
+    if (i < titleText.length) {
+      typedText.value += titleText[i];
+      i++;
+      return;
+    }
+    window.clearInterval(typeTitle);
+    window.setTimeout(() => {
+      if (!isCurrent()) {
+        fail();
+        return;
+      }
+      const category = game.value?.currentQuestion?.category
+        || (game.value?.currentRoundType === 'higher_lower' ? 'Сравнение'
+          : game.value?.currentRoundType === 'ordering' ? 'Сортировка' : 'Вопрос');
+      let j = 0;
+      const typeCategory = window.setInterval(() => {
+        if (!isCurrent()) {
+          window.clearInterval(typeCategory);
+          fail();
+          return;
+        }
+        if (j < category.length) {
+          categoryText.value += category[j];
+          j++;
+          return;
+        }
+        window.clearInterval(typeCategory);
+        stopTypingSound();
+        window.setTimeout(() => {
+          if (!isCurrent()) {
+            fail();
+            return;
+          }
+          playSfx('question_appear_v2.mp3', 0.8, 4500);
+          window.setTimeout(() => {
+            if (!isCurrent()) {
+              fail();
+              return;
+            }
+            resolve();
+          }, 4000);
+        }, 1500);
+      }, 80);
+    }, 1000);
+  }, 70);
+});
+
+// ============ GAME INTRO GUIDE SYSTEM (3 PARTS) ============
+const gameIntroPart = ref<1 | 2 | 3>(1);
+const introAudioTime = ref(0);
+let gameIntroActiveAudio: HTMLAudioElement | null = null;
+let gameIntroResolve: (() => void) | null = null;
+
+// PART 1 EXACT TIMED FACTS (1 FACT AT A TIME MATCHING NARRATOR TRANSCRIPTION)
+const INTRO_PART1_FACTS = [
+  {
+    tag: 'ДОБРО ПОЖАЛОВАТЬ',
+    title: 'ВШЭШПИОНАЖ',
+    subtitle: 'Добро пожаловать в секретную игру о Вышке',
+    stamp: 'СТАРТ ИГРЫ',
+    icon: '🕵️‍♂️',
+    accentColor: '#fbbf24',
+    glowColor: 'rgba(251, 191, 36, 0.6)',
+  },
+  {
+    tag: 'ГРИФ: СОВЕРШЕННО СЕКРЕТНО',
+    title: 'Официально этой игры не существует...',
+    subtitle: 'Вы никогда о ней не слышали',
+    stamp: 'TOP SECRET',
+    icon: '🕶️',
+    accentColor: '#f43f5e',
+    glowColor: 'rgba(244, 63, 94, 0.7)',
+  },
+  {
+    tag: 'А НЕОФИЦИАЛЬНО...',
+    title: '...Вы уже слишком много знаете.',
+    subtitle: 'Пути назад нет — агенты уже в сборе!',
+    stamp: 'РАССЕКРЕЧЕНО',
+    icon: '🤫',
+    accentColor: '#ec4899',
+    glowColor: 'rgba(236, 72, 153, 0.7)',
+  },
+  {
+    tag: 'УНИВЕРСИТЕТСКИЙ АРХИВ',
+    title: 'Факты, слухи и подозрительно точные проценты',
+    subtitle: 'В архиве собрана вся тайная статистика о студентах',
+    stamp: 'АРХИВ ДАННЫХ',
+    icon: '📊',
+    accentColor: '#38bdf8',
+    glowColor: 'rgba(56, 189, 248, 0.6)',
+  },
+  {
+    tag: 'ВАША ЗАДАЧА',
+    title: 'Что здесь правда о студентах Вышки?..',
+    subtitle: 'Сможете ли вы отличить реальность от блефа?',
+    stamp: 'МИССИЯ',
+    icon: '🎯',
+    accentColor: '#34d399',
+    glowColor: 'rgba(52, 211, 153, 0.6)',
+  },
+  {
+    tag: 'ФЕЙК ИЛИ ФАКТ?',
+    title: '...А что кто-то уверенно придумал 5 минут назад?',
+    subtitle: 'Вычисляйте выдумки, делайте ставки и побеждайте!',
+    stamp: 'ЧИСТЫЙ БЛЕФ',
+    icon: '🤔',
+    accentColor: '#a855f7',
+    glowColor: 'rgba(168, 85, 247, 0.7)',
+  },
+];
+
+const currentPart1FactIndex = computed(() => {
+  const t = introAudioTime.value;
+  if (t < 6.0) return 0;   // 00:01 - 00:06
+  if (t < 12.0) return 1;  // 00:06 - 00:12
+  if (t < 15.0) return 2;  // 00:12 - 00:15
+  if (t < 22.0) return 3;  // 00:15 - 00:22
+  if (t < 28.0) return 4;  // 00:22 - 00:28
+  return 5;                // 00:28 - 00:33
+});
+
+const currentPart1Fact = computed(() => {
+  return INTRO_PART1_FACTS[currentPart1FactIndex.value] || INTRO_PART1_FACTS[0];
+});
+
+const stopGameIntroAudio = () => {
+  if (gameIntroActiveAudio) {
+    try {
+      gameIntroActiveAudio.pause();
+      gameIntroActiveAudio.currentTime = 0;
+    } catch {}
+    gameIntroActiveAudio = null;
+  }
+};
+
+const skipGameIntro = () => {
+  stopGameIntroAudio();
+  if (gameIntroResolve) {
+    const res = gameIntroResolve;
+    gameIntroResolve = null;
+    res();
+  }
+};
+
+const playIntroAudioPart = (src: string, maxDurationMs: number, isCurrent: () => boolean): Promise<void> => {
+  introAudioTime.value = 0;
+  return new Promise<void>((resolve) => {
+    if (!isCurrent()) {
+      resolve();
+      return;
+    }
+
+    let ticker: number | null = null;
+    const startTicker = () => {
+      if (ticker) clearInterval(ticker);
+      ticker = window.setInterval(() => {
+        introAudioTime.value += 0.2;
+      }, 200);
+    };
+
+    let resolved = false;
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      if (ticker) {
+        clearInterval(ticker);
+        ticker = null;
+      }
+      if (gameIntroActiveAudio) {
+        gameIntroActiveAudio = null;
+      }
+      resolve();
+    };
+
+    if (!isHostMode.value || isMuted.value) {
+      startTicker();
+      const waitTimer = window.setTimeout(() => {
+        finish();
+      }, maxDurationMs);
+
+      gameIntroResolve = () => {
+        clearTimeout(waitTimer);
+        finish();
+      };
+      return;
+    }
+
+    stopGameIntroAudio();
+    const audio = new Audio(src);
+    audio.volume = 0.95;
+    gameIntroActiveAudio = audio;
+
+    audio.ontimeupdate = () => {
+      introAudioTime.value = audio.currentTime;
+    };
+
+    audio.onloadedmetadata = () => {
+      const durMs = Math.round((audio.duration || 10) * 1000) + 500;
+      duckMusic(durMs);
+    };
+    duckMusic(maxDurationMs);
+
+    gameIntroResolve = () => {
+      try {
+        audio.pause();
+      } catch {}
+      finish();
+    };
+
+    audio.onended = finish;
+    audio.onerror = finish;
+
+    audio.play().catch(() => {
+      startTicker();
+      window.setTimeout(finish, maxDurationMs);
+    });
+  });
+};
+
+const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
+  stopHostVoice();
+  gameIntroPart.value = 1;
+
+  try {
+    // PART 1 ONLY FOR DEMO (per request: "do that for first pt only for demo")
+    gameIntroPart.value = 1;
+    await playIntroAudioPart('/audio/voice/intro/Intro_GameAbstract_p1.mp3', 33000, isCurrent);
+    if (!isCurrent()) return;
+  } finally {
+    stopGameIntroAudio();
+    gameIntroResolve = null;
+  }
+};
+
+const flow = useGameFlow({
+  playGameIntro,
+  onCountdownTick: (n) => {
+    countdownNumber.value = n;
+    if (n === 3) {
+      duckMusic(8000);
+      playSfx('game_start.mp3', 0.9);
+    }
+  },
+  playQuestionIntro,
+  onEnterQuestion: () => {
+    if (isHostMode.value && game.value?.roomCode) {
+      socket.emit('start-round-questions', game.value.roomCode);
+    }
+    timerVisible.value = false;
+    resetPlayerBgClip();
+    window.setTimeout(() => { timerVisible.value = true; }, 3000);
+  },
+  onEnterResults: () => startResultsScene(),
+});
+const currentScene = flow.scene;
+
+const canEnterQuestion = () => gameHasQuestion(game.value) || previewActive.value;
+
+const { previewActive, tapLogo, unlock, toggle: toggleDebug } = useDebug();
+let debugKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+
+const isPlayerScreen = computed(() => !isHostMode.value);
+const isHostLobby = computed(() => isHostMode.value && game.value?.status === 'LOBBY');
+const isPlayerLiveBg = computed(() =>
+  isPlayerScreen.value
+  && !!game.value
+  && game.value.status !== 'LOBBY'
+  && currentScene.value !== 'lobby',
+);
+const isPlayerSliderHud = computed(() =>
+  isPlayerScreen.value
+  && game.value?.currentRoundType === 'slider'
+  && (currentScene.value === 'question' || currentScene.value === 'results')
+  && (!!game.value?.currentQuestion || currentScene.value === 'results'),
+);
+const isPlayerSliderQuestion = computed(() => isPlayerSliderHud.value);
+const backgroundSrc = computed(() => {
+  if (!game.value) return '/images/backgrounds/home_bg.jpg';
+  if (isPlayerScreen.value) return '/images/backgrounds/player_bg.jpg';
+  if (isHostLobby.value) return '/images/backgrounds/host_lobby_bg.jpg';
+  return '/images/backgrounds/host_bg.jpg';
+});
+const playerQuestionChips = computed(() =>
+  (game.value?.players ?? []).map((player) => ({
+    id: player.id,
+    name: player.name,
+    avatar: player.avatar,
+  }))
+);
+
+type PlayerBgClip = 'idle' | 'submit' | 'wait';
+const playerBgClip = ref<PlayerBgClip>('idle');
+const playerIdleVideo = ref<HTMLVideoElement | null>(null);
+const playerSubmitVideo = ref<HTMLVideoElement | null>(null);
+const playerWaitVideo = ref<HTMLVideoElement | null>(null);
+type HostLobbyClip = 'idle' | 'idle2' | 'overlay';
+const hostLobbyClip = ref<HostLobbyClip>('idle');
+const hostLobbyIdleVideo = ref<HTMLVideoElement | null>(null);
+const hostLobbyIdle2Video = ref<HTMLVideoElement | null>(null);
+const hostLobbyOverlayVideo = ref<HTMLVideoElement | null>(null);
+const hostLobbyVideos = {
+  idle: hostLobbyIdleVideo,
+  idle2: hostLobbyIdle2Video,
+  overlay: hostLobbyOverlayVideo,
+} as const;
+const hostLobbyNext: Record<HostLobbyClip, HostLobbyClip> = {
+  idle: 'idle2',
+  idle2: 'overlay',
+  overlay: 'idle',
+};
+
+const resetPlayerBgClip = () => {
+  playerBgClip.value = 'idle';
+  playerSubmitVideo.value?.pause();
+  playerWaitVideo.value?.pause();
+  playerIdleVideo.value?.play().catch(() => {});
+};
+
+const waitForVideoFrame = (el: HTMLVideoElement) => new Promise<void>((resolve) => {
+  const rvfc = (el as HTMLVideoElement & {
+    requestVideoFrameCallback?: (cb: () => void) => void;
+  }).requestVideoFrameCallback;
+  if (typeof rvfc === 'function') {
+    rvfc.call(el, () => resolve());
+    window.setTimeout(() => resolve(), 250);
+    return;
+  }
+  if (el.readyState >= 2 && !el.paused) {
+    resolve();
+    return;
+  }
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    el.removeEventListener('playing', done);
+    el.removeEventListener('timeupdate', done);
+    resolve();
+  };
+  el.addEventListener('playing', done, { once: true });
+  el.addEventListener('timeupdate', done, { once: true });
+  window.setTimeout(done, 250);
+});
+
+const playStackedClip = async (
+  next: Exclude<PlayerBgClip, 'idle'>,
+  el: HTMLVideoElement | null,
+) => {
+  if (!el) {
+    playerBgClip.value = next;
+    return;
+  }
+  try {
+    if (el.currentTime > 0.04) el.currentTime = 0;
+    await el.play();
+    await waitForVideoFrame(el);
+  } catch {
+    // Autoplay can fail; still switch so the clip is visible.
+  }
+  playerBgClip.value = next;
+  if (next !== 'idle') playerIdleVideo.value?.pause();
+  if (next === 'wait') playerSubmitVideo.value?.pause();
+};
+
+const playPlayerSubmitClip = () => {
+  if (!isPlayerSliderQuestion.value) return;
+  playStackedClip('submit', playerSubmitVideo.value);
+};
+
+const playPlayerWaitClip = () => {
+  playStackedClip('wait', playerWaitVideo.value);
+};
+
+watch(isPlayerSliderQuestion, (on) => {
+  if (!on || !hasGuessed.value) resetPlayerBgClip();
+});
+
+const playHostLobbyClip = async (next: HostLobbyClip) => {
+  const el = hostLobbyVideos[next].value;
+  if (el) {
+    try {
+      if (el.currentTime > 0.04) el.currentTime = 0;
+      await el.play();
+    } catch {
+      // Autoplay can fail on first paint; poster stays visible.
+    }
+  }
+  (Object.keys(hostLobbyVideos) as HostLobbyClip[]).forEach((key) => {
+    if (key !== next) hostLobbyVideos[key].value?.pause();
+  });
+  hostLobbyClip.value = next;
+};
+
+watch(isHostLobby, (on) => {
+  if (on) {
+    void playHostLobbyClip('idle');
+    scheduleNextLobbyVoice();
+    return;
+  }
+  (Object.keys(hostLobbyVideos) as HostLobbyClip[]).forEach((key) => {
+    hostLobbyVideos[key].value?.pause();
+  });
+  hostLobbyClip.value = 'idle';
+  stopHostVoice();
+});
+
+// Scene-specific state
 const revealedPercentage = ref(0);
 const resultsPhase = ref<'percentage' | 'players' | 'points'>('percentage');
 const revealedPlayerIndex = ref(-1);
@@ -338,104 +793,158 @@ const stopTypingSound = () => {
   }
 };
 
-// ============ SCENE TRANSITIONS ============
+// ============================================
+// JACKBOX HOST VOICE LINES SYSTEM (HOST ONLY)
+// ============================================
 
-// Scene 1: Start countdown (3, 2, 1, GO!)
-const startCountdownScene = () => {
-  currentScene.value = 'countdown';
-  countdownNumber.value = 3;
-  duckMusic(8000);
-  playSfx('game_start.mp3', 0.9);
-  
-  setTimeout(() => {
-    countdownNumber.value = 2;
-    setTimeout(() => {
-      countdownNumber.value = 1;
-      setTimeout(() => {
-        countdownNumber.value = 0; // GO!
-        setTimeout(() => {
-          // After GO!, show round intro
-          startRoundIntroScene();
-        }, 1500);
-      }, 1000);
-    }, 1000);
-  }, 1000);
-};
+const LOBBY_ONJOIN_FILES = [
+  '/audio/voice/lobby/LOBBY_ONJOIN1.mp3',
+  '/audio/voice/lobby/LOBBY_ONJOIN2.mp3',
+  '/audio/voice/lobby/LOBBY_ONJOIN3.mp3',
+];
 
-// Scene 2: Show round intro
-const startRoundIntroScene = () => {
-  currentScene.value = 'round_intro';
-  // Auto-advance after 4 seconds
-  setTimeout(() => {
-    startQuestionIntroScene();
-  }, 4000);
-};
+const LOBBY_RANDOM_FILES = [
+  '/audio/voice/lobby/LOBBY_RANDOM.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM2.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM3.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM4.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM5.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM6.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM7.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM8.mp3',
+  '/audio/voice/lobby/LOBBY_RANDOM9.mp3',
+];
 
-// Scene 3: Question intro (typing animation)
-const startQuestionIntroScene = () => {
-  currentScene.value = 'question_intro';
-  hasGuessed.value = false;
-  timerVisible.value = false; // Hide timer during intro
-  
-  // Reset all round-specific inputs
-  guessPercentage.value = 50;
-  higherLowerChoice.value = null;
-  orderingItems.value = [0, 1, 2];
-  confidenceCenter.value = 50;
-  confidenceWindowSize.value = 20;
-  
-  typedText.value = '';
-  categoryText.value = '';
-  
-  startTypingSound();
-  
-  const titleText = 'База знаний 2.0';
-  let i = 0;
-  const typeTitle = setInterval(() => {
-    if (i < titleText.length) {
-      typedText.value += titleText[i];
-      i++;
-    } else {
-      clearInterval(typeTitle);
-      setTimeout(() => {
-        const category = game.value?.currentQuestion?.category || 
-                        (game.value?.currentRoundType === 'higher_lower' ? 'Сравнение' : 
-                         game.value?.currentRoundType === 'ordering' ? 'Сортировка' : 'Вопрос');
-        let j = 0;
-        const typeCategory = setInterval(() => {
-          if (j < category.length) {
-            categoryText.value += category[j];
-            j++;
-          } else {
-            clearInterval(typeCategory);
-            stopTypingSound();
-            // Pause, then show question (question_appear_v2.mp3 is 4s long)
-            setTimeout(() => {
-              playSfx('question_appear_v2.mp3', 0.8, 4500);
-              setTimeout(() => {
-                startQuestionScene();
-              }, 4000);
-            }, 1500);
-          }
-        }, 80);
-      }, 1000);
+// Active voice line playback reference
+let currentVoiceAudio: HTMLAudioElement | null = null;
+let lobbyVoiceTimer: ReturnType<typeof setTimeout> | null = null;
+let onJoinDelayTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Shuffle bags to avoid repeating the same phrase until all have played
+let onJoinBag: string[] = [];
+let randomLobbyBag: string[] = [];
+
+function getNextVoiceTrack(pool: string[], bag: string[]): { track: string; updatedBag: string[] } {
+  if (bag.length === 0) {
+    bag = [...pool].sort(() => Math.random() - 0.5);
+  }
+  const track = bag.pop() || pool[0];
+  return { track, updatedBag: bag };
+}
+
+function stopHostVoice() {
+  if (currentVoiceAudio) {
+    try {
+      currentVoiceAudio.pause();
+      currentVoiceAudio.currentTime = 0;
+    } catch {}
+    currentVoiceAudio = null;
+  }
+  if (lobbyVoiceTimer) {
+    clearTimeout(lobbyVoiceTimer);
+    lobbyVoiceTimer = null;
+  }
+  if (onJoinDelayTimer) {
+    clearTimeout(onJoinDelayTimer);
+    onJoinDelayTimer = null;
+  }
+}
+
+function playHostVoice(src: string, volume: number = 0.95): Promise<void> {
+  return new Promise((resolve) => {
+    // Only host plays voice lines
+    if (!isHostMode.value || isMuted.value) {
+      resolve();
+      return;
     }
-  }, 70);
-};
 
-// Scene 4: Show question (timer starts after 3s delay)
-const timerVisible = ref(false);
+    // Stop previous voice line if still active
+    if (currentVoiceAudio) {
+      try {
+        currentVoiceAudio.pause();
+      } catch {}
+      currentVoiceAudio = null;
+    }
 
-const startQuestionScene = () => {
-  currentScene.value = 'question';
-  timerVisible.value = false; // Hide timer initially
-  
-  // Show timer after 3 seconds
-  setTimeout(() => {
-    timerVisible.value = true;
-  }, 3000);
-};
+    const audio = new Audio(src);
+    audio.volume = volume;
+    currentVoiceAudio = audio;
 
+    // Duck background music for the duration of the voice line
+    audio.onloadedmetadata = () => {
+      const durMs = Math.round((audio.duration || 9) * 1000) + 800;
+      duckMusic(durMs);
+    };
+
+    // Safe fallback duck if metadata delay
+    duckMusic(10000);
+
+    const onFinish = () => {
+      if (currentVoiceAudio === audio) {
+        currentVoiceAudio = null;
+      }
+      resolve();
+    };
+
+    audio.onended = onFinish;
+    audio.onerror = onFinish;
+
+    audio.play().catch(() => {
+      onFinish();
+    });
+  });
+}
+
+// Play a random on-join voice phrase
+function triggerOnJoinVoice() {
+  if (!isHostMode.value || isMuted.value) return;
+
+  // Clear pending idle timer so it doesn't collide
+  if (lobbyVoiceTimer) {
+    clearTimeout(lobbyVoiceTimer);
+    lobbyVoiceTimer = null;
+  }
+
+  // Small natural delay so it plays right after the join chime
+  if (onJoinDelayTimer) clearTimeout(onJoinDelayTimer);
+  onJoinDelayTimer = setTimeout(() => {
+    const { track, updatedBag } = getNextVoiceTrack(LOBBY_ONJOIN_FILES, onJoinBag);
+    onJoinBag = updatedBag;
+    void playHostVoice(track).then(() => {
+      scheduleNextLobbyVoice();
+    });
+  }, 450);
+}
+
+// Schedule random Jackbox host banter in lobby
+function scheduleNextLobbyVoice() {
+  if (lobbyVoiceTimer) {
+    clearTimeout(lobbyVoiceTimer);
+    lobbyVoiceTimer = null;
+  }
+
+  if (!isHostLobby.value || isMuted.value) return;
+
+  // Random interval between 18 and 30 seconds
+  const delayMs = Math.floor(Math.random() * 12000) + 18000;
+  lobbyVoiceTimer = setTimeout(() => {
+    if (!isHostLobby.value || isMuted.value) return;
+
+    // Don't play if another voice line is currently playing
+    if (currentVoiceAudio && !currentVoiceAudio.paused) {
+      scheduleNextLobbyVoice();
+      return;
+    }
+
+    const { track, updatedBag } = getNextVoiceTrack(LOBBY_RANDOM_FILES, randomLobbyBag);
+    randomLobbyBag = updatedBag;
+    void playHostVoice(track).then(() => {
+      scheduleNextLobbyVoice();
+    });
+  }, delayMs);
+}
+
+// Scene: results reveal (presentation only; flow.go already set the scene)
 // Scene 5: Show results
 // percentage_reveal.mp3 is 9.5s — the answer reveal phase should last ~9.5s total
 const startResultsScene = () => {
@@ -505,21 +1014,173 @@ const startResultsScene = () => {
   }, 1500);
 };
 
-// Legacy compatibility
-const startQuestionIntro = (gameData: GameState) => {
-  startQuestionIntroScene();
-};
-
 // Watch game state to switch music
 watch(() => game.value?.status, (newStatus, oldStatus) => {
   if (!musicStarted.value) return;
   
-  if (newStatus === 'PLAYING') {
-    playTrack('intense');
-  } else if (newStatus === 'LOBBY' || newStatus === 'ROUND_RESULTS' || newStatus === 'GAME_OVER' || !newStatus) {
-    playTrack('lobby');
-  }
+    if (newStatus === 'PLAYING') {
+      playTrack('intense');
+    } else if (newStatus === 'LOBBY' || newStatus === 'ROUND_RESULTS' || newStatus === 'GAME_OVER' || !newStatus) {
+      playTrack('lobby');
+    }
 });
+
+const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
+  const roundType = opts?.roundType ?? 'slider';
+  const play = opts?.play ?? false;
+  flow.cancel();
+
+  if (scene === 'landing') {
+    previewActive.value = false;
+    game.value = null;
+    currentScene.value = 'lobby';
+    hasGuessed.value = false;
+    showAvatarSelect.value = false;
+    return;
+  }
+
+  if (scene === 'skin') {
+    previewActive.value = true;
+    isHostMode.value = false;
+    showAvatarSelect.value = false;
+    const mock = createMockGame(roundType);
+    mock.status = 'LOBBY';
+    mock.answers = {};
+    game.value = mock;
+    currentPlayerId.value = 'p3';
+    currentScene.value = 'lobby';
+    if (!name.value) name.value = mock.players.find(p => p.id === 'p3')?.name || 'Игрок';
+    void loadAvatarManifest().then((manifest) => {
+      const raw = mock.players.find(p => p.id === 'p3')?.avatar;
+      kitSelection.value = decodeAvatarSelection(raw, manifest);
+    }).catch(() => {});
+    return;
+  }
+
+  previewActive.value = true;
+  showAvatarSelect.value = false;
+  const mock = createMockGame(roundType);
+  currentPlayerId.value = isHostMode.value ? 'host-debug' : 'p3';
+
+  const freezeQuestionIntro = () => {
+    mock.status = 'PLAYING';
+    game.value = mock;
+    currentScene.value = 'question_intro';
+    typedText.value = 'База знаний 2.0';
+    categoryText.value = mock.currentQuestion?.category || 'Вопрос';
+  };
+
+  const freezeQuestion = () => {
+    mock.status = 'PLAYING';
+    if (!isHostMode.value) {
+      delete mock.answers[currentPlayerId.value];
+    }
+    game.value = mock;
+    currentScene.value = 'question';
+    timerVisible.value = true;
+    timer.value = mock.timer;
+    hasGuessed.value = false;
+    guessPercentage.value = 50;
+    higherLowerChoice.value = null;
+    orderingItems.value = [0, 1, 2];
+    resetPlayerBgClip();
+  };
+
+  const freezeResults = () => {
+    mock.status = 'ROUND_RESULTS';
+    game.value = mock;
+    currentScene.value = 'results';
+    hasGuessed.value = true;
+    guessPercentage.value = typeof mock.answers[currentPlayerId.value] === 'number'
+      ? (mock.answers[currentPlayerId.value] as number)
+      : 50;
+    resultsRevealReady.value = true;
+    resultsPhase.value = 'players';
+    revealedPlayerIndex.value = mock.players.length - 1;
+    revealedPercentage.value = mock.currentQuestion?.correctPercentage || 53;
+    hlRevealPhase.value = 'winner';
+    orderRevealIndex.value = 2;
+    showPointsFor.value = [];
+    showFinalScoreFor.value = mock.players.map(p => p.id);
+  };
+
+  switch (scene) {
+    case 'lobby':
+      mock.status = 'LOBBY';
+      mock.answers = {};
+      game.value = mock;
+      currentScene.value = 'lobby';
+      break;
+    case 'game_intro':
+      mock.status = 'ROUND_INTRO';
+      game.value = mock;
+      currentScene.value = 'game_intro';
+      gameIntroPart.value = 1;
+      if (play) {
+        void playGameIntro(() => currentScene.value === 'game_intro');
+      }
+      break;
+    case 'countdown':
+      mock.status = 'ROUND_INTRO';
+      game.value = mock;
+      if (play) void flow.playSequence('openRound', canEnterQuestion);
+      else {
+        currentScene.value = 'countdown';
+        countdownNumber.value = 3;
+      }
+      break;
+    case 'round_intro':
+      mock.status = 'ROUND_INTRO';
+      game.value = mock;
+      currentScene.value = 'round_intro';
+      timer.value = mock.timer;
+      startRoundSlideCycle();
+      if (play) void flow.playSequence('nextRound', canEnterQuestion);
+      break;
+    case 'question_intro':
+      if (play) {
+        mock.status = 'PLAYING';
+        game.value = mock;
+        void flow.playSequence('nextQuestion', canEnterQuestion);
+      } else {
+        freezeQuestionIntro();
+      }
+      break;
+    case 'question':
+      freezeQuestion();
+      break;
+    case 'results':
+      if (play) {
+        mock.status = 'ROUND_RESULTS';
+        game.value = mock;
+        startResultsScene();
+      } else {
+        freezeResults();
+      }
+      break;
+    case 'game_over':
+      mock.status = 'GAME_OVER';
+      game.value = mock;
+      currentScene.value = 'game_over';
+      break;
+  }
+};
+
+const setDebugHostView = (isHost: boolean) => {
+  isHostMode.value = isHost;
+  if (previewActive.value && game.value) {
+    currentPlayerId.value = isHost ? 'host-debug' : 'p3';
+  }
+};
+
+const exitDebugPreview = () => {
+  flow.go('lobby');
+  previewActive.value = false;
+  game.value = null;
+  isHostMode.value = false;
+  hasGuessed.value = false;
+  showAvatarSelect.value = false;
+};
 
 const myPlayer = computed(() => {
     return game.value?.players.find((p: Player) => p.id === currentPlayerId.value);
@@ -541,6 +1202,199 @@ const currentRoundInfo = computed(() => {
   return ROUND_INFO[game.value.currentRound ?? 0] ?? ROUND_INFO[0];
 });
 
+const currentRoundTheme = computed(() => {
+  const roundIdx = game.value?.currentRound ?? 0;
+  switch (roundIdx) {
+    case 0:
+      return {
+        numberLabel: 'РАУНД 1',
+        subtitle: 'РАЗМИНКА И ИНТУИЦИЯ',
+        gradient: 'from-emerald-400 via-teal-300 to-cyan-400',
+        titleColor: '#34d399',
+        accentColor: '#10b981',
+        shadowColor: '#064e3b',
+        glowColor: 'rgba(16, 185, 129, 0.7)',
+        icon: '🎯',
+        typeLabel: 'ОЦЕНКА ПРОЦЕНТА',
+      };
+    case 1:
+      return {
+        numberLabel: 'РАУНД 2',
+        subtitle: 'БИТВА ФАКТОВ',
+        gradient: 'from-amber-300 via-yellow-300 to-orange-400',
+        titleColor: '#fbbf24',
+        accentColor: '#f59e0b',
+        shadowColor: '#78350f',
+        glowColor: 'rgba(245, 158, 11, 0.7)',
+        icon: '⚖️',
+        typeLabel: 'СРАВНЕНИЕ ВЫБОРОК',
+      };
+    case 2:
+    default:
+      return {
+        numberLabel: 'ФИНАЛ',
+        subtitle: 'РЕШАЮЩАЯ СХВАТКА',
+        gradient: 'from-rose-400 via-pink-400 to-red-500',
+        titleColor: '#f43f5e',
+        accentColor: '#e11d48',
+        shadowColor: '#881337',
+        glowColor: 'rgba(244, 63, 94, 0.8)',
+        icon: '💥',
+        typeLabel: 'РАССТАНОВКА ПО ПОРЯДКУ',
+      };
+  }
+});
+
+// Presentation facts to reinforce host voiceover during round intro
+interface RoundIntroFact {
+  tag: string;
+  badge: string;
+  headline: string;
+  subtext: string;
+  icon: string;
+  visualType: 'slider' | 'counter' | 'scoring' | 'ab' | 'duel' | 'order' | 'crown';
+}
+
+const ROUND_FACTS: RoundIntroFact[][] = [
+  // Round 0: slider (Разведка боем)
+  [
+    {
+      tag: 'ШАГ 1 • ЧТО ДЕЛАТЬ',
+      badge: 'ОПРОС СТУДЕНТОВ',
+      headline: 'Угадайте, какой процент студентов ответил «ДА»',
+      subtext: 'Вам будут показаны реальные данные опросов студентов Вышки',
+      icon: '🎯',
+      visualType: 'slider',
+    },
+    {
+      tag: 'ШАГ 2 • ФОРМАТ',
+      badge: '4 ВОПРОСА',
+      headline: 'В этом раунде вас ждут 4 вопроса подряд',
+      subtext: 'Двигайте ползунок на телефоне от 0% до 100% и жмите кнопку',
+      icon: '📱',
+      visualType: 'counter',
+    },
+    {
+      tag: 'ШАГ 3 • СИСТЕМА ОЧКОВ',
+      badge: 'ДО 1000 ОЧКОВ',
+      headline: 'Чем ближе догадка к правде — тем больше очков!',
+      subtext: 'Идеальное попадание в яблочко приносит максимальный балл',
+      icon: '⭐',
+      visualType: 'scoring',
+    },
+  ],
+  // Round 1: higher_lower (Больше или Меньше?)
+  [
+    {
+      tag: 'ШАГ 1 • ЧТО ДЕЛАТЬ',
+      badge: 'СРАВНЕНИЕ',
+      headline: 'Определите, где процент студентов ВЫШЕ: А или Б',
+      subtext: 'Два жизненных студенческих факта схлестнутся в поединке',
+      icon: '⚖️',
+      visualType: 'ab',
+    },
+    {
+      tag: 'ШАГ 2 • ФОРМАТ',
+      badge: '2 ДУЭЛИ',
+      headline: 'Всего 2 вопроса — решайте быстро и уверенно',
+      subtext: 'Выбирайте карточку А или Б на экране своего смартфона',
+      icon: '🔥',
+      visualType: 'duel',
+    },
+    {
+      tag: 'ШАГ 3 • СТАВКИ',
+      badge: 'УДВОЕННЫЙ РИСК',
+      headline: 'Очки начисляются только за правильный выбор',
+      subtext: 'Права на ошибку меньше — прислушайтесь к своей интуиции',
+      icon: '⚡',
+      visualType: 'scoring',
+    },
+  ],
+  // Round 2: ordering (Тройная угроза / Финал)
+  [
+    {
+      tag: 'ШАГ 1 • ФИНАЛ',
+      badge: 'СОРТИРОВКА',
+      headline: 'Расставьте 3 факта по убыванию процента',
+      subtext: 'От самого высокого показателя к самому низкому',
+      icon: '🪜',
+      visualType: 'order',
+    },
+    {
+      tag: 'ШАГ 2 • ОДИН ШАНС',
+      badge: '1 ВОПРОС',
+      headline: 'Всего один решающий вопрос определит победителя',
+      subtext: 'Перетаскивайте утверждения на телефоне в нужном порядке',
+      icon: '👑',
+      visualType: 'crown',
+    },
+    {
+      tag: 'ШАГ 3 • ГЛАВНЫЙ КУШ',
+      badge: 'СУПЕР-ФИНАЛ',
+      headline: 'Максимальный куш за каждую правильную позицию',
+      subtext: 'Финальный раунд может перевернуть всю таблицу лидеров!',
+      icon: '🏆',
+      visualType: 'scoring',
+    },
+  ],
+];
+
+const currentRoundSlide = ref(0);
+let roundSlideTimer: number | null = null;
+
+const currentRoundFactsList = computed(() => {
+  const roundIdx = game.value?.currentRound ?? 0;
+  return ROUND_FACTS[roundIdx] ?? ROUND_FACTS[0];
+});
+
+const activeFact = computed(() => {
+  const list = currentRoundFactsList.value;
+  return list[currentRoundSlide.value % list.length] ?? list[0];
+});
+
+const startRoundSlideCycle = () => {
+  stopRoundSlideCycle();
+  currentRoundSlide.value = 0;
+  roundSlideTimer = window.setInterval(() => {
+    const list = currentRoundFactsList.value;
+    currentRoundSlide.value = (currentRoundSlide.value + 1) % list.length;
+  }, 3800);
+};
+
+const stopRoundSlideCycle = () => {
+  if (roundSlideTimer !== null) {
+    clearInterval(roundSlideTimer);
+    roundSlideTimer = null;
+  }
+};
+
+const selectRoundSlide = (idx: number) => {
+  const list = currentRoundFactsList.value;
+  currentRoundSlide.value = idx % list.length;
+  startRoundSlideCycle();
+  currentRoundSlide.value = idx % list.length;
+};
+
+const prevRoundSlide = () => {
+  const list = currentRoundFactsList.value;
+  selectRoundSlide((currentRoundSlide.value - 1 + list.length) % list.length);
+};
+
+const nextRoundSlide = () => {
+  const list = currentRoundFactsList.value;
+  selectRoundSlide((currentRoundSlide.value + 1) % list.length);
+};
+
+watch(currentScene, (newScene) => {
+  if (newScene === 'round_intro') {
+    duckMusic(4000);
+    playSfx('game_start.mp3', 0.85);
+    startRoundSlideCycle();
+  } else {
+    stopRoundSlideCycle();
+  }
+});
+
 // Total questions answered so far
 const questionsAnsweredSoFar = computed(() => {
   if (!game.value) return 0;
@@ -553,8 +1407,35 @@ const questionsAnsweredSoFar = computed(() => {
 });
 
 onMounted(() => {
+  void loadAvatarManifest().then(() => ensureKitSelection()).catch(() => {});
+
+  bindDebugRuntime({
+    applyScene: applyDebugScene,
+    setHostView: setDebugHostView,
+    isHostView: () => isHostMode.value,
+    exitPreview: exitDebugPreview,
+  });
+
+  const route = useRoute();
+  const roomFromQuery = route.query.room || route.query.code;
+  if (typeof roomFromQuery === 'string' && roomFromQuery.trim()) {
+    roomInput.value = roomFromQuery.trim().toUpperCase();
+  }
+  if (route.query.debug === '1' || route.query.debug === 'true') {
+    unlock();
+  }
+
+  debugKeyHandler = (e: KeyboardEvent) => {
+    if (e.ctrlKey && e.shiftKey && e.code === 'KeyD') {
+      e.preventDefault();
+      toggleDebug();
+    }
+  };
+  window.addEventListener('keydown', debugKeyHandler);
+
   // Session recovery logic — works for both fresh connect and already-connected (page navigation)
   const trySessionRecovery = () => {
+    if (previewActive.value) return;
     currentPlayerId.value = socket.id || '';
     
     const session = loadSession();
@@ -589,25 +1470,34 @@ onMounted(() => {
 
   // Handle successful player reconnection
   socket.on('reconnect-success', ({ player, game: gameData }) => {
+    if (previewActive.value) return;
     console.log('[Client] Player reconnected successfully!', player);
     isReconnecting.value = false;
     isHostMode.value = false;
     game.value = gameData;
     currentPlayerId.value = player.id;
     name.value = player.name;
+    if (avatarManifest.value && player.avatar) {
+      kitSelection.value = decodeAvatarSelection(player.avatar, avatarManifest.value);
+    }
     
     // Restore game state based on current status
     if (gameData.status === 'PLAYING') {
       const myGuess = gameData.answers[player.id];
       hasGuessed.value = myGuess !== undefined;
-      currentScene.value = 'question';
+      flow.go('question');
+      timerVisible.value = true;
+    } else if (gameData.status === 'ROUND_INTRO') {
+      flow.go('round_intro');
     } else if (gameData.status === 'ROUND_RESULTS') {
-      currentScene.value = 'results';
+      flow.go('results');
       resultsRevealReady.value = true;
       hlRevealPhase.value = 'winner';
       orderRevealIndex.value = 2;
     } else if (gameData.status === 'GAME_OVER') {
-      currentScene.value = 'game_over';
+      flow.go('game_over');
+    } else {
+      flow.go('lobby');
     }
     
     startMusic();
@@ -621,6 +1511,7 @@ onMounted(() => {
 
   // Handle host reconnect (via host-mode + update-game)
   socket.on('host-mode', (isHost: boolean) => {
+    if (previewActive.value) return;
     isHostMode.value = isHost;
     isReconnecting.value = false;
     console.log('[Client] Host mode:', isHost);
@@ -630,85 +1521,38 @@ onMounted(() => {
   });
 
   socket.on('update-game', (updatedGame: GameState) => {
-    const oldStatus = game.value?.status;
-    const oldPlayerCount = game.value?.players.length || 0;
+    if (previewActive.value) return;
+    const prev = game.value;
+    const oldPlayerCount = prev?.players.length || 0;
     const newPlayerCount = updatedGame.players.length;
-    
-    // Sound: New player joined
+    const oldAnswersCount = prev ? Object.keys(prev.answers).length : 0;
+
     if (newPlayerCount > oldPlayerCount && updatedGame.status === 'LOBBY') {
       playSfx('player_join.mp3', 0.6);
+      triggerOnJoinVoice();
     }
-    
-    // ============ CAPTURE OLD STATE BEFORE ANY UPDATES ============
-    const oldQuestionInRound = game.value?.currentQuestionInRound;
-    const oldAnswersCount = game.value ? Object.keys(game.value.answers).length : 0;
-    
-    // ============ SCENE TRANSITIONS FROM SERVER STATE ============
-    
-    // Game started! (LOBBY → ROUND_INTRO on server)
-    if (oldStatus === 'LOBBY' && updatedGame.status === 'ROUND_INTRO') {
-      if (currentScene.value === 'lobby') {
-        startCountdownScene();
-      }
-    game.value = updatedGame;
-      return;
-    }
-    
-    // If we're in a client-side animation scene, just update game state
-    if (currentScene.value === 'countdown' || 
-        currentScene.value === 'round_intro' || 
-        currentScene.value === 'question_intro') {
-      game.value = updatedGame;
-      return;
-    }
-    
-    // Update game state NOW (after early returns, before scene logic)
+
     game.value = updatedGame;
     timer.value = updatedGame.timer;
-    
-    // Track player's guess status (always update this for reactivity)
+
     if (!isHostMode.value && updatedGame.status === 'PLAYING') {
-        const myGuess = updatedGame.answers[currentPlayerId.value];
-        hasGuessed.value = myGuess !== undefined;
+      const myGuess = updatedGame.answers[currentPlayerId.value];
+      hasGuessed.value = myGuess !== undefined;
     }
-    
-    // Sound: All players ready
+
     if (updatedGame.status === 'PLAYING') {
       const allAnswered = Object.keys(updatedGame.answers).length === updatedGame.players.length;
       if (allAnswered && oldAnswersCount < updatedGame.players.length && updatedGame.players.length > 0) {
         playSfx('all_ready.mp3', 0.5);
       }
     }
-    
-    // New round intro from server (after results)
-    if (updatedGame.status === 'ROUND_INTRO' && oldStatus === 'ROUND_RESULTS') {
-      startRoundIntroScene();
-    }
-    
-    // Server moved to PLAYING - start question intro if needed
-    if (updatedGame.status === 'PLAYING') {
-      // Case 1: Coming from ROUND_RESULTS (next question in same round)
-      if (oldStatus === 'ROUND_RESULTS') {
-        startQuestionIntroScene();
-      }
-      // Case 2: New question within same round
-      else if (oldStatus === 'PLAYING' && 
-               oldQuestionInRound !== undefined && 
-               oldQuestionInRound !== updatedGame.currentQuestionInRound &&
-               currentScene.value === 'question') {
-        startQuestionIntroScene();
-      }
-    }
-    
-    // Server moved to ROUND_RESULTS - start results scene
-    if (updatedGame.status === 'ROUND_RESULTS' && oldStatus !== 'ROUND_RESULTS') {
-      startResultsScene();
-    }
-    
-    // Game over
-    if (updatedGame.status === 'GAME_OVER' && oldStatus !== 'GAME_OVER') {
-      currentScene.value = 'game_over';
-    }
+
+    flow.applyServerPhase(prev, updatedGame, canEnterQuestion);
+  });
+
+  socket.on('timer-update', ({ timer: t }: { timer: number }) => {
+    timer.value = t;
+    if (game.value) game.value.timer = t;
   });
 
   socket.on('game-ended', () => {
@@ -727,11 +1571,18 @@ onMounted(() => {
 
 // Cleanup socket listeners on unmount to prevent stacking when navigating between pages
 onUnmounted(() => {
+  stopRoundSlideCycle();
+  bindDebugRuntime(null);
+  if (debugKeyHandler) {
+    window.removeEventListener('keydown', debugKeyHandler);
+    debugKeyHandler = null;
+  }
   socket.off('connect');
   socket.off('reconnect-success');
   socket.off('reconnect-failed');
   socket.off('host-mode');
   socket.off('update-game');
+  socket.off('timer-update');
   socket.off('game-ended');
   socket.off('error');
 });
@@ -833,20 +1684,47 @@ const animatePercentage = (target: number) => {
 
 // Actions — createGame removed, now handled by /create page
 
-const openAvatarSelect = () => {
+const openAvatarSelect = async () => {
   if (!name.value || !roomInput.value) return error('Введите имя и код комнаты');
-  // Generate random avatar
-  randomizeAvatar();
-  showAvatarSelect.value = true;
+  await joinGame();
 };
 
-const joinGame = () => {
-  if (!selectedAvatar.value) return error('Выбери аватар');
+const showQrScanner = ref(false);
+
+const applyJoinScan = (payload: { room?: string; href?: string }) => {
+  showQrScanner.value = false;
+  if (payload.href) {
+    try {
+      const url = new URL(payload.href);
+      if (url.origin !== window.location.origin) {
+        window.location.assign(url.href);
+        return;
+      }
+    } catch {
+      // keep local room code if present
+    }
+  }
+  if (payload.room) {
+    roomInput.value = payload.room;
+    return;
+  }
+  error('В QR нет кода комнаты');
+};
+
+const joinGame = async () => {
+  if (previewActive.value) return;
+  if (!name.value || !roomInput.value) return error('Введите имя и код комнаты');
+  try {
+    await randomizeKit();
+  } catch {
+    return error('Не удалось загрузить скины');
+  }
+  if (!kitSelection.value) return error('Не удалось собрать скин');
   startMusic();
   
   const roomCode = roomInput.value.toUpperCase();
   const playerName = name.value;
-  const avatarData = `${selectedAvatar.value}|${avatarOptions.value.backgroundColor}|${avatarOptions.value.eyes}|${avatarOptions.value.mouth}`;
+  const avatarData = encodeAvatarSelection(kitSelection.value);
   
   const emitJoin = () => {
     socket.emit('join-game', { 
@@ -870,6 +1748,26 @@ const joinGame = () => {
   socket.connect();
 };
 
+let avatarSyncTimer: ReturnType<typeof setTimeout> | null = null;
+watch(kitSelection, (sel) => {
+  if (!sel || isHostMode.value) return;
+  if (game.value?.status !== 'LOBBY') return;
+  const avatar = encodeAvatarSelection(sel);
+  const me = game.value.players.find(p => p.id === currentPlayerId.value);
+  if (me && me.avatar === avatar) return;
+  if (me) me.avatar = avatar;
+  if (previewActive.value) return;
+  if (avatarSyncTimer) clearTimeout(avatarSyncTimer);
+  avatarSyncTimer = setTimeout(() => {
+    if (!game.value?.roomCode) return;
+    socket.emit('update-avatar', { roomCode: game.value.roomCode, avatar });
+    const session = loadSession();
+    if (session && !session.isHost) {
+      saveSession({ ...session, avatar });
+    }
+  }, 160);
+}, { deep: true });
+
 const startGame = () => {
     socket.emit('start-game', game.value?.roomCode);
 };
@@ -889,6 +1787,7 @@ const submitGuess = () => {
     
     socket.emit('submit-guess', { roomCode: game.value?.roomCode, guess });
     hasGuessed.value = true;
+    playPlayerSubmitClip();
 };
 
 // Higher/Lower choice
@@ -921,6 +1820,12 @@ const nextQuestion = () => {
 const error = (msg: string) => {
     errorMsg.value = msg;
     setTimeout(() => errorMsg.value = '', 3000);
+};
+
+const onPlayerQuestionBack = () => {
+  if (previewActive.value) {
+    exitDebugPreview();
+  }
 };
 
 const getScoreDiff = (playerId: string) => {
@@ -1019,35 +1924,170 @@ const formatPlayerAnswer = (playerId: string) => {
 </script>
 
 <template>
-  <div class="min-h-screen text-white font-sans overflow-hidden relative bg-[#0a0515]">
-    <!-- Background Image -->
-    <div class="fixed inset-0 z-0 min-h-screen min-w-full">
-      <img 
-        src="/images/backgrounds/game_bg.png" 
-        alt="" 
-        class="w-full h-full min-w-full min-h-full object-cover object-center"
+  <div class="min-h-screen text-white font-sans overflow-hidden relative" :class="!game && !isHostMode ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]'">
+    <!-- Background Image / looping player idle -->
+    <div
+      class="fixed inset-0 z-0 min-h-screen min-w-full"
+      :class="isPlayerSliderQuestion ? 'bg-[#c9def0]' : (!game ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]')"
+    >
+      <img
+        v-if="isPlayerLiveBg"
+        src="/images/backgrounds/player_bg.jpg"
+        alt=""
+        class="absolute inset-0 w-full h-full object-cover object-top pointer-events-none"
       >
-      <!-- Center spotlight overlay - solid in center, transparent on sides -->
-      <div class="absolute inset-0 center-spotlight"></div>
-      <!-- Top/bottom darkening -->
-      <div class="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/50"></div>
+      <video
+        v-show="isPlayerLiveBg"
+        ref="playerIdleVideo"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
+        autoplay
+        muted
+        loop
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        poster="/images/backgrounds/player_bg.jpg"
+        @canplay="(e: Event) => (e.target as HTMLVideoElement).play().catch(() => {})"
+      >
+        <source src="/images/backgrounds/player_bg.mp4" type="video/mp4">
+      </video>
+      <video
+        v-show="isPlayerLiveBg"
+        ref="playerSubmitVideo"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
+        :class="playerBgClip === 'submit' ? 'opacity-100' : 'opacity-0'"
+        muted
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        @ended="playPlayerWaitClip"
+      >
+        <source src="/images/backgrounds/player_submit.mp4" type="video/mp4">
+      </video>
+      <video
+        v-show="isPlayerLiveBg"
+        ref="playerWaitVideo"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
+        :class="playerBgClip === 'wait' ? 'opacity-100' : 'opacity-0'"
+        muted
+        loop
+        playsinline
+        webkit-playsinline
+        preload="auto"
+      >
+        <source src="/images/backgrounds/player_wait.mp4" type="video/mp4">
+      </video>
+      <img
+        v-if="!isPlayerLiveBg && !game"
+        src="~/assets/images/home_bg.jpg"
+        alt=""
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top md:hidden"
+      >
+      <img
+        v-if="!isPlayerLiveBg && !game"
+        src="/images/backgrounds/host_bg.jpg"
+        alt=""
+        class="absolute inset-0 hidden h-full min-h-full w-full min-w-full scale-[1.06] object-cover object-center blur-[2px] md:block"
+      >
+      <img
+        v-if="isHostLobby"
+        src="/images/backgrounds/host_lobby_poster.jpg"
+        alt=""
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
+      >
+      <video
+        v-show="isHostLobby"
+        ref="hostLobbyIdleVideo"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
+        :class="hostLobbyClip === 'idle' ? 'opacity-100' : 'opacity-0'"
+        muted
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        poster="/images/backgrounds/host_lobby_poster.jpg"
+        @ended="playHostLobbyClip(hostLobbyNext.idle)"
+        @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'idle') (e.target as HTMLVideoElement).play().catch(() => {}); }"
+      >
+        <source src="/images/backgrounds/host_lobby_idle.mp4" type="video/mp4">
+      </video>
+      <video
+        v-show="isHostLobby"
+        ref="hostLobbyIdle2Video"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
+        :class="hostLobbyClip === 'idle2' ? 'opacity-100' : 'opacity-0'"
+        muted
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        @ended="playHostLobbyClip(hostLobbyNext.idle2)"
+        @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'idle2') (e.target as HTMLVideoElement).play().catch(() => {}); }"
+      >
+        <source src="/images/backgrounds/host_lobby_idle2.mp4" type="video/mp4">
+      </video>
+      <video
+        v-show="isHostLobby"
+        ref="hostLobbyOverlayVideo"
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
+        :class="hostLobbyClip === 'overlay' ? 'opacity-100' : 'opacity-0'"
+        muted
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        @ended="playHostLobbyClip(hostLobbyNext.overlay)"
+        @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'overlay') (e.target as HTMLVideoElement).play().catch(() => {}); }"
+      >
+        <source src="/images/backgrounds/host_lobby_overlay.mp4" type="video/mp4">
+      </video>
+      <img 
+        v-if="!isPlayerLiveBg && !isHostLobby && game"
+        :src="backgroundSrc" 
+        alt="" 
+        class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover"
+        :class="isPlayerScreen ? 'object-top' : 'object-center scale-[1.06] blur-[2px]'"
+      >
+      <div v-if="!isPlayerScreen && !isHostLobby" class="absolute inset-0 center-spotlight"></div>
+      <div
+        v-else-if="!isPlayerSliderQuestion && !isHostLobby"
+        class="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-white/25"
+      ></div>
+      <div v-if="!isPlayerScreen && !isHostLobby" class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
     </div>
     
-    <!-- Animated light effects -->
-    <div class="fixed inset-0 overflow-hidden pointer-events-none z-1">
+    <!-- Animated light effects (host / TV) -->
+    <div v-if="!isPlayerScreen && !isHostLobby" class="fixed inset-0 overflow-hidden pointer-events-none z-1">
       <div class="absolute -top-1/2 -left-1/2 w-full h-full bg-gradient-to-br from-pink-500/10 to-transparent rounded-full blur-3xl animate-pulse"></div>
       <div class="absolute -bottom-1/2 -right-1/2 w-full h-full bg-gradient-to-tl from-cyan-500/10 to-transparent rounded-full blur-3xl animate-pulse" style="animation-delay: 1s;"></div>
     </div>
 
     <div class="relative z-10 min-h-screen flex flex-col items-center p-4">
     <!-- Header -->
-      <header class="w-full flex justify-center items-center max-w-6xl relative">
+      <header
+        v-if="!isPlayerLiveBg"
+        class="w-full flex justify-center items-center max-w-6xl relative"
+            :class="isPlayerScreen && (!game || game.status === 'LOBBY') ? (game ? 'pt-6 md:pt-8' : 'pt-[12vh] md:pt-8') : ''"
+      >
         <!-- Logo - centered and large like Jackbox -->
-        <img 
-          src="/images/graphics/logo_v1.png" 
-          alt="ВШЭшпионаж" 
-          class="h-40 md:h-56 lg:h-72 xl:h-80 2xl:h-96 w-auto max-w-[90vw] object-contain drop-shadow-2xl hover:scale-105 transition-transform"
-        >
+        <div class="relative inline-flex items-center justify-center" v-if="!isHostLobby && (!game || isPlayerScreen || game.status === 'LOBBY')">
+          <span
+            class="pointer-events-none absolute left-1/2 top-[58%] z-0 h-[70%] w-[90%] -translate-x-1/2 -translate-y-1/2 rounded-[46%] bg-[#070418]/70 blur-2xl md:blur-3xl"
+            aria-hidden="true"
+          ></span>
+          <img 
+            src="~/assets/images/logo.png" 
+            alt="ВШЭшпионаж" 
+            width="673"
+            height="475"
+            class="relative z-10 w-auto object-contain drop-shadow-2xl hover:scale-105 transition-transform cursor-pointer"
+            :class="game && isPlayerScreen && game.status !== 'LOBBY'
+              ? 'h-16 max-w-[70vw] md:h-16'
+              : isPlayerScreen && game?.status === 'LOBBY'
+                ? 'h-24 max-w-[70vw] md:h-28'
+              : isPlayerScreen
+                ? 'h-44 max-w-[96vw] md:h-40'
+                : 'h-48 max-w-[94vw] md:h-56 lg:h-72 xl:h-80 2xl:h-96'"
+            @click="tapLogo"
+          >
+        </div>
         
         <!-- Controls moved to top right corner -->
         <div class="absolute right-2 md:right-4 top-2 md:top-4 flex items-center gap-2 md:gap-4">
@@ -1061,7 +2101,7 @@ const formatPlayerAnswer = (playerId: string) => {
           <button 
             v-if="musicStarted && (isHostMode || audioEnabledForPlayers)"
             @click="toggleMute"
-            class="w-10 h-10 md:w-12 md:h-12 rounded-full bg-black/40 backdrop-blur border-2 border-white/20 flex items-center justify-center hover:bg-white/20 transition-all hover:scale-110"
+            class="fixed right-4 top-4 z-[40] w-10 h-10 md:w-12 md:h-12 rounded-full bg-black/40 backdrop-blur border-2 border-white/20 flex items-center justify-center hover:bg-white/20 transition-all hover:scale-110"
             :title="isMuted ? 'Включить музыку' : 'Выключить музыку'"
           >
             <span class="text-xl md:text-2xl emo">{{ isMuted ? '🔇' : '🔊' }}</span>
@@ -1071,7 +2111,7 @@ const formatPlayerAnswer = (playerId: string) => {
 
       <!-- HOST: Big Join Code Display (Jackbox sticker style) -->
       <Transition name="fade">
-        <div v-if="game && isHostMode" class="fixed top-4 left-4 z-30 transform -rotate-3">
+        <div v-if="game && isHostMode && !isHostLobby" class="fixed top-4 left-4 z-30 transform -rotate-3">
           <!-- Simple chunky sticker -->
           <div class="bg-yellow-400 rounded-2xl p-4 md:p-5 border-[6px] border-black shadow-[8px_8px_0_0_#000]">
             <div class="text-black text-sm md:text-lg font-black uppercase">Играй на</div>
@@ -1107,191 +2147,344 @@ const formatPlayerAnswer = (playerId: string) => {
 
     <!-- VIEW: LANDING -->
       <Transition name="fade">
-        <div v-if="!game" class="mt-2 md:mt-10 w-full max-w-md px-4">
-          <div class="game-card p-4 md:p-8">
-            <div class="text-center mb-4 md:mb-8">
-              <p class="text-purple-200 text-sm md:text-lg">Угадай, сколько студентов ВШЭ...</p>
-        </div>
+        <div
+          v-if="!game"
+          class="mt-auto w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        >
+          <div class="home-sheet">
+            <h1 class="home-title">Присоединиться к игре</h1>
 
-            <div class="space-y-3 md:space-y-6">
-              <div class="flex items-center gap-2 md:gap-4">
-                <div class="flex-1 h-px bg-white/30 rounded"></div>
-                <span class="text-yellow-300 font-black text-xs md:text-lg">ПРИСОЕДИНИТЬСЯ</span>
-                <div class="flex-1 h-px bg-white/30 rounded"></div>
-              </div>
-
-              <!-- PLAYER: Join game -->
-              <div>
-                <input 
-                  v-model="name" 
-                  type="text" 
-                  class="game-input text-sm md:text-lg mb-2"
-                  placeholder="Твоё имя"
-                >
-              </div>
-
-        <div class="flex gap-2">
-                <input 
-                  v-model="roomInput" 
-                  type="text" 
-                  class="game-input flex-1 text-center tracking-widest text-sm md:text-lg"
-                  placeholder="КОД"
-                  maxlength="4"
-                >
-                <button 
-                  @click="openAvatarSelect" 
-                  class="btn-jackbox btn-green px-4 md:px-8 text-sm md:text-base"
-                >
-                  ДАЛЕЕ
-           </button>
-        </div>
-      </div>
-    </div>
-        </div>
-      </Transition>
-
-      <!-- AVATAR SELECTION MODAL (Offline with customization!) -->
-      <Transition name="fade">
-        <div v-if="showAvatarSelect" class="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto" style="background: rgba(0,0,0,0.9);">
-          <div class="game-card p-3 md:p-5 max-w-sm w-full my-2">
-            <h2 class="text-lg md:text-xl font-black text-center">Создай аватар!</h2>
-            <p class="text-purple-300 text-center text-xs mb-2">{{ name }}, настрой робота</p>
-            
-            <!-- Avatar preview + Randomize -->
-            <div class="flex items-center justify-center gap-3 mb-3">
-              <div class="w-20 h-20 md:w-24 md:h-24 rounded-xl border-3 border-yellow-400 shadow-[3px_3px_0_0_#000] overflow-hidden flex-shrink-0">
-                <img :src="currentAvatarSvg" alt="Твой аватар" class="w-full h-full">
-              </div>
-              <button 
-                @click="randomizeAvatar"
-                class="bg-purple-600 hover:bg-purple-500 text-white font-black px-3 py-1.5 rounded-lg text-xs transition-all hover:scale-105"
+            <label class="home-field">
+              <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M4 20c1.4-3.2 4.3-5 8-5s6.6 1.8 8 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+              <input
+                v-model="name"
+                type="text"
+                class="home-input"
+                placeholder="Твоё имя"
+                autocomplete="nickname"
               >
-                <span class="emo">🎲</span> Случайный
-              </button>
-            </div>
-            
-            <!-- Background Color -->
-            <div class="mb-3">
-              <div class="text-yellow-300 text-xs font-black uppercase mb-1">Цвет фона</div>
-              <div class="flex flex-wrap gap-1.5 justify-center">
-                <button
-                  v-for="color in backgroundColors"
-                  :key="color"
-                  @click="avatarOptions.backgroundColor = color"
-                  class="w-6 h-6 rounded border-2 transition-all hover:scale-110"
-                  :class="avatarOptions.backgroundColor === color ? 'border-white scale-110' : 'border-transparent'"
-                  :style="{ backgroundColor: '#' + color }"
-                ></button>
-              </div>
-            </div>
-            
-            <!-- Eyes -->
-            <div class="mb-3">
-              <div class="text-yellow-300 text-xs font-black uppercase mb-1">Глаза</div>
-              <div class="flex flex-wrap gap-1 justify-center">
-                <button
-                  v-for="eye in eyeOptions"
-                  :key="eye.value"
-                  @click="avatarOptions.eyes = eye.value"
-                  class="px-2 py-0.5 rounded text-[10px] font-bold transition-all"
-                  :class="avatarOptions.eyes === eye.value ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white hover:bg-white/20'"
-                >
-                  {{ eye.label }}
-                </button>
-              </div>
-            </div>
-            
-            <!-- Mouth -->
-            <div class="mb-3">
-              <div class="text-yellow-300 text-xs font-black uppercase mb-1">Рот</div>
-              <div class="flex flex-wrap gap-1 justify-center">
-                <button
-                  v-for="mouth in mouthOptions"
-                  :key="mouth.value"
-                  @click="avatarOptions.mouth = mouth.value"
-                  class="px-2 py-0.5 rounded text-[10px] font-bold transition-all"
-                  :class="avatarOptions.mouth === mouth.value ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white hover:bg-white/20'"
-                >
-                  {{ mouth.label }}
-                </button>
-              </div>
-            </div>
-            
-            <!-- Action buttons -->
-            <div class="flex gap-2 mt-3">
-              <button 
-                @click="showAvatarSelect = false"
-                class="btn-jackbox btn-pink flex-1 text-xs py-2"
+            </label>
+
+            <label class="home-field">
+              <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="3" y="8" width="18" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M8 8V7a4 4 0 0 1 8 0v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                <circle cx="9" cy="13.5" r="1.1" fill="currentColor"/>
+                <circle cx="15" cy="13.5" r="1.1" fill="currentColor"/>
+              </svg>
+              <input
+                v-model="roomInput"
+                type="text"
+                class="home-input tracking-[0.28em] uppercase"
+                placeholder="Введите код игры"
+                maxlength="4"
+                autocomplete="off"
+                @input="roomInput = roomInput.toUpperCase()"
               >
-                Назад
-              </button>
-              <button 
-                @click="joinGame"
-                class="btn-jackbox btn-green flex-1 text-xs py-2"
-              >
-                <span class="emo"></span> Играть!
-              </button>
+            </label>
+
+            <button type="button" class="home-go" @click="joinGame">
+              Присоединиться
+            </button>
+
+            <div class="home-or">
+              <span>или</span>
+            </div>
+
+            <button type="button" class="home-ghost" @click="showQrScanner = true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                <path d="M8 8h3v3H8V8Zm5 0h3v3h-3V8ZM8 13h3v3H8v-3Zm5 2h1v1h-1v-1Zm2-2h1v3h-1v-3Zm-2 0h1v1h-1v-1Z" fill="currentColor"/>
+              </svg>
+              Сканировать QR-код
+            </button>
+
+            <div class="home-note">
+              <div class="home-note-copy">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.7"/>
+                  <circle cx="16" cy="9" r="2.4" stroke="currentColor" stroke-width="1.7"/>
+                  <path d="M3.5 19c.8-3 3.2-4.6 5.5-4.6s4.7 1.6 5.5 4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                  <path d="M14 14.6c1.6-.3 3.4.4 4.5 2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                </svg>
+                <span>Играйте с друзьями<br>в одной аудитории</span>
+              </div>
+              <div class="home-note-birds">
+                <img :src="generateAvatarSvg({ seed: 'rosa', backgroundColor: 'e84393', eyes: 'hearts', mouth: 'smile' })" alt="">
+                <img :src="generateAvatarSvg({ seed: 'sasha', backgroundColor: '48dbfb', eyes: 'happy', mouth: 'twinkle' })" alt="">
+                <img :src="generateAvatarSvg({ seed: 'tim', backgroundColor: 'fdcb6e', eyes: 'wink', mouth: 'smile' })" alt="">
+              </div>
             </div>
           </div>
         </div>
       </Transition>
 
+      <ClientOnly>
+        <QrJoinScanner
+          v-if="showQrScanner && !game"
+          @close="showQrScanner = false"
+          @found="applyJoinScan"
+        />
+      </ClientOnly>
+
+      <div
+        v-if="isPlayerLobby && avatarManifest && kitSelection"
+        class="mt-auto w-[calc(100%+1.5rem)] max-w-[560px] px-0 pb-[max(0.25rem,env(safe-area-inset-bottom))]"
+      >
+        <PlayerSkinPicker
+          lobby
+          :model-value="kitSelection"
+          :manifest="avatarManifest"
+          :player-name="name"
+          @update:model-value="kitSelection = $event"
+        />
+      </div>
+
     <!-- GAME CONTAINER -->
-      <div v-if="game" class="w-full max-w-5xl flex flex-col items-center mt-4">
+      <div v-if="game && (isHostMode || game.status !== 'LOBBY')" class="w-full max-w-5xl flex flex-col items-center mt-4">
         
         <!-- VIEW: LOBBY -->
-        <Transition name="slide">
-        <div v-if="game.status === 'LOBBY'" class="w-full text-center">
-            <div class="mb-8">
-              <h2 class="text-4xl font-black mb-2">Комната ожидания</h2>
-              <p class="text-purple-300 text-lg">Поделись кодом <span class="font-mono font-bold text-white bg-white/20 px-3 py-1 rounded">{{ game.roomCode }}</span> с друзьями!</p>
+        <HostLobby
+          v-if="isHostLobby && game"
+          :room-code="game.roomCode"
+          :players="game.players"
+          @start="startGame"
+        />
+
+        <!-- VIEW: GAME INTRO (Pre-match Host & Player Guide) -->
+        <Transition name="fade">
+          <div
+            v-if="currentScene === 'game_intro'"
+            class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-between select-none overflow-hidden"
+          >
+            <!-- Background effects -->
+            <div class="cinematic-sunburst" aria-hidden="true"></div>
+            <div class="cinematic-particles" aria-hidden="true">
+              <span v-for="i in 18" :key="i" :class="`cinematic-particle particle-${i}`"></span>
             </div>
-             
-             <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-12">
-              <TransitionGroup name="player">
-                <div 
-                  v-for="(player, index) in game.players" 
-                  :key="player.id" 
-                  class="player-card flex flex-col items-center transform transition-all hover:scale-105 hover:-translate-y-1"
-                  :style="{ animationDelay: `${index * 100}ms` }"
-                >
-                  <div class="w-16 h-16 md:w-20 md:h-20 mb-3 rounded-xl bg-white/10 p-1 animate-bounce" :style="{ animationDelay: `${index * 200}ms` }">
-                    <img 
-                      :src="getAvatarUrl(player.avatar || 'default', 'fun-emoji')" 
-                      :alt="player.name"
-                      class="w-full h-full"
-                    >
-                 </div>
-                  <div class="font-black text-lg truncate w-full text-center drop-shadow">{{ player.name }}</div>
-             </div>
-              </TransitionGroup>
-              
-              <!-- Empty slots -->
-              <div 
-                v-for="i in Math.max(0, 4 - game.players.length)" 
-                :key="'empty-' + i"
-                class="player-card-empty flex flex-col items-center justify-center"
+
+            <!-- Top TV Banner & Skip Button -->
+            <div class="w-full max-w-6xl flex items-center justify-between px-6 pt-4 pb-2 z-30">
+              <div class="flex items-center gap-3">
+                <span class="inline-block w-3 h-3 rounded-full bg-red-500 animate-pulse"></span>
+                <span class="text-xs md:text-sm font-black tracking-widest text-white/80 uppercase">ВШЭШПИОНАЖ • ИНСТРУКТАЖ</span>
+              </div>
+
+              <!-- Host Skip Button -->
+              <button
+                v-if="isHostMode"
+                type="button"
+                class="btn-jackbox btn-yellow !py-2 !px-4 !text-xs md:!text-sm flex items-center gap-2"
+                @click="skipGameIntro"
               >
-                <div class="w-16 h-16 md:w-20 md:h-20 mb-2 rounded-xl bg-white/5 flex items-center justify-center">
-                  <span class="text-3xl emo">❓</span>
+                <span>ПРОПУСТИТЬ ПРАВИЛА</span>
+                <span>▶▶</span>
+              </button>
+            </div>
+
+            <!-- Main Stage Content (Part 1, Part 2, Part 3) -->
+            <div class="w-full max-w-5xl px-4 flex flex-col items-center justify-center my-auto z-20 text-center">
+              <Transition name="fade" mode="out-in">
+                <!-- PART 1: SHORT ABOUT THE GAME - TIMED 1-FACT REVEAL -->
+                <div v-if="gameIntroPart === 1" key="part1" class="flex flex-col items-center w-full max-w-3xl">
+                
+                <!-- TIMED FACT TRANSITION (1 FACT AT A TIME MATCHING NARRATOR) -->
+                <Transition name="fact-fade" mode="out-in">
+                  <div
+                    :key="currentPart1FactIndex"
+                    class="flex flex-col items-center text-center w-full"
+                  >
+                    <!-- STAMP / BADGE -->
+                    <div
+                      class="cinematic-round-stamp mb-3"
+                      :style="{ borderColor: currentPart1Fact.accentColor, boxShadow: `0 5px 0 #000, 0 0 20px ${currentPart1Fact.glowColor}` }"
+                    >
+                      <span :style="{ color: currentPart1Fact.accentColor }">★</span>
+                      <span class="cinematic-stamp-text">{{ currentPart1Fact.stamp }}</span>
+                      <span :style="{ color: currentPart1Fact.accentColor }">★</span>
+                      <div class="cinematic-stamp-sub" :style="{ color: currentPart1Fact.accentColor }">
+                        {{ currentPart1Fact.tag }}
+                      </div>
+                    </div>
+
+                    <!-- HERO ICON WITH GLOW -->
+                    <div class="relative my-3">
+                      <div
+                        class="cinematic-icon-aura"
+                        :style="{ background: `radial-gradient(circle, ${currentPart1Fact.glowColor} 0%, transparent 70%)` }"
+                        aria-hidden="true"
+                      ></div>
+                      <div class="text-7xl sm:text-8xl md:text-9xl drop-shadow-2xl">
+                        <span>{{ currentPart1Fact.icon }}</span>
+                      </div>
+                    </div>
+
+                    <!-- SINGLE LARGE HEADLINE (WORDS MATCHING SPEECH) -->
+                    <div class="my-2 px-2 max-w-2xl">
+                      <h1
+                        class="cinematic-title font-black uppercase text-3xl sm:text-5xl md:text-6xl leading-tight"
+                        :style="{ textShadow: `0 2px 0 #fff, 0 4px 0 ${currentPart1Fact.accentColor}, 0 8px 0 #150524, 0 16px 30px rgba(0,0,0,0.9)` }"
+                      >
+                        {{ currentPart1Fact.title }}
+                      </h1>
+                    </div>
+
+                    <!-- PUNCHY SUBTITLE / EXPLANATION PLAQUE -->
+                    <div class="cinematic-plaque w-full max-w-xl p-4 sm:p-5 mt-4 text-center">
+                      <p class="text-base sm:text-xl font-bold text-white tracking-wide drop-shadow">
+                        {{ currentPart1Fact.subtitle }}
+                      </p>
+                    </div>
+
+                  </div>
+                </Transition>
+
+                <!-- BEAT PROGRESS SEGMENTS (5 BEATS OF PART 1) -->
+                <div class="flex items-center gap-2 w-full max-w-sm mt-6">
+                  <div
+                    v-for="(f, idx) in INTRO_PART1_FACTS"
+                    :key="idx"
+                    class="flex-1 h-2 rounded-full overflow-hidden transition-all"
+                    :class="idx === currentPart1FactIndex ? 'bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]' : idx < currentPart1FactIndex ? 'bg-white/80' : 'bg-white/15'"
+                  ></div>
                 </div>
-                <div class="text-sm font-bold">Ждём...</div>
+
+              </div>
+
+                <!-- PART 2: HOW TO PLAY (Intro_HowToPlay_p2.mp3) - FEATURING PHONE MOCKUP -->
+                <div v-else-if="gameIntroPart === 2" key="part2" class="flex flex-col items-center w-full max-w-4xl">
+                  
+                  <div class="cinematic-round-stamp mb-4 !border-cyan-400">
+                    <span class="text-cyan-300">★</span>
+                    <span class="cinematic-stamp-text">УПРАВЛЕНИЕ</span>
+                    <span class="text-cyan-300">★</span>
+                    <div class="cinematic-stamp-sub text-cyan-300">ЧАСТЬ 2 ИЗ 3</div>
+                  </div>
+
+                  <h1 class="cinematic-title font-black uppercase text-3xl sm:text-5xl md:text-6xl lg:text-7xl leading-tight mb-4 text-cyan-300">
+                    КАК ИГРАТЬ СО СМАРТФОНА
+                  </h1>
+
+                  <div class="grid grid-cols-1 md:grid-cols-12 gap-6 items-center w-full">
+                    
+                    <!-- Left features list -->
+                    <div class="md:col-span-4 flex flex-col gap-3 text-left">
+                      <div class="cinematic-plaque !p-4">
+                        <div class="flex items-center gap-2 text-cyan-300 font-black text-xs uppercase mb-1">
+                          <span>📱</span> <span>ТЕЛЕФОН = ДЖОЙСТИК</span>
+                        </div>
+                        <div class="text-sm font-bold text-white">Все варианты и слайдеры отображаются на вашем экране</div>
+                      </div>
+
+                      <div class="cinematic-plaque !p-4">
+                        <div class="flex items-center gap-2 text-yellow-300 font-black text-xs uppercase mb-1">
+                          <span>⏱️</span> <span>БЫСТРЫЙ ОТВЕТ</span>
+                        </div>
+                        <div class="text-sm font-bold text-white">Успейте отправить ответ до окончания таймера вопроса</div>
+                      </div>
+                    </div>
+
+                    <!-- Center: ANIMATED 3D SMARTPHONE MOCKUP -->
+                    <div class="md:col-span-4 flex justify-center">
+                      <div class="phone-mockup relative w-56 h-96 bg-[#1a1030] rounded-[38px] border-4 border-white/80 p-2 shadow-[0_12px_40px_rgba(0,0,0,0.8),0_0_25px_rgba(56,189,248,0.4)] flex flex-col justify-between overflow-hidden">
+                        <!-- Phone Notch / Speaker -->
+                        <div class="w-20 h-3 bg-white/30 rounded-full mx-auto mb-2"></div>
+
+                        <!-- Phone Screen UI Demo -->
+                        <div class="flex-1 bg-[#281545] rounded-[26px] p-3 flex flex-col justify-between border border-white/15">
+                          <div class="text-[9px] font-black tracking-wider text-purple-200 uppercase text-center bg-black/40 py-1 rounded-lg">
+                            ВАШ ЭКРАН
+                          </div>
+
+                          <!-- Mini Slider Animation in phone -->
+                          <div class="my-auto py-2">
+                            <div class="text-center font-black text-xs text-yellow-300 mb-1">ДВИГАЙТЕ ПОЛЗУНОК</div>
+                            <div class="relative w-full h-3 bg-black/60 rounded-full p-0.5 border border-white/20">
+                              <div class="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 rounded-full" style="width: 68%;"></div>
+                              <div class="absolute top-1/2 -mt-2.5 -ml-2.5 w-5 h-5 rounded-full bg-yellow-400 border border-white shadow flex items-center justify-center text-[7px] font-black text-black" style="left: 68%;">
+                                68%
+                              </div>
+                            </div>
+                          </div>
+
+                          <!-- Mini Submit button in phone -->
+                          <div class="w-full py-2 bg-gradient-to-r from-pink-500 to-rose-500 rounded-xl text-center text-white font-black text-[10px] shadow">
+                            ОТПРАВИТЬ ОТВЕТ
+                          </div>
+                        </div>
+
+                        <!-- Phone Home Bar -->
+                        <div class="w-16 h-1 bg-white/40 rounded-full mx-auto mt-2"></div>
+                      </div>
+                    </div>
+
+                    <!-- Right features list -->
+                    <div class="md:col-span-4 flex flex-col gap-3 text-left">
+                      <div class="cinematic-plaque !p-4">
+                        <div class="flex items-center gap-2 text-rose-400 font-black text-xs uppercase mb-1">
+                          <span>🎯</span> <span>ТОЧНОСТЬ РЕШАЕТ</span>
+                        </div>
+                        <div class="text-sm font-bold text-white">Чем ближе вы к истине, тем больше очков зарабатываете</div>
+                      </div>
+
+                      <div class="cinematic-plaque !p-4">
+                        <div class="flex items-center gap-2 text-purple-300 font-black text-xs uppercase mb-1">
+                          <span>👀</span> <span>СМОТРИТЕ НА ЭКРАН</span>
+                        </div>
+                        <div class="text-sm font-bold text-white">Общие результаты и забавные ответы вскрываются в зале</div>
+                      </div>
+                    </div>
+
+                  </div>
+
+                </div>
+
+                <!-- PART 3: ARE YOU READY? LET'S START! (Intro_LetsStart_p3.mp3) -->
+                <div v-else-if="gameIntroPart === 3" key="part3" class="flex flex-col items-center w-full max-w-3xl">
+                  
+                  <div class="cinematic-round-stamp mb-4 !border-pink-500">
+                    <span class="text-pink-300">★</span>
+                    <span class="cinematic-stamp-text">ФИНАЛЬНЫЙ СТАРТ</span>
+                    <span class="text-pink-300">★</span>
+                    <div class="cinematic-stamp-sub text-pink-300">ЧАСТЬ 3 ИЗ 3</div>
+                  </div>
+
+                  <h1 class="cinematic-title font-black uppercase text-4xl sm:text-6xl md:text-7xl lg:text-8xl leading-tight mb-4 text-yellow-300 animate-pulse">
+                    ВЫ ГОТОВЫ? ПОГНАЛИ!
+                  </h1>
+
+                  <div class="cinematic-plaque w-full p-6 sm:p-8 text-center">
+                    <p class="text-xl sm:text-2xl md:text-3xl font-black text-white mb-6">
+                      Приготовьте свои телефоны — первый раунд начинается прямо сейчас!
+                    </p>
+
+                    <div class="flex items-center justify-center gap-4 text-3xl sm:text-5xl animate-bounce">
+                      <span>🎯</span>
+                      <span>⚖️</span>
+                      <span>👑</span>
+                    </div>
+                  </div>
+
+                </div>
+              </Transition>
+
+            </div>
+
+            <!-- Bottom Indicator Dots -->
+            <div class="w-full max-w-md pb-6 px-4 z-30 flex items-center justify-center gap-3">
+              <div
+                v-for="p in [1, 2, 3]"
+                :key="p"
+                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all"
+                :class="gameIntroPart === p ? 'bg-yellow-400 text-black border-yellow-300 font-black scale-105' : 'bg-black/40 text-white/60 border-white/10 font-bold'"
+              >
+                <span class="text-xs">ЧАСТЬ {{ p }}</span>
               </div>
             </div>
 
-            <div v-if="isHostMode">
-              <button 
-                @click="startGame" 
-                :disabled="game.players.length < 1"
-                class="btn-jackbox btn-green text-xl md:text-2xl px-8 md:px-16 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <span class="emo">🚀</span> Начать игру!
-             </button>
-              <p class="text-purple-200 mt-4 font-bold">{{ game.players.length }} игрок(ов) готовы</p>
-        </div>
-            <div v-else class="text-purple-300 animate-pulse text-lg md:text-xl">
-              <span class="inline-block animate-bounce emo">⏳</span> Ждём начала игры...
-            </div>
           </div>
         </Transition>
 
@@ -1318,42 +2511,251 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- VIEW: ROUND INTRO (New round announcement) -->
+        <!-- VIEW: ROUND INTRO (Cinematic Jackbox Round Reveal) -->
         <Transition name="fade">
-          <div v-if="currentScene === 'round_intro'" class="fixed inset-0 z-50 flex flex-col items-center justify-center" style="background: rgba(0,0,0,0.95);">
-            <div class="text-center px-4">
-              <!-- Round Number -->
-              <div class="text-purple-400 text-xl md:text-2xl font-bold uppercase tracking-widest mb-4 animate-pulse">
-                Раунд {{ game.currentRound + 1 }} из 3
-              </div>
-              
-              <!-- Round Emoji -->
-              <div class="text-[6rem] md:text-[8rem] mb-4 animate-bounce">
-                <span class="emo">{{ currentRoundInfo.emoji }}</span>
-              </div>
-              
-              <!-- Round Name -->
-              <h1 class="text-4xl md:text-6xl lg:text-7xl font-black text-white mb-4 drop-shadow-lg"
-                style="text-shadow: 0 0 40px rgba(168,85,247,0.6);">
-                {{ currentRoundInfo.name }}
-              </h1>
-              
-              <!-- Round Description -->
-              <p class="text-xl md:text-2xl text-purple-300 mb-8">
-                {{ currentRoundInfo.description }}
-              </p>
-              
-              <!-- Question count -->
-              <div class="inline-block bg-white/10 backdrop-blur px-6 py-3 rounded-xl border border-white/20">
-                <span class="text-yellow-400 font-black text-lg">{{ currentRoundInfo.questionCount }}</span>
-                <span class="text-white/70 ml-2">{{ currentRoundInfo.questionCount === 1 ? 'вопрос' : 'вопроса' }}</span>
-              </div>
-              
-              <!-- Countdown -->
-              <div class="mt-8 text-white/50 text-lg">
-                Начнётся через <span class="text-yellow-300 font-mono font-bold text-2xl">{{ timer }}</span>
+          <div
+            v-if="currentScene === 'round_intro'"
+            class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-center select-none overflow-hidden"
+            :style="{
+              '--round-accent': currentRoundTheme.accentColor,
+              '--round-glow': currentRoundTheme.glowColor,
+              '--round-shadow': currentRoundTheme.shadowColor
+            }"
+          >
+            <!-- 1. CINEMATIC FLASH (Screen explosion on entrance) -->
+            <div class="cinematic-flash-overlay" aria-hidden="true"></div>
+
+            <!-- 2. SHOCKWAVE EXPANSION -->
+            <div class="cinematic-shockwave" aria-hidden="true"></div>
+
+            <!-- 3. ANIMATED JACKBOX SUNBURST RAYS -->
+            <div class="cinematic-sunburst" aria-hidden="true"></div>
+
+            <!-- 4. FLOATING PARTICLES / CONFETTI -->
+            <div class="cinematic-particles" aria-hidden="true">
+              <span v-for="i in 18" :key="i" :class="`cinematic-particle particle-${i}`"></span>
+            </div>
+
+            <!-- 5. CINEMATIC LETTERBOX BARS (Top & Bottom TV game show frame) -->
+            <div class="cinematic-letterbox-top">
+              <div class="flex items-center justify-between w-full max-w-5xl px-6 py-2">
+                <div class="flex items-center gap-2">
+                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
+                  <span class="text-[11px] md:text-xs font-black tracking-widest text-white/70 uppercase">HSE SPIONAGE • ЭФИР</span>
+                </div>
+                <div class="text-[11px] md:text-xs font-bold tracking-wider text-purple-300/70 uppercase">
+                  КОД: <span class="font-mono text-yellow-300 font-black tracking-widest">{{ game?.roomCode || 'GAME' }}</span>
+                </div>
               </div>
             </div>
+
+            <div class="cinematic-letterbox-bottom">
+              <div class="w-full max-w-xl px-4 flex flex-col items-center gap-1.5 pb-2">
+                <div class="flex justify-between w-full text-xs font-bold text-white/70 tracking-wider">
+                  <span class="uppercase">Приготовьтесь к раунду</span>
+                  <span class="text-yellow-300 font-mono font-black text-sm">через {{ timer }}с</span>
+                </div>
+                <!-- Cinematic hold progress bar -->
+                <div class="w-full h-2.5 bg-black/60 rounded-full overflow-hidden p-0.5 border border-white/20">
+                  <div class="cinematic-timer-fill h-full rounded-full"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 6. MAIN HERO CONTENT CONTAINER -->
+            <div class="relative z-20 flex flex-col items-center text-center px-4 max-w-4xl w-full mx-auto my-auto">
+              
+              <!-- STAMP: ROUND NUMBER BADGE -->
+              <div class="cinematic-stamp-wrapper mb-2 md:mb-4">
+                <div class="cinematic-round-stamp">
+                  <span class="cinematic-stamp-star text-yellow-300">★</span>
+                  <span class="cinematic-stamp-text">{{ currentRoundTheme.numberLabel }} ИЗ 3</span>
+                  <span class="cinematic-stamp-star text-yellow-300">★</span>
+                  <div class="cinematic-stamp-sub">{{ currentRoundTheme.subtitle }}</div>
+                </div>
+              </div>
+
+              <!-- EMOJI / HERO ICON PUNCH WITH GLOW AURA -->
+              <div class="cinematic-icon-box relative my-1 md:my-3">
+                <div class="cinematic-icon-aura" aria-hidden="true"></div>
+                <div class="cinematic-icon-inner text-7xl sm:text-8xl md:text-9xl drop-shadow-2xl">
+                  <span class="emo">{{ currentRoundTheme.icon }}</span>
+                </div>
+              </div>
+
+              <!-- ROUND TITLE SLAM (Chunky 3D Jackbox Typography) -->
+              <div class="cinematic-title-wrapper my-2 md:my-3">
+                <h1 class="cinematic-title font-black uppercase text-4xl sm:text-6xl md:text-7xl lg:text-8xl leading-none tracking-tight">
+                  {{ currentRoundInfo.name }}
+                </h1>
+              </div>
+
+              <!-- CHUNKY JACKBOX DYNAMIC PRESENTATION PLAQUE (VOICEOVER REINFORCEMENT) -->
+              <div class="cinematic-plaque-wrapper mt-3 md:mt-4 w-full max-w-2xl">
+                <div class="cinematic-plaque relative text-left">
+                  <div class="cinematic-plaque-highlight" aria-hidden="true"></div>
+
+                  <!-- STORIES-STYLE PROGRESS SEGMENTS (Dividing time into steps) -->
+                  <div class="flex items-center gap-2 mb-3">
+                    <button
+                      v-for="(fact, fIdx) in currentRoundFactsList"
+                      :key="fIdx"
+                      type="button"
+                      class="relative flex-1 h-2 rounded-full overflow-hidden transition-all focus:outline-none cursor-pointer"
+                      :class="fIdx === currentRoundSlide ? 'bg-white/30' : fIdx < currentRoundSlide ? 'bg-white/80' : 'bg-white/15'"
+                      :title="fact.tag"
+                      @click="selectRoundSlide(fIdx)"
+                    >
+                      <!-- Progress filling active bar -->
+                      <div
+                        v-if="fIdx === currentRoundSlide"
+                        :key="currentRoundSlide"
+                        class="slide-progress-fill h-full rounded-full"
+                        :style="{ background: currentRoundTheme.accentColor }"
+                      ></div>
+                    </button>
+                  </div>
+
+                  <!-- HEADER: FACT TAG & BADGE -->
+                  <div class="flex items-center justify-between gap-2 mb-2">
+                    <span class="text-[11px] sm:text-xs font-black tracking-widest text-purple-200/80 uppercase">
+                      {{ activeFact.tag }}
+                    </span>
+
+                    <div class="cinematic-pill-badge !py-0.5 !px-2.5">
+                      <span class="text-[11px] sm:text-xs font-black uppercase tracking-wider" :style="{ color: currentRoundTheme.accentColor }">
+                        {{ activeFact.badge }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <!-- ACTIVE FACT PRESENTATION CONTENT -->
+                  <Transition name="fact-fade" mode="out-in">
+                    <div :key="currentRoundSlide" class="py-1">
+                      
+                      <!-- MAIN FACT HEADLINE (e.g. "Угадайте, какой процент студентов ответил 'ДА'") -->
+                      <h2 class="text-xl sm:text-2xl md:text-3xl font-black text-white leading-snug drop-shadow-md">
+                        {{ activeFact.headline }}
+                      </h2>
+
+                      <!-- SUBTEXT DETAIL -->
+                      <p class="text-xs sm:text-sm md:text-base text-purple-200/90 font-medium mt-1.5">
+                        {{ activeFact.subtext }}
+                      </p>
+
+                      <!-- VISUAL INFOGRAPHIC REINFORCEMENT -->
+                      <div class="mt-3 pt-2.5 border-t border-white/10">
+                        
+                        <!-- 1. SLIDER VISUAL -->
+                        <div v-if="activeFact.visualType === 'slider'" class="flex items-center gap-3 max-w-md mx-auto px-3 py-2 bg-black/40 rounded-2xl border border-white/15 shadow-inner">
+                          <span class="text-xs font-mono font-bold text-white/50">0%</span>
+                          <div class="relative flex-1 h-3.5 bg-black/70 rounded-full border border-white/20">
+                            <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full" style="width: 63%;"></div>
+                            <div class="absolute top-1/2 -mt-3.5 -ml-3.5 w-7 h-7 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_12px_rgba(250,204,21,0.8)] flex items-center justify-center text-[10px] font-black text-black" style="left: 63%;">
+                              63%
+                            </div>
+                          </div>
+                          <span class="text-xs font-mono font-bold text-white/50">100%</span>
+                        </div>
+
+                        <!-- 2. COUNTER VISUAL (4 questions) -->
+                        <div v-else-if="activeFact.visualType === 'counter'" class="flex items-center justify-center gap-3">
+                          <div
+                            v-for="q in 4"
+                            :key="q"
+                            class="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-b from-yellow-300 to-amber-500 text-black font-black flex flex-col items-center justify-center border-2 border-white shadow-[0_3px_0_#92400e] text-xs"
+                          >
+                            <span class="text-[8px] font-bold uppercase tracking-wider leading-none text-black/70">№</span>
+                            <span class="text-sm sm:text-base font-black leading-none">{{ q }}</span>
+                          </div>
+                        </div>
+
+                        <!-- 3. AB DUEL VISUAL -->
+                        <div v-else-if="activeFact.visualType === 'ab'" class="flex items-center justify-center gap-3">
+                          <div class="flex-1 max-w-[140px] py-1.5 px-3 rounded-xl bg-blue-600/90 border-2 border-blue-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#1e3a8a]">
+                            ВАРИАНТ А
+                          </div>
+                          <span class="text-xs font-black text-yellow-300 px-1">VS</span>
+                          <div class="flex-1 max-w-[140px] py-1.5 px-3 rounded-xl bg-amber-600/90 border-2 border-amber-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#78350f]">
+                            ВАРИАНТ Б
+                          </div>
+                        </div>
+
+                        <!-- 4. DUEL COUNTER (2 questions) -->
+                        <div v-else-if="activeFact.visualType === 'duel'" class="flex items-center justify-center gap-4">
+                          <div
+                            v-for="q in 2"
+                            :key="q"
+                            class="px-4 py-2 rounded-2xl bg-gradient-to-b from-orange-400 to-red-500 text-white font-black flex items-center gap-2 border-2 border-white shadow-[0_3px_0_#991b1b] text-xs sm:text-sm"
+                          >
+                            <span>🔥</span>
+                            <span>ДУЭЛЬ {{ q }}</span>
+                          </div>
+                        </div>
+
+                        <!-- 5. ORDER STEPS VISUAL -->
+                        <div v-else-if="activeFact.visualType === 'order'" class="flex items-center justify-center flex-wrap gap-2 text-xs font-black">
+                          <span class="px-2.5 py-1 rounded-xl bg-rose-600 text-white border border-rose-300 shadow">1. ВЫСШИЙ %</span>
+                          <span class="text-white/40">➔</span>
+                          <span class="px-2.5 py-1 rounded-xl bg-amber-500 text-black border border-yellow-200 shadow">2. СРЕДНИЙ %</span>
+                          <span class="text-white/40">➔</span>
+                          <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white border border-emerald-300 shadow">3. НИЗШИЙ %</span>
+                        </div>
+
+                        <!-- 6. CROWN / FINAL VISUAL -->
+                        <div v-else-if="activeFact.visualType === 'crown'" class="flex items-center justify-center gap-2">
+                          <span class="text-xl animate-bounce">👑</span>
+                          <span class="text-xs sm:text-sm font-black text-yellow-300 uppercase tracking-wider">
+                            1 Финальный вопрос решает всю игру
+                          </span>
+                          <span class="text-xl animate-bounce" style="animation-delay: 150ms;">👑</span>
+                        </div>
+
+                        <!-- 7. SCORING BONUS VISUAL -->
+                        <div v-else-if="activeFact.visualType === 'scoring'" class="flex items-center justify-center gap-2">
+                          <span class="text-lg animate-bounce">⭐</span>
+                          <span class="text-xs sm:text-sm font-black text-yellow-300 uppercase tracking-widest bg-black/40 px-3.5 py-1 rounded-full border border-yellow-400/30">
+                            Максимальные баллы за точность
+                          </span>
+                          <span class="text-lg animate-bounce" style="animation-delay: 150ms;">⭐</span>
+                        </div>
+
+                      </div>
+
+                    </div>
+                  </Transition>
+
+                  <!-- FOOTER CONTROLS: PREV / NEXT & STATUS -->
+                  <div class="flex items-center justify-between mt-2.5 pt-2 border-t border-white/10 text-[11px] text-white/50 font-bold">
+                    <button
+                      type="button"
+                      class="flex items-center gap-1 hover:text-white transition-colors py-0.5 px-2 -ml-2 rounded-lg hover:bg-white/10 cursor-pointer"
+                      @click="prevRoundSlide"
+                    >
+                      <span>◀</span> <span>Назад</span>
+                    </button>
+
+                    <div class="flex items-center gap-1 font-mono text-white/70">
+                      <span>Слайд</span>
+                      <span class="text-yellow-300 font-bold">{{ currentRoundSlide + 1 }}</span>
+                      <span>/</span>
+                      <span>{{ currentRoundFactsList.length }}</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      class="flex items-center gap-1 hover:text-white transition-colors py-0.5 px-2 -mr-2 rounded-lg hover:bg-white/10 cursor-pointer"
+                      @click="nextRoundSlide"
+                    >
+                      <span>Далее</span> <span>▶</span>
+                    </button>
+                  </div>
+
+                </div>
+              </div>
+
+            </div>
+
           </div>
         </Transition>
 
@@ -1378,11 +2780,26 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
+        <PlayerQuestionSlider
+          v-if="isPlayerSliderHud"
+          :question-text="game?.currentQuestion?.text || ''"
+          :guess-percentage="guessPercentage"
+          :has-guessed="hasGuessed || currentScene === 'results'"
+          :timer="timer"
+          :players="playerQuestionChips"
+          :current-player-id="currentPlayerId"
+          :answers="game?.answers || {}"
+          @update:guess-percentage="guessPercentage = $event"
+          @submit="submitGuess"
+          @back="onPlayerQuestionBack"
+        />
+
         <!-- VIEW: QUESTION (PLAYING) -->
         <Transition name="slide">
-          <div v-if="currentScene === 'question' && game.status === 'PLAYING'" class="w-full max-w-3xl px-2 md:px-0">
+          <div v-if="currentScene === 'question' && gameHasQuestion(game) && !isPlayerSliderHud" class="w-full">
+            <div :class="isHostMode ? 'max-w-6xl xl:max-w-7xl mx-auto px-4 md:px-8' : 'max-w-3xl px-2 md:px-0 mx-auto'">
             <!-- Progress bar -->
-            <div class="mb-2 md:mb-6">
+            <div class="mb-4 md:mb-8" :class="isHostMode ? 'max-w-3xl mx-auto' : ''">
               <div class="flex justify-between text-xs md:text-sm text-purple-300 mb-1">
                 <span>{{ currentRoundInfo.emoji }} {{ currentRoundInfo.name }} — Вопрос {{ game.currentQuestionInRound + 1 }}/{{ currentRoundInfo.questionCount }}</span>
               </div>
@@ -1396,112 +2813,102 @@ const formatPlayerAnswer = (playerId: string) => {
 
             <!-- ==================== ROUND 1: SLIDER ==================== -->
             <template v-if="game.currentRoundType === 'slider'">
-              <!-- Question Card -->
+              <!-- HOST: Question Card only -->
               <Transition name="question">
-                <div v-if="showQuestion" class="question-card p-4 md:p-10 mb-3 md:mb-8 text-center">
-                  <div v-if="game.currentQuestion?.category" class="inline-block bg-yellow-400 text-black px-2 md:px-4 py-1 rounded-full text-xs md:text-sm font-black mb-2 md:mb-4 uppercase tracking-wider">
-                    {{ game.currentQuestion.category }}
-                  </div>
-                  <h2 class="text-lg md:text-3xl font-black leading-snug md:leading-relaxed drop-shadow-lg">
-                    {{ game.currentQuestion?.text }}
-                </h2>
-            </div>
-              </Transition>
-
-              <!-- PLAYER VIEW: Slider controls -->
-              <Transition name="fade">
-                <div v-if="!isHostMode && showQuestion" class="game-card p-3 md:p-8">
-                 <div v-if="!hasGuessed">
-                    <div class="text-center mb-3 md:mb-6">
-                      <span class="text-yellow-300 text-xs md:text-lg font-bold drop-shadow">Твой ответ:</span>
-                      <div class="text-5xl md:text-8xl font-black text-white drop-shadow-lg" style="text-shadow: 3px 3px 0 #7c3aed;">
-                        {{ guessPercentage }}%
-                      </div>
+                <div v-if="showQuestion" class="w-full flex justify-center mb-4 md:mb-8">
+                  <GameCardQuestion class="max-w-4xl min-h-[140px] md:min-h-[180px]">
+                    <div v-if="game.currentQuestion?.category" class="inline-block bg-yellow-400 text-black px-3 py-1 rounded-full text-xs md:text-sm font-black mb-2 md:mb-3 uppercase tracking-wider shadow-sm">
+                      {{ game.currentQuestion.category }}
                     </div>
-                    <div class="relative mb-4 md:mb-8">
-                      <input type="range" min="0" max="100" v-model.number="guessPercentage" class="w-full h-3 md:h-4 bg-white/20 rounded-full appearance-none cursor-pointer slider">
-                      <div class="flex justify-between text-xs md:text-sm text-white/70 mt-2 font-bold">
-                        <span>0%</span><span>50%</span><span>100%</span>
-                      </div>
-                    </div>
-                    <button @click="submitGuess" class="btn-jackbox btn-green w-full text-base md:text-xl py-3 md:py-4">
-                      <span class="emo">🔒</span> Зафиксировать!
-                     </button>
-                 </div>
-                  <div v-else class="text-center py-4 md:py-8">
-                    <div class="text-2xl md:text-3xl font-black text-green-400 drop-shadow-lg mb-2">Ответ принят!</div>
-                    <div class="text-white text-base md:text-lg">Ты выбрал: <span class="font-black text-yellow-300 text-xl md:text-2xl">{{ game.answers[currentPlayerId] }}%</span></div>
-                    <div class="text-purple-300 text-xs md:text-sm mt-2 animate-pulse">Ожидание других игроков...</div>
-                 </div>
-            </div>
+                    <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a] leading-snug md:leading-relaxed">
+                      {{ game.currentQuestion?.text }}
+                    </h2>
+                  </GameCardQuestion>
+                </div>
               </Transition>
             </template>
 
             <!-- ==================== ROUND 2: HIGHER/LOWER ==================== -->
             <template v-if="game.currentRoundType === 'higher_lower'">
+              <!-- PLAYER VIEW: Higher/Lower -->
               <Transition name="question">
-                <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full">
-                  <div class="text-center text-purple-300 text-lg md:text-xl font-bold mb-4">Где процент ВЫШЕ?</div>
-                  <div class="flex flex-col gap-4">
+                <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full max-w-2xl mx-auto">
+                  <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
+                    <div class="text-[#0c234a] text-lg md:text-2xl font-black">
+                      Где процент ВЫШЕ?
+                    </div>
+                  </GameCardQuestion>
+
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <!-- Option A -->
-                    <button 
+                    <GameCardAnswer 
+                      side="left" 
+                      badge="A" 
+                      badge-color="blue"
+                      clickable 
                       @click="submitHigherLower('A')"
-                      class="relative group rounded-3xl overflow-hidden border-4 border-blue-500 hover:border-blue-300 transition-all hover:scale-[1.01] active:scale-[0.98] w-full"
-                      style="background: linear-gradient(90deg, #1e40af 0%, #1e3a8a 100%);"
                     >
-                      <div class="flex items-center gap-4 p-5 md:p-6">
-                        <div class="bg-blue-400 text-blue-900 w-12 h-12 rounded-full flex items-center justify-center font-black text-2xl flex-shrink-0">A</div>
-                        <div class="text-white text-lg md:text-2xl font-black text-left leading-snug flex-1">
-                          {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                        </div>
+                      <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
+                        {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
                       </div>
-                    </button>
-                    
-                    <div class="text-center text-purple-400 font-black text-sm uppercase tracking-widest">или</div>
-                    
+                    </GameCardAnswer>
+
                     <!-- Option B -->
-                    <button 
+                    <GameCardAnswer 
+                      side="right" 
+                      badge="B" 
+                      badge-color="red"
+                      clickable 
                       @click="submitHigherLower('B')"
-                      class="relative group rounded-3xl overflow-hidden border-4 border-red-500 hover:border-red-300 transition-all hover:scale-[1.01] active:scale-[0.98] w-full"
-                      style="background: linear-gradient(90deg, #dc2626 0%, #991b1b 100%);"
                     >
-                      <div class="flex items-center gap-4 p-5 md:p-6">
-                        <div class="bg-red-400 text-red-900 w-12 h-12 rounded-full flex items-center justify-center font-black text-2xl flex-shrink-0">B</div>
-                        <div class="text-white text-lg md:text-2xl font-black text-left leading-snug flex-1">
-                          {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                        </div>
+                      <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
+                        {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
                       </div>
-                    </button>
+                    </GameCardAnswer>
                   </div>
                   <div class="text-center mt-4 text-yellow-400 text-sm font-bold animate-pulse">-200 очков за ошибку!</div>
                 </div>
               </Transition>
 
-              <!-- HOST VIEW: Higher/Lower -->
+              <!-- HOST VIEW: Higher/Lower (Exact layout from reference image) -->
               <Transition name="question">
-                <div v-if="showQuestion && isHostMode" class="w-full">
-                  <div class="text-center text-purple-300 text-2xl font-bold mb-6">Где процент ВЫШЕ?</div>
-                  <div class="flex flex-col gap-4">
-                    <div class="rounded-3xl p-6 md:p-8 border-4 border-blue-500 flex items-center gap-4" style="background: linear-gradient(90deg, #1e40af 0%, #1e3a8a 100%);">
-                      <div class="text-blue-300 text-xl font-bold flex-shrink-0">A</div>
-                      <div class="text-white text-xl md:text-2xl font-black">{{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}</div>
+                <div v-if="showQuestion && isHostMode" class="w-full flex flex-col items-center">
+                  <!-- Centered Top Question Card -->
+                  <GameCardQuestion class="mb-6 md:mb-10">
+                    <div class="text-xs md:text-sm font-black uppercase tracking-widest text-[#0c234a]/60 mb-1">
+                      {{ currentRoundInfo?.emoji }} {{ currentRoundInfo?.name }}
                     </div>
-                    <div class="text-center text-purple-400 font-black text-sm uppercase tracking-widest">или</div>
-                    <div class="rounded-3xl p-6 md:p-8 border-4 border-red-500 flex items-center gap-4" style="background: linear-gradient(90deg, #dc2626 0%, #991b1b 100%);">
-                      <div class="text-red-300 text-xl font-bold flex-shrink-0">B</div>
-                      <div class="text-white text-xl md:text-2xl font-black">{{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}</div>
-                    </div>
+                    <h2 class="text-2xl md:text-3xl lg:text-4xl font-black text-[#0c234a] leading-tight">
+                      Где процент ВЫШЕ?
+                    </h2>
+                  </GameCardQuestion>
+
+                  <!-- Two Side-by-Side Answer Cards -->
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-10 w-full items-stretch">
+                    <!-- Left Answer Card: Option A -->
+                    <GameCardAnswer side="left" badge="A" badge-color="blue">
+                      <div class="text-[#0c234a] text-xl md:text-2xl lg:text-3xl font-black leading-snug">
+                        {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
+                      </div>
+                    </GameCardAnswer>
+
+                    <!-- Right Answer Card: Option B -->
+                    <GameCardAnswer side="right" badge="B" badge-color="red">
+                      <div class="text-[#0c234a] text-xl md:text-2xl lg:text-3xl font-black leading-snug">
+                        {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
+                      </div>
+                    </GameCardAnswer>
                   </div>
                 </div>
               </Transition>
 
               <!-- Player answered -->
               <Transition name="fade">
-                <div v-if="!isHostMode && hasGuessed" class="game-card p-6 text-center">
+                <div v-if="!isHostMode && hasGuessed" class="game-card p-6 text-center max-w-md mx-auto">
                   <div class="text-2xl font-black text-green-400 mb-2">Выбор сделан!</div>
                   <div class="text-4xl font-black text-white">{{ game.answers[currentPlayerId] === 'A' ? '🔵 A' : '🔴 B' }}</div>
                   <div class="text-purple-300 text-sm mt-4 animate-pulse">Ждём остальных...</div>
-            </div>
+                </div>
               </Transition>
             </template>
 
@@ -1509,7 +2916,11 @@ const formatPlayerAnswer = (playerId: string) => {
             <template v-if="game.currentRoundType === 'ordering'">
               <Transition name="question">
                 <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full">
-                  <div class="text-center text-purple-300 text-lg md:text-xl font-bold mb-4">Расставь от БОЛЬШЕГО к меньшему! 📊</div>
+                  <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
+                    <div class="text-[#0c234a] text-lg md:text-xl font-black">
+                      Расставь от БОЛЬШЕГО к меньшему! 📊
+                    </div>
+                  </GameCardQuestion>
                   <div class="space-y-3">
                     <div 
                       v-for="(itemIdx, position) in orderingItems" 
@@ -1543,13 +2954,25 @@ const formatPlayerAnswer = (playerId: string) => {
 
               <!-- HOST VIEW: Ordering -->
               <Transition name="question">
-                <div v-if="showQuestion && isHostMode" class="w-full">
-                  <div class="text-center text-purple-300 text-2xl font-bold mb-6">Расставь от БОЛЬШЕГО к меньшему! 📊</div>
-            <div class="space-y-4">
-                    <div v-for="(q, idx) in game.questionTriplet?.questions" :key="idx" class="game-card p-6 text-center">
-                      <div class="text-white text-xl font-black">{{ q?.text?.replace('Какой процент студентов ', '').replace('?', '') }}</div>
-                    </div>
-                    </div>
+                <div v-if="showQuestion && isHostMode" class="w-full flex flex-col items-center">
+                  <GameCardQuestion class="mb-6 md:mb-10">
+                    <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a]">
+                      Расставь от БОЛЬШЕГО к меньшему! 📊
+                    </h2>
+                  </GameCardQuestion>
+                  <div class="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-8 w-full items-stretch">
+                    <GameCardAnswer 
+                      v-for="(q, idx) in game.questionTriplet?.questions" 
+                      :key="idx"
+                      :side="idx % 2 === 0 ? 'left' : 'right'"
+                      :badge="String(idx + 1)"
+                      badge-color="purple"
+                    >
+                      <div class="text-[#0c234a] text-lg md:text-2xl font-black leading-snug">
+                        {{ q?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
+                      </div>
+                    </GameCardAnswer>
+                  </div>
                 </div>
               </Transition>
 
@@ -1558,16 +2981,17 @@ const formatPlayerAnswer = (playerId: string) => {
                 <div v-if="!isHostMode && hasGuessed" class="game-card p-6 text-center">
                   <div class="text-2xl font-black text-green-400 mb-2">Порядок сохранён!</div>
                   <div class="text-purple-300 text-sm mt-4 animate-pulse">Ждём остальных...</div>
-            </div>
+                </div>
               </Transition>
             </template>
 
+            </div>
           </div>
         </Transition>
 
         <!-- FIXED TIMER (Bottom Left) - Show 3s after question appears -->
         <Transition name="fade">
-          <div v-if="game && currentScene === 'question' && timerVisible" class="fixed bottom-4 left-4 z-50">
+          <div v-if="game && currentScene === 'question' && timerVisible && isHostMode" class="fixed bottom-4 left-4 z-50">
             <div class="relative w-24 h-24 md:w-32 md:h-32 flex items-center justify-center">
               <svg class="absolute inset-0 transform -rotate-90" viewBox="0 0 100 100">
                 <!-- Background circle -->
@@ -1617,8 +3041,8 @@ const formatPlayerAnswer = (playerId: string) => {
                     transform: `rotate(${Math.random() * 12 - 6}deg) translateX(${Math.random() * 16 - 8}px)` 
                   }"
                 >
-                  <div class="w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-white/10 p-1 border-3 border-green-400 shadow-[0_0_20px_rgba(74,222,128,0.6)] animate-bounce-slight hover:scale-110 transition-transform overflow-hidden">
-                    <img :src="getAvatarUrl(player.avatar)" :alt="player.name" class="w-full h-full rounded-xl">
+                  <div class="w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-white/10 p-1 border-3 border-green-400 shadow-[0_0_20px_rgba(74,222,128,0.6)] animate-bounce-slight hover:scale-110 transition-transform overflow-hidden flex items-center justify-center">
+                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="72" />
                   </div>
                   <div class="absolute -top-3 -right-3 bg-green-500 text-white text-xs font-black px-2 py-1 rounded-full border-2 border-black transform rotate-12 shadow-lg z-10">
                     ГОТОВ!
@@ -1638,8 +3062,8 @@ const formatPlayerAnswer = (playerId: string) => {
                     transform: `rotate(${Math.random() * 6 - 3}deg) translateX(${Math.random() * 10 - 5}px)` 
                   }"
                 >
-                  <div class="w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-black/60 p-1 border-2 border-white/30 grayscale hover:grayscale-0 transition-all overflow-hidden">
-                    <img :src="getAvatarUrl(player.avatar)" :alt="player.name" class="w-full h-full opacity-80 rounded-xl">
+                  <div class="w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-black/60 p-1 border-2 border-white/30 grayscale hover:grayscale-0 transition-all overflow-hidden flex items-center justify-center">
+                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="60" />
                   </div>
                   <!-- Name tag -->
                   <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 z-20">
@@ -1679,43 +3103,59 @@ const formatPlayerAnswer = (playerId: string) => {
                 
                 <!-- HIGHER/LOWER: Staged dramatic reveal -->
                 <template v-if="game.currentRoundType === 'higher_lower'">
-                  <div class="text-purple-300 text-xl md:text-2xl mb-6 font-bold uppercase tracking-widest">
-                    {{ hlRevealPhase === 'winner' ? 'Победитель!' : 'Кто больше...' }}
+                  <div class="w-full flex justify-center mb-6">
+                    <GameCardQuestion class="max-w-xl min-h-[90px] md:min-h-[110px]">
+                      <div class="text-[#0c234a] text-xl md:text-3xl font-black uppercase tracking-wider">
+                        {{ hlRevealPhase === 'winner' ? '🏆 Победитель!' : 'Кто больше...' }}
+                      </div>
+                    </GameCardQuestion>
                   </div>
-                  <div class="grid grid-cols-2 gap-8 max-w-2xl mx-auto">
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-10 max-w-5xl mx-auto w-full items-stretch">
                     <!-- Option A -->
                     <Transition name="reveal-card">
-                      <div v-if="hlRevealPhase !== 'suspense'" 
-                        class="rounded-3xl p-6 text-center border-4 transition-all duration-700" 
-                        :class="hlRevealPhase === 'winner' 
-                          ? (game.currentPair?.correctAnswer === 'A' ? 'border-green-400 bg-green-500/20 scale-110 shadow-[0_0_40px_rgba(74,222,128,0.4)]' : 'border-red-400/40 opacity-40 scale-90')
-                          : 'border-blue-400 bg-blue-500/10'"
-                      >
-                        <div class="text-6xl md:text-7xl font-black mb-3 transition-colors duration-500" 
-                          :class="hlRevealPhase === 'winner' ? (game.currentPair?.correctAnswer === 'A' ? 'text-green-400' : 'text-red-400/60') : 'text-blue-300'">
-                          {{ game.currentPair?.questionA?.correctPercentage }}%
-                        </div>
-                        <div class="text-white text-sm md:text-base font-medium">{{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}</div>
+                      <div v-if="hlRevealPhase !== 'suspense'" class="w-full">
+                        <GameCardAnswer 
+                          side="left" 
+                          badge="A" 
+                          badge-color="blue"
+                          :is-winner="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'A'"
+                          :is-loser="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'A'"
+                        >
+                          <div class="text-5xl md:text-6xl lg:text-7xl font-black mb-3 transition-colors duration-500" 
+                            :class="hlRevealPhase === 'winner' ? (game.currentPair?.correctAnswer === 'A' ? 'text-green-600' : 'text-red-500/70') : 'text-blue-700'">
+                            {{ game.currentPair?.questionA?.correctPercentage }}%
+                          </div>
+                          <div class="text-[#0c234a] text-lg md:text-xl font-bold leading-snug">
+                            {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
+                          </div>
+                        </GameCardAnswer>
                       </div>
                     </Transition>
                     <!-- Option B -->
                     <Transition name="reveal-card">
-                      <div v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'" 
-                        class="rounded-3xl p-6 text-center border-4 transition-all duration-700"
-                        :class="hlRevealPhase === 'winner' 
-                          ? (game.currentPair?.correctAnswer === 'B' ? 'border-green-400 bg-green-500/20 scale-110 shadow-[0_0_40px_rgba(74,222,128,0.4)]' : 'border-red-400/40 opacity-40 scale-90')
-                          : 'border-red-400 bg-red-500/10'"
-                      >
-                        <div class="text-6xl md:text-7xl font-black mb-3 transition-colors duration-500"
-                          :class="hlRevealPhase === 'winner' ? (game.currentPair?.correctAnswer === 'B' ? 'text-green-400' : 'text-red-400/60') : 'text-red-300'">
-                          {{ game.currentPair?.questionB?.correctPercentage }}%
-                        </div>
-                        <div class="text-white text-sm md:text-base font-medium">{{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}</div>
+                      <div v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'" class="w-full">
+                        <GameCardAnswer 
+                          side="right" 
+                          badge="B" 
+                          badge-color="red"
+                          :is-winner="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'B'"
+                          :is-loser="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'B'"
+                        >
+                          <div class="text-5xl md:text-6xl lg:text-7xl font-black mb-3 transition-colors duration-500"
+                            :class="hlRevealPhase === 'winner' ? (game.currentPair?.correctAnswer === 'B' ? 'text-green-600' : 'text-red-600') : 'text-red-600'">
+                            {{ game.currentPair?.questionB?.correctPercentage }}%
+                          </div>
+                          <div class="text-[#0c234a] text-lg md:text-xl font-bold leading-snug">
+                            {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
+                          </div>
+                        </GameCardAnswer>
                       </div>
                     </Transition>
                     <!-- Placeholder for B while hidden -->
-                    <div v-if="hlRevealPhase === 'showA'" class="rounded-3xl p-6 text-center border-4 border-white/10 bg-white/5 flex items-center justify-center">
-                      <div class="text-6xl md:text-7xl font-black text-white/20 animate-pulse">?%</div>
+                    <div v-if="hlRevealPhase === 'showA'" class="w-full">
+                      <GameCardAnswer side="right" badge="B" badge-color="red" :is-loser="true">
+                        <div class="text-5xl md:text-6xl lg:text-7xl font-black text-[#0c234a]/30 animate-pulse">?%</div>
+                      </GameCardAnswer>
                     </div>
                   </div>
                 </template>
@@ -1770,8 +3210,8 @@ const formatPlayerAnswer = (playerId: string) => {
                   >
                     <!-- Top row: avatar + name + answer -->
                     <div class="flex items-center gap-2 px-3 pt-2.5 pb-1">
-                      <div class="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-white/10 p-0.5 flex-shrink-0 overflow-hidden">
-                        <img :src="getAvatarUrl(player.avatar)" :alt="player.name" class="w-full h-full rounded-md">
+                      <div class="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
+                        <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="36" />
                       </div>
                       <div class="flex-1 min-w-0">
                         <div class="font-black text-xs md:text-sm truncate text-white leading-tight">{{ player.name }}</div>
@@ -1828,7 +3268,7 @@ const formatPlayerAnswer = (playerId: string) => {
 
         <!-- PLAYER VIEW: Waiting during results (when mainActivitiesOnlyOnHost) -->
         <Transition name="fade">
-          <div v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost" class="w-full max-w-md text-center">
+          <div v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost && !isPlayerSliderHud" class="w-full max-w-md text-center">
             <div class="game-card p-8">
               <div class="text-4xl mb-4 animate-bounce"><span class="emo">👀</span></div>
               <div class="text-xl font-black text-white mb-2">Смотри на экран!</div>
@@ -1851,8 +3291,8 @@ const formatPlayerAnswer = (playerId: string) => {
             <div class="flex justify-center items-end gap-4 mb-12 h-72">
               <!-- 2nd place -->
               <div v-if="sortedPlayers[1]" class="flex flex-col items-center">
-                <div class="w-16 h-16 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden">
-                  <img :src="getAvatarUrl(sortedPlayers[1].avatar || 'default')" class="w-full h-full rounded-lg">
+                <div class="w-16 h-16 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden flex items-center justify-center">
+                  <PlayerGameAvatar :avatar="sortedPlayers[1].avatar" :alt="sortedPlayers[1].name" :size="60" />
                  </div>
                 <div class="text-4xl mb-1"><span class="emo">🥈</span></div>
                 <div class="font-bold text-base mb-2">{{ sortedPlayers[1].name }}</div>
@@ -1863,8 +3303,8 @@ const formatPlayerAnswer = (playerId: string) => {
              
               <!-- 1st place -->
               <div v-if="sortedPlayers[0]" class="flex flex-col items-center">
-                <div class="w-20 h-20 rounded-xl bg-yellow-400/20 p-1 mb-2 animate-bounce border-2 border-yellow-400 overflow-hidden">
-                  <img :src="getAvatarUrl(sortedPlayers[0].avatar || 'default')" class="w-full h-full rounded-lg">
+                <div class="w-20 h-20 rounded-xl bg-yellow-400/20 p-1 mb-2 animate-bounce border-2 border-yellow-400 overflow-hidden flex items-center justify-center">
+                  <PlayerGameAvatar :avatar="sortedPlayers[0].avatar" :alt="sortedPlayers[0].name" :size="76" />
                 </div>
                 <div class="text-5xl mb-1"><span class="emo">🏆</span></div>
                 <div class="font-black text-xl mb-2">{{ sortedPlayers[0].name }}</div>
@@ -1876,8 +3316,8 @@ const formatPlayerAnswer = (playerId: string) => {
               
               <!-- 3rd place -->
               <div v-if="sortedPlayers[2]" class="flex flex-col items-center">
-                <div class="w-14 h-14 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden">
-                  <img :src="getAvatarUrl(sortedPlayers[2].avatar || 'default')" class="w-full h-full rounded-lg">
+                <div class="w-14 h-14 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden flex items-center justify-center">
+                  <PlayerGameAvatar :avatar="sortedPlayers[2].avatar" :alt="sortedPlayers[2].name" :size="52" />
                 </div>
                 <div class="text-3xl mb-1"><span class="emo">🥉</span></div>
                 <div class="font-bold text-sm mb-2">{{ sortedPlayers[2].name }}</div>
@@ -2024,6 +3464,154 @@ body {
     0 8px 0 #1a1030,
     0 12px 20px rgba(0, 0, 0, 0.4),
     inset 0 2px 0 rgba(255, 255, 255, 0.1);
+}
+
+.player-join-card {
+  background: linear-gradient(180deg, rgba(59, 45, 107, 0.82) 0%, rgba(38, 26, 74, 0.88) 100%);
+  backdrop-filter: blur(6px);
+}
+
+.home-sheet {
+  background: rgba(246, 249, 252, 0.94);
+  backdrop-filter: blur(18px);
+  border-radius: 28px;
+  padding: 22px 18px 14px;
+  color: #16385c;
+  box-shadow: 0 10px 32px rgba(22, 56, 92, 0.1);
+}
+
+.home-title {
+  margin: 4px 0 18px;
+  font-size: 28px;
+  line-height: 1.12;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #16385c;
+}
+
+.home-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border-radius: 18px;
+  padding: 0 16px;
+  margin-bottom: 10px;
+  min-height: 52px;
+  box-shadow: 0 1px 0 rgba(22, 56, 92, 0.04);
+}
+
+.home-field-icon {
+  flex: none;
+  color: #5b7390;
+}
+
+.home-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #16385c;
+  font-size: 16px;
+  font-weight: 600;
+  padding: 14px 0;
+}
+
+.home-input::placeholder {
+  color: #9aadc2;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.home-go {
+  width: 100%;
+  margin-top: 6px;
+  border: none;
+  border-radius: 22px;
+  background: #e0509a;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  padding: 14px 16px;
+}
+
+.home-go:active {
+  transform: scale(0.98);
+}
+
+.home-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 4px;
+  color: #8ea0b5;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.home-or::before,
+.home-or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #d5e0ea;
+}
+
+.home-ghost {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 52px;
+  border: none;
+  border-radius: 18px;
+  background: #fff;
+  color: #16385c;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.home-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px 8px;
+}
+
+.home-note-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #7d92aa;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.home-note-copy svg {
+  flex: none;
+}
+
+.home-note-birds {
+  display: flex;
+  align-items: center;
+}
+
+.home-note-birds img {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  margin-left: -8px;
+  background: #fff;
+}
+
+.home-note-birds img:first-child {
+  margin-left: 0;
 }
 
 /* Game Input - chunky text input */
@@ -2585,5 +4173,409 @@ body {
 
 .hover\:scale-102:hover {
   transform: scale(1.02);
+}
+
+/* ===================================================
+   CINEMATIC JACKBOX ROUND INTRO REVEAL
+   =================================================== */
+
+.cinematic-reveal-stage {
+  background: radial-gradient(circle at 50% 45%, #2a1352 0%, #140728 55%, #07020e 100%);
+  perspective: 1000px;
+}
+
+/* 1. Flash Overlay */
+.cinematic-flash-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+  animation: cinematicFlash 0.75s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+}
+
+@keyframes cinematicFlash {
+  0% {
+    opacity: 1;
+    background: #ffffff;
+  }
+  25% {
+    opacity: 0.9;
+    background: radial-gradient(circle at 50% 50%, #ffffff 0%, var(--round-accent, #fbbf24) 60%, rgba(255,255,255,0.4) 100%);
+  }
+  60% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+/* 2. Expanding Shockwave Ring */
+.cinematic-shockwave {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 260px;
+  height: 260px;
+  margin-top: -130px;
+  margin-left: -130px;
+  border-radius: 50%;
+  border: 8px solid var(--round-accent, #ec4899);
+  box-shadow: 0 0 50px var(--round-glow, rgba(236, 72, 153, 0.8));
+  pointer-events: none;
+  z-index: 10;
+  animation: shockwaveExpand 1.4s cubic-bezier(0.1, 0.8, 0.3, 1) 0.32s both;
+}
+
+@keyframes shockwaveExpand {
+  0% {
+    transform: scale(0.1);
+    opacity: 1;
+    border-width: 14px;
+  }
+  65% {
+    opacity: 0.7;
+    border-width: 5px;
+  }
+  100% {
+    transform: scale(4.8);
+    opacity: 0;
+    border-width: 1px;
+  }
+}
+
+/* 3. Jackbox Sunburst Rays */
+.cinematic-sunburst {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220vmax;
+  height: 220vmax;
+  transform: translate(-50%, -50%);
+  background: repeating-conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.04) 0deg 10deg,
+    transparent 10deg 20deg
+  );
+  pointer-events: none;
+  z-index: 5;
+  animation: sunburstRotate 45s linear infinite;
+}
+
+@keyframes sunburstRotate {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+/* 4. Ambient Sparkles / Confetti Particles */
+.cinematic-particles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  overflow: hidden;
+}
+
+.cinematic-particle {
+  position: absolute;
+  border-radius: 50%;
+  animation: floatParticle 3.5s ease-in-out infinite alternate;
+}
+
+.particle-1  { width: 8px;  height: 8px;  top: 18%; left: 15%; background: #facc15; animation-delay: 0.1s; }
+.particle-2  { width: 12px; height: 12px; top: 28%; right: 18%; background: #ec4899; animation-delay: 0.4s; }
+.particle-3  { width: 6px;  height: 6px;  top: 65%; left: 12%; background: #38bdf8; animation-delay: 0.7s; }
+.particle-4  { width: 10px; height: 10px; top: 72%; right: 14%; background: #4ade80; animation-delay: 0.2s; }
+.particle-5  { width: 14px; height: 14px; top: 22%; left: 40%; background: #a855f7; animation-delay: 0.5s; opacity: 0.6; }
+.particle-6  { width: 8px;  height: 8px;  top: 80%; left: 35%; background: #f43f5e; animation-delay: 0.9s; }
+.particle-7  { width: 10px; height: 10px; top: 40%; left: 8%;  background: #fbbf24; animation-delay: 0.3s; }
+.particle-8  { width: 12px; height: 12px; top: 45%; right: 8%; background: #06b6d4; animation-delay: 0.6s; }
+.particle-9  { width: 6px;  height: 6px;  top: 85%; right: 30%; background: #e879f9; animation-delay: 0.8s; }
+.particle-10 { width: 8px;  height: 8px;  top: 15%; right: 38%; background: #fb923c; animation-delay: 0.15s; }
+.particle-11 { width: 10px; height: 10px; top: 55%; left: 22%; background: #34d399; animation-delay: 0.45s; }
+.particle-12 { width: 7px;  height: 7px;  top: 35%; right: 25%; background: #f472b6; animation-delay: 0.75s; }
+.particle-13 { width: 12px; height: 12px; top: 70%; left: 48%; background: #fef08a; animation-delay: 0.35s; }
+.particle-14 { width: 6px;  height: 6px;  top: 25%; left: 28%; background: #67e8f9; animation-delay: 0.65s; }
+.particle-15 { width: 9px;  height: 9px;  top: 60%; right: 22%; background: #c084fc; animation-delay: 0.25s; }
+.particle-16 { width: 11px; height: 11px; top: 12%; left: 55%; background: #fdba74; animation-delay: 0.85s; }
+.particle-17 { width: 7px;  height: 7px;  top: 48%; left: 38%; background: #86efac; animation-delay: 0.55s; }
+.particle-18 { width: 10px; height: 10px; top: 78%; right: 42%; background: #f43f5e; animation-delay: 0.95s; }
+
+@keyframes floatParticle {
+  0% { transform: translateY(0) scale(0.8); opacity: 0.3; }
+  50% { transform: translateY(-16px) scale(1.2); opacity: 0.9; }
+  100% { transform: translateY(-30px) scale(0.9); opacity: 0.4; }
+}
+
+/* 5. Letterbox Bars */
+.cinematic-letterbox-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.75) 75%, transparent 100%);
+  display: flex;
+  justify-content: center;
+  z-index: 30;
+  animation: letterboxTopSlide 0.5s ease-out both;
+}
+
+.cinematic-letterbox-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.8) 75%, transparent 100%);
+  display: flex;
+  justify-content: center;
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-top: 1rem;
+  z-index: 30;
+  animation: letterboxBottomSlide 0.5s ease-out both;
+}
+
+@keyframes letterboxTopSlide {
+  from { transform: translateY(-100%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes letterboxBottomSlide {
+  from { transform: translateY(100%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* Timer progress fill (4s countdown) */
+.cinematic-timer-fill {
+  background: linear-gradient(90deg, #ec4899 0%, #f59e0b 50%, #10b981 100%);
+  box-shadow: 0 0 10px var(--round-glow, rgba(236, 72, 153, 0.8));
+  animation: cinematicTimerProgress 4s linear forwards;
+}
+
+@keyframes cinematicTimerProgress {
+  0% { width: 0%; }
+  100% { width: 100%; }
+}
+
+/* 6. Stamp Slam Animation */
+.cinematic-stamp-wrapper {
+  animation: stampSlam 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.35) 0.42s both;
+}
+
+.cinematic-round-stamp {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 24px;
+  background: linear-gradient(180deg, #3d1b6b 0%, #1d0937 100%);
+  border: 3px solid var(--round-accent, #fbbf24);
+  border-radius: 9999px;
+  box-shadow:
+    0 5px 0 var(--round-shadow, #78350f),
+    0 10px 24px rgba(0, 0, 0, 0.6),
+    0 0 20px var(--round-glow, rgba(251, 191, 36, 0.4));
+  transform: rotate(-1.5deg);
+}
+
+.cinematic-stamp-text {
+  font-size: 1rem;
+  font-weight: 900;
+  letter-spacing: 0.15em;
+  color: #ffffff;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #000;
+}
+
+.cinematic-stamp-star {
+  font-size: 0.85rem;
+  margin: 0 6px;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.cinematic-stamp-sub {
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: var(--round-accent, #fde047);
+  text-transform: uppercase;
+}
+
+@keyframes stampSlam {
+  0% {
+    transform: translateY(-90px) scale(2.4) rotate(-10deg);
+    opacity: 0;
+    filter: blur(8px);
+  }
+  60% {
+    transform: translateY(4px) scale(0.96) rotate(-1deg);
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    transform: translateY(0) scale(1) rotate(-1.5deg);
+    opacity: 1;
+  }
+}
+
+/* 7. Icon Punch Animation */
+.cinematic-icon-box {
+  animation: iconPunch 0.75s cubic-bezier(0.34, 1.56, 0.64, 1) 0.62s both;
+}
+
+.cinematic-icon-aura {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 140px;
+  height: 140px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, var(--round-glow, rgba(236, 72, 153, 0.6)) 0%, transparent 70%);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: pulseAura 2s ease-in-out infinite alternate;
+}
+
+@keyframes pulseAura {
+  0% { transform: translate(-50%, -50%) scale(0.85); opacity: 0.6; }
+  100% { transform: translate(-50%, -50%) scale(1.35); opacity: 1; }
+}
+
+@keyframes iconPunch {
+  0% {
+    transform: scale(3.6) rotate(-25deg);
+    opacity: 0;
+    filter: blur(14px);
+  }
+  65% {
+    transform: scale(0.88) rotate(5deg);
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+/* 8. Title Slam & 3D Typography */
+.cinematic-title-wrapper {
+  animation: titleDropSlam 0.7s cubic-bezier(0.175, 0.885, 0.32, 1.3) 0.82s both;
+}
+
+.cinematic-title {
+  color: #ffffff;
+  letter-spacing: 0.02em;
+  text-shadow:
+    0 2px 0 #ffffff,
+    0 4px 0 var(--round-accent, #ec4899),
+    0 8px 0 var(--round-shadow, #3b0764),
+    0 12px 0 #120324,
+    0 16px 30px rgba(0, 0, 0, 0.9),
+    0 0 45px var(--round-glow, rgba(236, 72, 153, 0.7));
+}
+
+@keyframes titleDropSlam {
+  0% {
+    transform: scale(2.4) translateY(-50px);
+    opacity: 0;
+    filter: blur(12px);
+  }
+  60% {
+    transform: scale(0.96) translateY(3px);
+    opacity: 1;
+    filter: blur(0);
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+/* 9. Chunky Jackbox Plaque */
+.cinematic-plaque-wrapper {
+  animation: plaqueSlideUp 0.65s cubic-bezier(0.175, 0.885, 0.32, 1.25) 1.05s both;
+}
+
+.cinematic-plaque {
+  position: relative;
+  background: linear-gradient(180deg, #3d2067 0%, #1e0d37 100%);
+  border: 3px solid rgba(255, 255, 255, 0.22);
+  border-top: 3px solid rgba(255, 255, 255, 0.45);
+  border-radius: 24px;
+  padding: 20px 24px;
+  box-shadow:
+    0 8px 0 #0d041a,
+    0 16px 36px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+
+.cinematic-plaque-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, var(--round-accent, #ec4899), transparent);
+}
+
+.cinematic-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  padding: 6px 14px;
+  border-radius: 9999px;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+}
+
+@keyframes plaqueSlideUp {
+  0% {
+    transform: translateY(70px) scale(0.85);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@media (min-width: 640px) {
+  .cinematic-round-stamp {
+    flex-direction: row;
+    padding: 10px 28px;
+    gap: 12px;
+  }
+  .cinematic-stamp-sub {
+    border-left: 2px solid rgba(255, 255, 255, 0.2);
+    padding-left: 12px;
+  }
+}
+
+/* Presentation Stories Progress and Fact Transitions */
+.slide-progress-fill {
+  animation: slideFillAnim 3.8s linear forwards;
+}
+
+@keyframes slideFillAnim {
+  0% { width: 0%; }
+  100% { width: 100%; }
+}
+
+.fact-fade-enter-active {
+  transition: all 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.25);
+}
+.fact-fade-leave-active {
+  transition: all 0.18s ease-in;
+}
+.fact-fade-enter-from {
+  opacity: 0;
+  transform: translateY(16px) scale(0.96);
+}
+.fact-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-12px) scale(0.96);
 }
 </style>

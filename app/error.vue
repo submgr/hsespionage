@@ -10,9 +10,9 @@ const handleError = () => {
   <div class="min-h-screen text-white font-sans overflow-hidden relative bg-[#0a0515] flex items-center justify-center">
     <div class="fixed inset-0 z-0">
       <img 
-        src="/images/backgrounds/game_bg.png" 
+        src="/images/backgrounds/host_bg.jpg" 
         alt="" 
-        class="w-full h-full object-cover"
+        class="w-full h-full scale-[1.06] object-cover object-center blur-[2px]"
       >
       <div class="absolute inset-0 bg-black/60"></div>
     </div>

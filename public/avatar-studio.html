@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bird kit · avatar studio</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      background: #10141c;
+      color: #e8eef7;
+    }
+    .studio { max-width: 1100px; margin: 0 auto; padding: 28px 22px 80px; }
+    header { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+    .eyebrow { text-transform: uppercase; letter-spacing: .14em; font-size: 11px; color: #8fb0d6; margin: 0 0 6px; }
+    h1 { font-size: 32px; margin: 0 0 8px; }
+    .lede, .hint, .section-note { color: #9aa8bd; line-height: 1.5; max-width: 62ch; }
+    a.back, button {
+      color: inherit;
+      background: #171d29;
+      border: 1px solid #2a3548;
+      border-radius: 10px;
+      text-decoration: none;
+    }
+    a.back { padding: 8px 12px; }
+    .hero { display: grid; grid-template-columns: 360px 1fr; gap: 28px; align-items: center; margin-bottom: 40px; }
+    .stage, .tile-art {
+      background:
+        linear-gradient(45deg, #1b2230 25%, transparent 25%),
+        linear-gradient(-45deg, #1b2230 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #1b2230 75%),
+        linear-gradient(-45deg, transparent 75%, #1b2230 75%);
+      background-size: 24px 24px;
+      background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+      background-color: #151b26;
+      border: 1px solid #2a3548;
+    }
+    .stage { border-radius: 28px; display: grid; place-items: center; padding: 20px; }
+    canvas { display: block; }
+    .code-line, .guide-toggle { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    code { background: #1b2433; padding: 4px 8px; border-radius: 6px; font-size: 12px; }
+    button { cursor: pointer; padding: 6px 10px; }
+    h2 { font-size: 18px; margin: 0 0 8px; }
+    section { margin-bottom: 36px; }
+    .lineup, .swatches, .grid { display: grid; gap: 12px; }
+    .lineup { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .bodies { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .swatches { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+    .card {
+      border-radius: 16px; padding: 10px; display: grid; justify-items: center; gap: 8px;
+      background: #171d29; border: 1px solid #2a3548; cursor: pointer; color: inherit;
+    }
+    .card span { font-size: 12px; color: #b7c4d6; text-align: center; }
+    .card.active { border-color: #f2c14e; box-shadow: 0 0 0 1px #f2c14e; }
+    .tile-art { width: 96px; height: 96px; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background-size: 16px 16px; }
+    .tile-art img { width: 100%; height: 100%; object-fit: contain; }
+    dl { display: grid; gap: 8px; }
+    dt { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #7f90a8; }
+    dd { margin: 2px 0 0; }
+    ol { color: #c5d0df; line-height: 1.65; }
+    @media (max-width: 900px) {
+      .hero, .lineup, .swatches, .bodies { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="studio">
+    <header>
+      <div>
+        <p class="eyebrow">Avatar pipeline</p>
+        <h1>Bird kit</h1>
+        <p class="lede">512×512 transparent layers. Four body shapes share one face window and hat-band. Overwrite placeholders with ChatGPT PNGs — same names, same landmarks.</p>
+      </div>
+      <a class="back" href="/">← Game</a>
+    </header>
+    <section class="hero">
+      <div class="stage"><canvas id="hero" width="512" height="512" style="width:320px;height:320px"></canvas></div>
+      <div>
+        <label class="guide-toggle"><input id="guide" type="checkbox"> Show alignment guide</label>
+        <p class="code-line"><span>config</span><code id="code"></code><button id="copy" type="button">Copy</button></p>
+        <dl>
+          <div><dt>Canvas</dt><dd id="canvas-meta"></dd></div>
+          <div><dt>Head</dt><dd id="head-meta"></dd></div>
+          <div><dt>Order</dt><dd id="order-meta"></dd></div>
+        </dl>
+        <p class="hint">Each body has its own grayscale texture + mask. Recolor never tints the face or accessories. Hats sit on a shared hat-band (y≈118) so they work on all four shapes.</p>
+      </div>
+    </section>
+    <section>
+      <h2>Body shapes</h2>
+      <p class="section-note">Round, tall, wide, pear. Same eyes/beak position. Color and accessories stay shared.</p>
+      <div class="bodies lineup" id="bodies"></div>
+    </section>
+    <section>
+      <h2>Lineup presets</h2>
+      <p class="section-note">Six-bird reference: one accessory each, shared face, different fills.</p>
+      <div class="lineup" id="presets"></div>
+    </section>
+    <section>
+      <h2>Body colors</h2>
+      <div class="swatches" id="colors"></div>
+    </section>
+    <div id="slots"></div>
+    <section>
+      <h2>How to finish this kit</h2>
+      <ol>
+        <li>Generate <strong>four hero birds</strong> (round, tall, wide, pear) with the same face placement, then knock out texture + mask for each.</li>
+        <li>Keep the placeholders until the compositor looks right (it already uses the locked face window).</li>
+        <li>In ChatGPT, paste <code>public/avatars/CHATGPT_PROMPT.txt</code> and generate <strong>one layer per image</strong>.</li>
+        <li>Attach <code>/avatars/_guides/silhouette.png</code> as a size reference if the model drifts.</li>
+        <li>Export PNG, 512×512, transparency on. Overwrite the matching file — do not rename.</li>
+        <li>Reload this page. If a hat sits too high, regenerate that layer only; do not move the body.</li>
+        <li>Add a new accessory by dropping a PNG into its folder and appending one item in <code>manifest.json</code>.</li>
+      </ol>
+    </section>
+  </div>
+  <script>
+    const BASE = '/avatars';
+    const cache = new Map();
+    const selection = { body: '', colorId: '', colorHex: '', face: '', hats: '', glasses: '', headphones: '' };
+    let manifest;
+
+    const loadImage = (src) => {
+      if (cache.has(src)) return cache.get(src);
+      const p = new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error(src));
+        img.src = src;
+      });
+      cache.set(src, p);
+      return p;
+    };
+
+    const src = (file) => `${BASE}/${file}`;
+
+    const bodyAsset = (id) =>
+      manifest.bodies.items.find((b) => b.id === id)
+      || manifest.bodies.items.find((b) => b.id === manifest.bodies.default)
+      || manifest.bodies.items[0];
+
+    async function compose(canvas, sel, size, showGuide) {
+      const { width, height } = manifest.canvas;
+      canvas.width = width;
+      canvas.height = height;
+      canvas.style.width = `${size}px`;
+      canvas.style.height = `${size}px`;
+      const ctx = canvas.getContext('2d');
+      const body = bodyAsset(sel.body);
+      const mask = await loadImage(src(body.mask));
+      const texture = await loadImage(src(body.texture));
+      const tint = document.createElement('canvas');
+      tint.width = width; tint.height = height;
+      const t = tint.getContext('2d');
+      t.fillStyle = sel.colorHex;
+      t.fillRect(0, 0, width, height);
+      t.globalCompositeOperation = 'destination-in';
+      t.drawImage(mask, 0, 0, width, height);
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(tint, 0, 0, width, height);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.drawImage(texture, 0, 0, width, height);
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.drawImage(mask, 0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+      for (const layer of manifest.layerOrder) {
+        if (layer === 'body') continue;
+        const item = manifest.slots[layer].items.find((i) => i.id === sel[layer]);
+        if (!item?.file) continue;
+        ctx.drawImage(await loadImage(src(item.file)), 0, 0, width, height);
+      }
+      if (showGuide) ctx.drawImage(await loadImage(src('_guides/alignment.png')), 0, 0, width, height);
+    }
+
+    const encoded = () => `${selection.body}|${selection.colorHex.replace('#', '')}|${selection.face}|${selection.hats}|${selection.glasses}|${selection.headphones}`;
+
+    function fromPreset(preset) {
+      const color = manifest.colors.find((c) => c.id === preset.color) || manifest.colors[0];
+      return {
+        body: preset.body || manifest.bodies.default,
+        colorId: color.id,
+        colorHex: color.hex,
+        face: preset.face,
+        hats: preset.hats,
+        glasses: preset.glasses,
+        headphones: preset.headphones,
+      };
+    }
+
+    async function paintMini(canvas, sel) {
+      await compose(canvas, sel, Number(canvas.dataset.size), false);
+    }
+
+    async function render() {
+      document.getElementById('code').textContent = encoded();
+      await compose(document.getElementById('hero'), selection, 320, document.getElementById('guide').checked);
+      document.querySelectorAll('[data-preset]').forEach((btn) => {
+        const preset = manifest.presets.find((p) => p.id === btn.dataset.preset);
+        btn.classList.toggle('active', JSON.stringify(fromPreset(preset)) === JSON.stringify(selection));
+      });
+      document.querySelectorAll('[data-body]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.body === selection.body);
+      });
+      document.querySelectorAll('[data-color]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.color === selection.colorId);
+      });
+      document.querySelectorAll('[data-slot]').forEach((btn) => {
+        btn.classList.toggle('active', selection[btn.dataset.slot] === btn.dataset.id);
+      });
+    }
+
+    function card(html) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'card';
+      el.innerHTML = html;
+      return el;
+    }
+
+    async function boot() {
+      manifest = await fetch(`${BASE}/manifest.json`).then((r) => r.json());
+      Object.assign(selection, {
+        body: manifest.bodies.default,
+        colorId: manifest.colors[0].id,
+        colorHex: manifest.colors[0].hex,
+        face: manifest.slots.face.default,
+        hats: manifest.slots.hats.default,
+        glasses: manifest.slots.glasses.default,
+        headphones: manifest.slots.headphones.default,
+      });
+      document.getElementById('canvas-meta').textContent = `${manifest.canvas.width}×${manifest.canvas.height}`;
+      document.getElementById('head-meta').textContent = `center ${manifest.alignment.headCenter.join(', ')} · r ${manifest.alignment.headRadius}`;
+      document.getElementById('order-meta').textContent = manifest.layerOrder.join(' → ');
+
+      const bodiesEl = document.getElementById('bodies');
+      for (const body of manifest.bodies.items) {
+        const sel = { ...selection, body: body.id, hats: 'none', glasses: 'none', headphones: 'none' };
+        const btn = card(`<canvas data-size="140" width="512" height="512"></canvas><span>${body.label}</span>`);
+        btn.dataset.body = body.id;
+        btn.addEventListener('click', () => { selection.body = body.id; render(); });
+        bodiesEl.append(btn);
+        paintMini(btn.querySelector('canvas'), sel);
+      }
+
+      const presetsEl = document.getElementById('presets');
+      for (const preset of manifest.presets) {
+        const btn = card(`<canvas data-size="132" width="512" height="512"></canvas><span>${preset.id.replace(/-/g, ' ')}</span>`);
+        btn.dataset.preset = preset.id;
+        btn.addEventListener('click', () => { Object.assign(selection, fromPreset(preset)); render(); });
+        presetsEl.append(btn);
+        paintMini(btn.querySelector('canvas'), fromPreset(preset));
+      }
+
+      const colorsEl = document.getElementById('colors');
+      for (const color of manifest.colors) {
+        const sel = { ...selection, colorId: color.id, colorHex: color.hex, hats: 'none', glasses: 'none', headphones: 'none' };
+        const btn = card(`<canvas data-size="96" width="512" height="512"></canvas><span>${color.label}</span>`);
+        btn.dataset.color = color.id;
+        btn.addEventListener('click', () => {
+          selection.colorId = color.id;
+          selection.colorHex = color.hex;
+          render();
+        });
+        colorsEl.append(btn);
+        paintMini(btn.querySelector('canvas'), sel);
+      }
+
+      const slotsEl = document.getElementById('slots');
+      for (const slot of ['face', 'hats', 'glasses', 'headphones']) {
+        const section = document.createElement('section');
+        section.innerHTML = `<h2>${slot}</h2><div class="grid"></div>`;
+        const grid = section.querySelector('.grid');
+        for (const item of manifest.slots[slot].items) {
+          const btn = card(`<div class="tile-art">${item.file ? `<img src="${src(item.file)}" alt="">` : '<span>none</span>'}</div><span>${item.label}</span>`);
+          btn.dataset.slot = slot;
+          btn.dataset.id = item.id;
+          btn.addEventListener('click', () => { selection[slot] = item.id; render(); });
+          grid.append(btn);
+        }
+        slotsEl.append(section);
+      }
+
+      document.getElementById('guide').addEventListener('change', render);
+      document.getElementById('copy').addEventListener('click', async () => {
+        await navigator.clipboard.writeText(encoded());
+        document.getElementById('copy').textContent = 'Copied';
+        setTimeout(() => { document.getElementById('copy').textContent = 'Copy'; }, 1200);
+      });
+      render();
+    }
+
+    boot();
+  </script>
+</body>
+</html>

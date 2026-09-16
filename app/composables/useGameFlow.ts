@@ -1,0 +1,196 @@
+import type { GameState } from '~~/server/utils/gameState';
+
+/** Client presentation of the match. Server `status` is the source of truth; these are beats we play on top. */
+export type GameScene =
+  | 'lobby'
+  | 'game_intro'
+  | 'countdown'
+  | 'round_intro'
+  | 'question_intro'
+  | 'question'
+  | 'results'
+  | 'game_over';
+
+export type GameSequence = 'openRound' | 'nextQuestion' | 'nextRound';
+
+/** Ordered beats. Change this table to restage a flow without touching socket code. */
+export const GAME_SEQUENCES: Record<GameSequence, GameScene[]> = {
+  openRound: ['game_intro', 'countdown', 'round_intro', 'question_intro', 'question'],
+  nextQuestion: ['question_intro', 'question'],
+  nextRound: ['round_intro', 'question_intro', 'question'],
+};
+
+export const SCENE_HOLD_MS: Partial<Record<GameScene, number>> = {
+  round_intro: 4000,
+};
+
+export function gameHasQuestion(game: GameState | null | undefined) {
+  if (!game || game.status !== 'PLAYING') return false;
+  if (game.currentRoundType === 'slider' || game.currentRoundType === 'confidence') {
+    return !!game.currentQuestion;
+  }
+  if (game.currentRoundType === 'higher_lower') return !!game.currentPair;
+  if (game.currentRoundType === 'ordering') return !!game.currentTriplet;
+  return false;
+}
+
+function delay(ms: number, isCurrent: () => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    window.setTimeout(() => {
+      if (isCurrent()) resolve();
+      else reject(new Error('stale'));
+    }, ms);
+  });
+}
+
+function waitUntil(pred: () => boolean, isCurrent: () => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    if (!isCurrent()) {
+      reject(new Error('stale'));
+      return;
+    }
+    if (pred()) {
+      resolve();
+      return;
+    }
+    const id = window.setInterval(() => {
+      if (!isCurrent()) {
+        window.clearInterval(id);
+        reject(new Error('stale'));
+        return;
+      }
+      if (pred()) {
+        window.clearInterval(id);
+        resolve();
+      }
+    }, 80);
+  });
+}
+
+export function useGameFlow(hooks: {
+  playGameIntro?: (isCurrent: () => boolean) => Promise<void>;
+  onCountdownTick?: (n: number) => void;
+  playQuestionIntro?: (isCurrent: () => boolean) => Promise<void>;
+  onEnterQuestion?: () => void;
+  onEnterResults?: () => void;
+  onEnterGameOver?: () => void;
+}) {
+  const scene = ref<GameScene>('lobby');
+  let gen = 0;
+
+  const isCurrent = (token: number) => token === gen;
+
+  const cancel = () => {
+    gen += 1;
+  };
+
+  const go = (next: GameScene) => {
+    cancel();
+    scene.value = next;
+  };
+
+  const playCountdown = async (token: number) => {
+    const live = () => isCurrent(token);
+    hooks.onCountdownTick?.(3);
+    await delay(1000, live);
+    if (!live()) return;
+    hooks.onCountdownTick?.(2);
+    await delay(1000, live);
+    if (!live()) return;
+    hooks.onCountdownTick?.(1);
+    await delay(1000, live);
+    if (!live()) return;
+    hooks.onCountdownTick?.(0);
+    await delay(1500, live);
+  };
+
+  const playSequence = async (name: GameSequence, canEnterQuestion: () => boolean) => {
+    const token = ++gen;
+    const live = () => isCurrent(token);
+    try {
+      for (const step of GAME_SEQUENCES[name]) {
+        if (!live()) return;
+        scene.value = step;
+        if (step === 'game_intro') {
+          await hooks.playGameIntro?.(live);
+        } else if (step === 'countdown') {
+          await playCountdown(token);
+        } else if (step === 'round_intro') {
+          await delay(SCENE_HOLD_MS.round_intro ?? 4000, live);
+          // Hold the round card until the server actually hands out a question,
+          // otherwise the intro types a placeholder category.
+          await waitUntil(canEnterQuestion, live);
+        } else if (step === 'question_intro') {
+          await hooks.playQuestionIntro?.(live);
+        } else if (step === 'question') {
+          await waitUntil(canEnterQuestion, live);
+          if (!live()) return;
+          hooks.onEnterQuestion?.();
+        }
+      }
+    } catch {
+      // Stale generation — a newer sequence or go() cancelled this run.
+    }
+  };
+
+  const applyServerPhase = (
+    prev: GameState | null | undefined,
+    next: GameState,
+    canEnterQuestion: () => boolean,
+  ) => {
+    const from = prev?.status;
+    const to = next.status;
+
+    if (to === 'GAME_OVER' && from !== 'GAME_OVER') {
+      go('game_over');
+      hooks.onEnterGameOver?.();
+      return;
+    }
+    if (to === 'ROUND_RESULTS' && from !== 'ROUND_RESULTS') {
+      // Do not abruptly abort the intro or countdown if client is still watching them
+      if (scene.value === 'game_intro' || scene.value === 'countdown') {
+        return;
+      }
+      go('results');
+      hooks.onEnterResults?.();
+      return;
+    }
+    if (to === 'LOBBY') {
+      go('lobby');
+      return;
+    }
+
+    if (from === 'LOBBY' && to === 'ROUND_INTRO') {
+      void playSequence('openRound', canEnterQuestion);
+      return;
+    }
+    if (from === 'ROUND_RESULTS' && to === 'ROUND_INTRO') {
+      void playSequence('nextRound', canEnterQuestion);
+      return;
+    }
+    if (from === 'ROUND_RESULTS' && to === 'PLAYING') {
+      void playSequence('nextQuestion', canEnterQuestion);
+      return;
+    }
+    if (
+      from === 'PLAYING' &&
+      to === 'PLAYING' &&
+      prev &&
+      prev.currentQuestionInRound !== next.currentQuestionInRound &&
+      scene.value === 'question'
+    ) {
+      void playSequence('nextQuestion', canEnterQuestion);
+      return;
+    }
+
+    // Safety: in-game but client still on lobby (missed the start packet).
+    if (to === 'ROUND_INTRO' && scene.value === 'lobby') {
+      void playSequence('openRound', canEnterQuestion);
+    }
+    if (to === 'PLAYING' && scene.value === 'lobby') {
+      void playSequence('nextQuestion', canEnterQuestion);
+    }
+  };
+
+  return { scene, go, cancel, playSequence, applyServerPhase };
+}

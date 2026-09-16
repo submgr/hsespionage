@@ -1,0 +1,83 @@
+{
+  "version": 2,
+  "canvas": {
+    "width": 512,
+    "height": 512,
+    "background": "transparent"
+  },
+  "alignment": {
+    "headCenter": [256, 278],
+    "headRadius": 168,
+    "safeMargin": 24,
+    "hatBandY": 118,
+    "faceWindow": {
+      "note": "Eyes and beak stay here on every body so one face layer works on all four shapes."
+    }
+  },
+  "layerOrder": ["body", "face", "glasses", "headphones", "hats"],
+  "bodies": {
+    "default": "round",
+    "shadingMode": "multiply",
+    "items": [
+      { "id": "round", "label": "Round", "texture": "body/round/texture.png", "mask": "body/round/mask.png" },
+      { "id": "tall", "label": "Tall", "texture": "body/tall/texture.png", "mask": "body/tall/mask.png" },
+      { "id": "wide", "label": "Wide", "texture": "body/wide/texture.png", "mask": "body/wide/mask.png" },
+      { "id": "pear", "label": "Pear", "texture": "body/pear/texture.png", "mask": "body/pear/mask.png" }
+    ]
+  },
+  "colors": [
+    { "id": "pink", "hex": "#E98BAF", "label": "Pink" },
+    { "id": "lilac", "hex": "#A394C0", "label": "Lilac" },
+    { "id": "green", "hex": "#8FCB63", "label": "Green" },
+    { "id": "blue", "hex": "#4A9BE8", "label": "Blue" },
+    { "id": "yellow", "hex": "#F0C85A", "label": "Yellow" },
+    { "id": "violet", "hex": "#B57BD0", "label": "Violet" },
+    { "id": "coral", "hex": "#FF7A59", "label": "Coral" },
+    { "id": "mint", "hex": "#5EE0B5", "label": "Mint" }
+  ],
+  "slots": {
+    "face": {
+      "required": true,
+      "default": "default",
+      "items": [
+        { "id": "default", "label": "Default", "file": "face/default.png" }
+      ]
+    },
+    "hats": {
+      "required": false,
+      "default": "none",
+      "items": [
+        { "id": "none", "label": "None", "file": null },
+        { "id": "cap", "label": "Baseball cap", "file": "hats/cap.png" },
+        { "id": "beanie", "label": "Beanie", "file": "hats/beanie.png" },
+        { "id": "straw", "label": "Straw hat", "file": "hats/straw.png" },
+        { "id": "flower", "label": "Flower", "file": "hats/flower.png" }
+      ]
+    },
+    "glasses": {
+      "required": false,
+      "default": "none",
+      "items": [
+        { "id": "none", "label": "None", "file": null },
+        { "id": "sunglasses", "label": "Sunglasses", "file": "glasses/sunglasses.png" }
+      ]
+    },
+    "headphones": {
+      "required": false,
+      "default": "none",
+      "items": [
+        { "id": "none", "label": "None", "file": null },
+        { "id": "overear", "label": "Over-ear", "file": "headphones/overear.png" }
+      ]
+    }
+  },
+  "presets": [
+    { "id": "cap-pink", "body": "round", "color": "pink", "face": "default", "hats": "cap", "glasses": "none", "headphones": "none" },
+    { "id": "headphones-lilac", "body": "round", "color": "lilac", "face": "default", "hats": "none", "glasses": "none", "headphones": "overear" },
+    { "id": "beanie-green", "body": "round", "color": "green", "face": "default", "hats": "beanie", "glasses": "none", "headphones": "none" },
+    { "id": "shades-blue", "body": "round", "color": "blue", "face": "default", "hats": "none", "glasses": "sunglasses", "headphones": "none" },
+    { "id": "straw-yellow", "body": "round", "color": "yellow", "face": "default", "hats": "straw", "glasses": "none", "headphones": "none" },
+    { "id": "flower-violet", "body": "round", "color": "violet", "face": "default", "hats": "flower", "glasses": "none", "headphones": "none" }
+  ],
+  "notes": "Four body shapes share one face window and hat-band Y. Each shape has its own texture + mask. Accessories are shared. Do not rename files without updating this manifest."
+}

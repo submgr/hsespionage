@@ -1,0 +1,72 @@
+RECOMMENDED WORKFLOW (this is how four bodies stay aligned):
+1) Generate FOUR hero birds — round, tall, wide, pear — same face placement, no accessories.
+2) For each hero, export body/SHAPE/texture.png (grayscale shading) and body/SHAPE/mask.png (white silhouette).
+3) Generate ONE shared face + shared accessories from the ROUND hero. Do not redraw the face per body.
+
+Do not invent a new character for each layer. Reuse the heroes.
+
+AVATAR LAYER — LOCKED CANVAS (paste this as the start of every ChatGPT image prompt)
+
+Output a single PNG.
+Canvas: exactly 512 x 512 pixels.
+Background: fully transparent. No sky, no gradient, no drop shadow on the canvas, no ground.
+Do not crop. Do not add a border. Do not add text or a watermark.
+Orthographic-ish front view, cute 3D clay / plush bird (like the reference lineup).
+
+LOCKED FACE WINDOW (identical on every body and every layer):
+- Face center: pixel (256, 278)
+- Eyes around y=270, x=210 and x=302
+- Beak around (256, 320)
+- Hat-band / top of head ≈ y=110
+Keep 24px empty safe margin at every edge.
+
+FOUR BODY SHAPES (silhouette only — face landmarks do not move):
+- round: chubby sphere, radius 168px
+- tall: same height as round, narrower egg
+- wide: same height as round, much wider cheeks
+- pear: round top, heavier chin / lower mass
+The face must still sit on opaque body pixels for every shape.
+
+STYLE:
+Soft studio lighting from top-left. Smooth plastic/clay shading.
+Beak is warm orange-yellow. Eyes are large, dark, friendly.
+Head-only character (no full torso, no legs).
+
+THEN add ONE of the following blocks:
+
+--- body/round/texture.png  (same idea for tall / wide / pear) ---
+Draw ONLY this body's volume as a LIGHT GRAYSCALE texture (no color).
+No eyes, no beak, no accessories.
+Midtone around 75–90% brightness so it can be multiplied over a color.
+
+--- body/round/mask.png  (same idea for tall / wide / pear) ---
+Draw ONLY a flat WHITE silhouette of this body.
+No shading, no face, no accessories. Edge must match that shape's texture.png.
+
+--- face/default.png ---
+Draw ONLY the face features: both eyes, tiny brows, orange beak.
+The body is absent. Features sit on the locked face window.
+
+--- hats/cap.png ---
+Draw ONLY a navy baseball cap. Bird absent. Hat-band around y=118.
+
+--- hats/beanie.png ---
+Draw ONLY a ribbed green beanie with a tiny pom-pom. Bird absent.
+
+--- hats/straw.png ---
+Draw ONLY a beige straw hat with a wide brim. Bird absent.
+
+--- hats/flower.png ---
+Draw ONLY a small pink flower on the UPPER RIGHT of the locked head. Bird absent.
+
+--- glasses/sunglasses.png ---
+Draw ONLY dark sunglasses over the eye line around y=270. Bird absent.
+
+--- headphones/overear.png ---
+Draw ONLY over-ear headphones fitted to the ROUND body. Bird absent.
+
+QUALITY CHECK:
+- Transparent corners
+- Face landmarks did not drift vs the round hero
+- Only the requested part is visible
+- Filename matches the path above

@@ -4,6 +4,21 @@ import { gameManager } from '../utils/gameState';
 let io: SocketServer;
 let gameLoopInterval: NodeJS.Timeout | null = null;
 
+// Debounce lobby broadcasts so 100+ joins don't flood the network (each broadcast = full state to N clients)
+const LOBBY_DEBOUNCE_MS = 150;
+const lobbyBroadcastTimeouts = new Map<string, NodeJS.Timeout>();
+
+function scheduleLobbyBroadcast(roomCode: string) {
+  const existing = lobbyBroadcastTimeouts.get(roomCode);
+  if (existing) clearTimeout(existing);
+  const timeout = setTimeout(() => {
+    lobbyBroadcastTimeouts.delete(roomCode);
+    const game = gameManager.getGame(roomCode);
+    if (game) io.to(roomCode).emit('update-game', game);
+  }, LOBBY_DEBOUNCE_MS);
+  lobbyBroadcastTimeouts.set(roomCode, timeout);
+}
+
 export default defineNitroPlugin((nitroApp) => {
   nitroApp.hooks.hook('request', (event) => {
     // @ts-ignore
@@ -29,6 +44,11 @@ export default defineNitroPlugin((nitroApp) => {
         io.engine.on('connection_error', (err: any) => {
           console.warn(`[Socket.io] Engine connection error: ${err?.code || err?.message || err}`);
         });
+        io.engine.on('connection', (raw: { on: (ev: string, cb: (err?: Error) => void) => void }) => {
+          raw.on('error', (err) => {
+            console.warn('[Socket.io] engine socket error:', err?.message || err);
+          });
+        });
 
         // Handle errors on the underlying HTTP server to prevent crashes
         httpServer.on('clientError', (err: any, socket: any) => {
@@ -50,21 +70,36 @@ export default defineNitroPlugin((nitroApp) => {
             gameLoopInterval = setInterval(() => {
                 const games = gameManager.getAllGames();
                 games.forEach((game, roomCode) => {
+                    // tickTimer mutates this same object, so snapshot the phase before it runs
+                    const before = {
+                      status: game.status,
+                      currentRound: game.currentRound,
+                      currentQuestionInRound: game.currentQuestionInRound,
+                    };
                     const { changed, game: updatedGame } = gameManager.tickTimer(roomCode);
                     if (changed && updatedGame) {
                         try {
-                          io.to(roomCode).emit('update-game', updatedGame);
+                          // Only timer changed (no phase transition) → send tiny payload instead of full state
+                          const onlyTimer = before.status === updatedGame.status
+                            && before.currentRound === updatedGame.currentRound
+                            && before.currentQuestionInRound === updatedGame.currentQuestionInRound;
+                          if (onlyTimer) {
+                            io.to(roomCode).emit('timer-update', { timer: updatedGame.timer });
+                          } else {
+                            io.to(roomCode).emit('update-game', updatedGame);
+                          }
                         } catch (err) {
-                          console.warn(`[Socket.io] emit(update-game) failed for ${roomCode}: ${(err as any)?.message || err}`);
+                          console.warn(`[Socket.io] emit failed for ${roomCode}: ${(err as any)?.message || err}`);
                         }
                     }
-                    
-                    // Auto-reveal early if all players guessed
-                    if (updatedGame?.status === 'PLAYING' && gameManager.allPlayersGuessed(roomCode)) {
-                        if (updatedGame.timer > 3) {
-                            updatedGame.timer = 3; // Speed up to 3 seconds
+
+                    // Auto-reveal early if all players guessed (needs full state)
+                    const current = gameManager.getGame(roomCode);
+                    if (current?.status === 'PLAYING' && gameManager.allPlayersGuessed(roomCode)) {
+                        if (current.timer > 3) {
+                            current.timer = 3;
                             try {
-                              io.to(roomCode).emit('update-game', updatedGame);
+                              io.to(roomCode).emit('update-game', current);
                             } catch (err) {
                               console.warn(`[Socket.io] emit(update-game) failed for ${roomCode}: ${(err as any)?.message || err}`);
                             }
@@ -81,6 +116,9 @@ export default defineNitroPlugin((nitroApp) => {
             // Handle per-socket errors gracefully
             socket.on('error', (err) => {
               console.warn(`[Socket.io] Socket error for ${socket.id}: ${err.message}`);
+            });
+            socket.conn.on('error', (err: Error) => {
+              console.warn(`[Socket.io] transport error for ${socket.id}: ${err.message}`);
             });
 
             socket.on('create-game', (options?: { preset?: string }) => {
@@ -118,9 +156,20 @@ export default defineNitroPlugin((nitroApp) => {
                 if (success) {
                     socket.join(roomCode);
                     const updatedGame = gameManager.getGame(roomCode);
-                    io.to(roomCode).emit('update-game', updatedGame);
+                    if (updatedGame?.status === 'LOBBY') {
+                      scheduleLobbyBroadcast(roomCode);
+                    } else {
+                      io.to(roomCode).emit('update-game', updatedGame);
+                    }
                     socket.emit('host-mode', isHost);
                     console.log(`[Socket.io] ${name} joined ${roomCode} (isHost: ${isHost})`);
+                }
+            });
+
+            socket.on('update-avatar', ({ roomCode, avatar }) => {
+                if (!gameManager.isHost(roomCode, socket.id)) {
+                    const game = gameManager.updateAvatar(roomCode, socket.id, avatar);
+                    if (game) scheduleLobbyBroadcast(roomCode);
                 }
             });
 
@@ -157,6 +206,14 @@ export default defineNitroPlugin((nitroApp) => {
             socket.on('next-question', (roomCode) => {
                 if (!gameManager.isHost(roomCode, socket.id)) return;
                 const game = gameManager.nextQuestion(roomCode);
+                if (game) {
+                    io.to(roomCode).emit('update-game', game);
+                }
+            });
+
+            socket.on('start-round-questions', (roomCode) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.startRoundQuestions(roomCode);
                 if (game) {
                     io.to(roomCode).emit('update-game', game);
                 }

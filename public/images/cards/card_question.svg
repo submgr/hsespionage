@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 952 284" width="952" height="284">
+  <defs>
+    <linearGradient id="parchmentGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FAF4EA" />
+      <stop offset="50%" stop-color="#F6EFE3" />
+      <stop offset="100%" stop-color="#EFE5D3" />
+    </linearGradient>
+    <filter id="paperNoise" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="3" result="noise" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.04 0" in="noise" result="coloredNoise" />
+      <feComposite operator="in" in="coloredNoise" in2="SourceGraphic" result="noiseApplied" />
+      <feBlend mode="multiply" in="SourceGraphic" in2="noiseApplied" />
+    </filter>
+  </defs>
+  <path d="M 83 14 L 188 14 L 191 16 L 228 16 L 231 14 L 322 14 L 333 16 L 344 16 L 347 14 L 364 14 L 367 16 L 380 16 L 383 14 L 400 14 L 403 16 L 412 16 L 415 14 L 456 14 L 459 16 L 528 16 L 531 14 L 568 14 L 571 16 L 578 16 L 581 14 L 682 14 L 689 16 L 700 16 L 703 14 L 866 14 L 878 16 L 906 24 L 923 36 L 933 55 L 941 78 L 951 96 L 951 109 L 949 111 L 947 124 L 935 161 L 937 165 L 937 174 L 939 177 L 941 194 L 946 205 L 947 218 L 923 255 L 915 263 L 892 273 L 887 273 L 878 277 L 859 279 L 856 281 L 809 281 L 806 279 L 723 277 L 720 275 L 667 275 L 664 273 L 617 273 L 614 271 L 537 271 L 534 269 L 333 271 L 330 273 L 293 273 L 290 275 L 247 275 L 244 277 L 199 277 L 196 279 L 159 279 L 156 281 L 113 281 L 111 283 L 73 277 L 45 269 L 34 263 L 4 218 L 4 209 L 15 170 L 16 159 L 6 130 L 6 125 L 0 111 L 0 96 L 18 62 L 18 57 L 22 52 L 24 43 L 34 32 L 55 20 L 80 16 L 83 14 Z" fill="url(#parchmentGrad)" stroke="#D3C4AF" stroke-width="2.5" filter="url(#paperNoise)" />
+</svg>

@@ -149,6 +149,17 @@ export class GameManager {
     return true;
   }
 
+  updateAvatar(roomCode: string, playerId: string, avatar: string): GameState | null {
+    const game = this.games.get(roomCode);
+    if (!game || game.status !== 'LOBBY') return null;
+    const player = game.players.find(p => p.id === playerId);
+    if (!player) return null;
+    const clean = String(avatar || '').slice(0, 120);
+    if (!clean) return null;
+    player.avatar = clean;
+    return game;
+  }
+
   reconnectPlayer(roomCode: string, playerName: string, newSocketId: string): Player | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
@@ -238,8 +249,8 @@ export class GameManager {
     game.currentRound = 0;
     game.currentRoundType = 'slider';
     game.currentQuestionInRound = 0;
-    game.status = 'ROUND_INTRO'; // Show round intro first
-    game.timer = 5; // 5 seconds for round intro
+    game.status = 'ROUND_INTRO';
+    game.timer = 50; // Allows intro guide (~33s) + countdown + round intro before auto-start
     
     // Store initial scores
     game.previousScores = {};
@@ -252,6 +263,7 @@ export class GameManager {
   startRoundQuestions(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    if (game.status === 'PLAYING') return game;
     
     const round = ROUNDS[game.currentRound];
     game.status = 'PLAYING';
@@ -464,7 +476,7 @@ export class GameManager {
       game.currentRoundType = ROUNDS[game.currentRound].type;
       game.currentQuestionInRound = 0;
       game.status = 'ROUND_INTRO';
-      game.timer = 5; // 5 seconds for round intro
+      game.timer = 12;
     }
     
     return game;

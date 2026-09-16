@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 926 440" width="926" height="440">
+  <defs>
+    <linearGradient id="parchmentGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FAF4EA" />
+      <stop offset="50%" stop-color="#F6EFE3" />
+      <stop offset="100%" stop-color="#EFE5D3" />
+    </linearGradient>
+    <filter id="paperNoise" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="3" result="noise" />
+      <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.04 0" in="noise" result="coloredNoise" />
+      <feComposite operator="in" in="coloredNoise" in2="SourceGraphic" result="noiseApplied" />
+      <feBlend mode="multiply" in="SourceGraphic" in2="noiseApplied" />
+    </filter>
+  </defs>
+  <path d="M 682 0 L 687 2 L 690 0 L 701 0 L 703 2 L 713 0 L 717 4 L 724 3 L 729 6 L 736 6 L 739 10 L 745 12 L 751 11 L 767 18 L 778 18 L 799 28 L 808 28 L 823 34 L 829 33 L 831 36 L 836 36 L 849 42 L 866 44 L 876 48 L 887 58 L 890 58 L 901 71 L 901 78 L 904 82 L 910 100 L 909 104 L 912 106 L 911 110 L 918 124 L 922 142 L 925 146 L 919 174 L 916 179 L 905 221 L 906 244 L 909 249 L 915 286 L 919 293 L 919 300 L 921 303 L 921 322 L 897 373 L 897 376 L 887 394 L 879 403 L 873 405 L 868 411 L 860 415 L 849 417 L 816 429 L 811 429 L 785 439 L 752 439 L 750 437 L 731 437 L 728 435 L 713 435 L 710 433 L 695 433 L 692 431 L 675 431 L 672 429 L 657 429 L 654 427 L 639 427 L 636 425 L 617 425 L 614 423 L 595 423 L 592 421 L 559 419 L 556 417 L 525 415 L 522 413 L 509 413 L 506 411 L 491 411 L 488 409 L 477 409 L 474 407 L 463 407 L 460 405 L 445 405 L 442 403 L 425 403 L 422 401 L 405 401 L 402 399 L 385 399 L 382 397 L 363 397 L 360 395 L 347 395 L 344 393 L 307 391 L 304 389 L 293 389 L 290 387 L 277 387 L 274 385 L 261 385 L 258 383 L 245 383 L 242 381 L 197 377 L 194 375 L 183 375 L 180 373 L 169 373 L 166 371 L 155 371 L 152 369 L 105 365 L 102 363 L 91 363 L 88 361 L 75 359 L 52 347 L 38 332 L 22 304 L 22 299 L 20 296 L 20 283 L 18 280 L 18 265 L 16 262 L 16 247 L 14 244 L 14 231 L 12 228 L 12 219 L 6 196 L 2 165 L 0 163 L 0 142 L 4 136 L 5 127 L 11 116 L 13 105 L 18 96 L 18 91 L 21 86 L 23 76 L 32 64 L 38 62 L 40 59 L 43 59 L 45 56 L 50 56 L 55 53 L 65 51 L 91 51 L 95 48 L 100 48 L 103 50 L 124 50 L 137 46 L 156 48 L 165 44 L 178 44 L 182 41 L 188 42 L 193 38 L 198 38 L 202 35 L 206 36 L 213 32 L 224 30 L 228 27 L 234 28 L 240 26 L 242 23 L 246 24 L 257 19 L 262 20 L 273 16 L 279 18 L 338 18 L 341 16 L 350 16 L 353 18 L 376 18 L 379 20 L 392 18 L 407 22 L 426 20 L 437 24 L 454 24 L 460 22 L 473 26 L 500 26 L 503 24 L 507 26 L 524 26 L 529 23 L 540 24 L 547 20 L 570 20 L 574 17 L 578 18 L 587 14 L 592 16 L 601 12 L 605 14 L 613 11 L 628 12 L 632 9 L 638 10 L 643 7 L 667 3 L 672 4 L 682 0 Z" fill="url(#parchmentGrad)" stroke="#D3C4AF" stroke-width="2.5" filter="url(#paperNoise)" />
+</svg>
