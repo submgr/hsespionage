@@ -359,14 +359,29 @@ export class GameManager {
     const correct = game.currentQuestion!.correctPercentage;
     
     game.players.forEach(player => {
-      const guess = game.answers[player.id] as number;
-      if (guess !== undefined) {
+      const rawGuess = game.answers[player.id];
+      if (rawGuess !== undefined) {
+        const guess = Number(rawGuess);
         const diff = Math.abs(correct - guess);
         let points = 0;
-        if (diff <= 3) points = 1000;      // Perfect (±3%)
-        else if (diff <= 10) points = 500;  // Close (±10%)
-        else if (diff <= 20) points = 250;  // Okay (±20%)
-        // else 0
+        
+        if (diff === 0) {
+          points = 1200; // Точное попадание в яблочко!
+        } else if (diff <= 3) {
+          points = 1000; // Идеально (±3%)
+        } else if (diff <= 8) {
+          points = 800;  // Очень близко (±8%)
+        } else if (diff <= 15) {
+          points = 600;  // Хорошо (±15%)
+        } else if (diff <= 25) {
+          points = 400;  // Неплохо (±25%)
+        } else if (diff <= 35) {
+          points = 200;  // Тепло (±35%)
+        } else if (diff <= 45) {
+          points = 100;  // На радаре (±45%)
+        } else {
+          points = 0;    // Мимо
+        }
         
         player.score += points;
       }
@@ -380,9 +395,7 @@ export class GameManager {
       const guess = game.answers[player.id] as string;
       if (guess !== undefined) {
         if (guess === correct) {
-          player.score += 500; // Correct
-        } else {
-          player.score -= 200; // Penalty!
+          player.score += 1000; // Верный выбор в дуэли
         }
       }
     });
@@ -393,16 +406,16 @@ export class GameManager {
     
     game.players.forEach(player => {
       const guess = game.answers[player.id] as number[];
-      if (guess && guess.length === 3) {
+      if (guess && Array.isArray(guess) && guess.length === 3) {
         let correctPositions = 0;
         for (let i = 0; i < 3; i++) {
           if (guess[i] === correctOrder[i]) correctPositions++;
         }
         
         if (correctPositions === 3) {
-          player.score += 3000; // All correct
-        } else if (correctPositions >= 1) {
-          player.score += 1000; // At least 1 correct
+          player.score += 3000; // Все 3 позиции верны
+        } else if (correctPositions === 1) {
+          player.score += 1000; // 1 позиция верна
         }
       }
     });

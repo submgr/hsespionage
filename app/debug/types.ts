@@ -18,6 +18,7 @@ export type DebugRoundType = Extract<RoundType, 'slider' | 'higher_lower' | 'ord
 
 export interface ApplySceneOptions {
   roundType?: DebugRoundType;
+  playerCount?: number;
   /** If true, run timed scene animations. If false, freeze a snapshot. */
   play?: boolean;
 }

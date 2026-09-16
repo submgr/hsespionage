@@ -641,6 +641,15 @@ const showPointsFor = ref<string[]>([]);
 const showFinalScoreFor = ref<string[]>([]);
 const timer = ref(30);
 
+// Ranked players list for results sidebar (sorted by total score, then by round gain)
+const resultsRankedPlayers = computed(() => {
+  if (!game.value?.players) return [];
+  return [...game.value.players].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return getScoreDiff(b.id) - getScoreDiff(a.id);
+  });
+});
+
 // Legacy refs for compatibility (will remove later)
 const showQuestion = computed(() => currentScene.value === 'question');
 const showIntro = computed(() => currentScene.value === 'question_intro');
@@ -975,43 +984,34 @@ const startResultsScene = () => {
     playSfx('percentage_reveal.mp3', 0.9);
     
     if (roundType === 'slider') {
-      // Slider: count up percentage over 9.5s, then show players
+      // Slider: count up percentage over ~3.8s, then show players
       setTimeout(() => {
         animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
       }, 500);
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 10000); // after 9.5s reveal finishes
+      }, 4600); // right after percentage slam completes
       
     } else if (roundType === 'higher_lower') {
       // Higher/Lower: staged dramatic reveal
-      // 0s - show "Победитель..." title (suspense phase)
-      // 2s - show option A percentage
-      setTimeout(() => { hlRevealPhase.value = 'showA'; }, 2000);
-      // 5s - show option B percentage  
-      setTimeout(() => { hlRevealPhase.value = 'showB'; }, 5000);
-      // 8s - highlight winner
-      setTimeout(() => { hlRevealPhase.value = 'winner'; }, 8000);
-      // 10s - move to players
+      setTimeout(() => { hlRevealPhase.value = 'showA'; }, 1000);
+      setTimeout(() => { hlRevealPhase.value = 'showB'; }, 2200);
+      setTimeout(() => { hlRevealPhase.value = 'winner'; }, 3400);
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 10000);
+      }, 4800);
       
     } else if (roundType === 'ordering') {
       // Ordering: reveal each item one by one
-      // 2s - show 1st place
-      setTimeout(() => { orderRevealIndex.value = 0; }, 2000);
-      // 5s - show 2nd place
-      setTimeout(() => { orderRevealIndex.value = 1; }, 5000);
-      // 8s - show 3rd place
-      setTimeout(() => { orderRevealIndex.value = 2; }, 8000);
-      // 10s - move to players
+      setTimeout(() => { orderRevealIndex.value = 0; }, 1000);
+      setTimeout(() => { orderRevealIndex.value = 1; }, 2200);
+      setTimeout(() => { orderRevealIndex.value = 2; }, 3400);
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 10000);
+      }, 4600);
     }
   }, 1500);
 };
@@ -1061,7 +1061,7 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
 
   previewActive.value = true;
   showAvatarSelect.value = false;
-  const mock = createMockGame(roundType);
+  const mock = createMockGame(roundType, opts?.playerCount ?? 4);
   currentPlayerId.value = isHostMode.value ? 'host-debug' : 'p3';
 
   const freezeQuestionIntro = () => {
@@ -1579,79 +1579,63 @@ onUnmounted(() => {
   socket.off('error');
 });
 
-// Sequential player reveal for results - JACKBOX STYLE (~30s total)
+// Fast, High-Energy Staggered Reveal (~1.2 - 1.5s total for any player count up to 32)
 const revealPlayersSequentially = (totalPlayers: number) => {
-    let currentIndex = 0;
-    
-    const revealNext = () => {
-        if (currentIndex >= totalPlayers) {
-            // All players revealed - pause before showing points
-            setTimeout(() => {
-                resultsPhase.value = 'points';
-                revealPointsSequentially();
-            }, 3000);
-            return;
-        }
-        
-        revealedPlayerIndex.value = currentIndex;
-        playSfx('player_slide_in.mp3', 0.7);
-        currentIndex++;
-        
-        // Schedule next reveal
-        setTimeout(revealNext, 2500);
-    };
-    
-    revealNext();
+  const stepDelay = Math.max(35, Math.min(120, Math.floor(1200 / Math.max(1, totalPlayers))));
+  let currentIndex = 0;
+
+  const revealNext = () => {
+    if (currentIndex >= totalPlayers) {
+      // All cards in! Pause 600ms before points surge
+      window.setTimeout(() => {
+        resultsPhase.value = 'points';
+        revealPointsWave();
+      }, 600);
+      return;
+    }
+
+    revealedPlayerIndex.value = currentIndex;
+    if (currentIndex % 4 === 0 || totalPlayers <= 6) {
+      playSfx('player_slide_in.mp3', 0.5);
+    }
+    currentIndex++;
+    window.setTimeout(revealNext, stepDelay);
+  };
+
+  revealNext();
 };
 
-// Sequential points reveal - JACKBOX STYLE
-const revealPointsSequentially = () => {
-    if (!game.value) return;
-    const players = game.value.players;
-    let i = 0;
-    
-    const revealNextPoints = () => {
-        if (i < players.length) {
-            const player = players[i];
-            const points = getScoreDiff(player.id);
-            showPointsFor.value.push(player.id);
-            
-            // Play appropriate sound based on points
-            if (points === 1000) {
-                playSfx('points_pop_perfect.mp3', 0.8);
-            } else if (points > 0) {
-                playSfx('points_pop_good.mp3', 0.7);
-            } else {
-                playSfx('points_pop_zero.mp3', 0.6);
-            }
-            
-            i++;
-            // Pause after each - Perfect: 2.5s, Good: 2s, Zero: 1.8s
-            const pauseTime = points === 1000 ? 2500 : points > 0 ? 2000 : 1800;
-            setTimeout(() => {
-                // Hide points overlay, show final score for this player
-                showPointsFor.value = showPointsFor.value.filter((id) => id !== player.id);
-                if (!showFinalScoreFor.value.includes(player.id)) {
-                    showFinalScoreFor.value.push(player.id);
-                }
-                // Small pause to let final score land before next
-                setTimeout(revealNextPoints, 800);
-            }, pauseTime);
-        } else {
-            // All done - pause then applause
-            setTimeout(() => {
-                playSfx('applause.mp3', 0.6);
-                
-                // After applause, advance to next question (host only)
-                if (isHostMode.value) {
-                    setTimeout(() => {
-                        socket.emit('next-question', game.value?.roomCode);
-                    }, 3000);
-                }
-            }, 2000);
-        }
-    };
-    revealNextPoints();
+// Points Surge Wave (Fast & Celebratory, ~2s total)
+const revealPointsWave = () => {
+  if (!game.value) return;
+  const players = game.value.players;
+  
+  // Show points for all players simultaneously
+  showPointsFor.value = players.map(p => p.id);
+  
+  // Play punchy celebratory sound
+  const maxDiff = Math.max(...players.map(p => getScoreDiff(p.id)), 0);
+  if (maxDiff >= 1000) {
+    playSfx('points_pop_perfect.mp3', 0.85);
+  } else if (maxDiff > 0) {
+    playSfx('points_pop_good.mp3', 0.75);
+  } else {
+    playSfx('points_pop_zero.mp3', 0.6);
+  }
+
+  // After 1.6s, show final scores with applause
+  window.setTimeout(() => {
+    showPointsFor.value = [];
+    showFinalScoreFor.value = players.map(p => p.id);
+    playSfx('applause.mp3', 0.5);
+
+    // After celebration, host advances to next question
+    if (isHostMode.value) {
+      window.setTimeout(() => {
+        socket.emit('next-question', game.value?.roomCode);
+      }, 3500);
+    }
+  }, 1600);
 };
 
 const animatePercentage = (target: number) => {
@@ -1840,17 +1824,20 @@ const getAccuracyPercent = (playerId: string) => {
     const roundType = game.value.currentRoundType;
     
     if (roundType === 'slider') {
-      // 1000 → 100%, 500 → 70%, 250 → 40%, 0 → 10%
-      if (points >= 1000) return 100;
-      if (points >= 500) return 70;
-      if (points >= 250) return 40;
-      return 10;
+      if (points >= 1200) return 100;
+      if (points >= 1000) return 95;
+      if (points >= 800) return 80;
+      if (points >= 600) return 65;
+      if (points >= 400) return 45;
+      if (points >= 200) return 30;
+      if (points >= 100) return 15;
+      return 5;
     } else if (roundType === 'higher_lower') {
       return points > 0 ? 100 : 0;
     } else if (roundType === 'ordering') {
       if (points >= 3000) return 100;
-      if (points >= 1000) return 55;
-      return 10;
+      if (points >= 1000) return 50;
+      return 5;
     }
     return 0;
 };
@@ -1861,9 +1848,13 @@ const getAccuracyLabel = (playerId: string) => {
     const roundType = game.value?.currentRoundType;
     
     if (roundType === 'slider') {
+      if (points >= 1200) return 'В ЯБЛОЧКО!';
       if (points >= 1000) return 'ИДЕАЛЬНО';
-      if (points >= 500) return 'БЛИЗКО';
-      if (points >= 250) return 'НЕПЛОХО';
+      if (points >= 800) return 'БЛИЗКО';
+      if (points >= 600) return 'ХОРОШО';
+      if (points >= 400) return 'НЕПЛОХО';
+      if (points >= 200) return 'ТЕПЛО';
+      if (points >= 100) return 'ЧУТЬ-ЧУТЬ';
       return 'МИМО';
     } else if (roundType === 'higher_lower') {
       return points > 0 ? 'ВЕРНО' : 'НЕВЕРНО';
@@ -3348,70 +3339,98 @@ const formatPlayerAnswer = (playerId: string) => {
             </Transition>
           </div>
           
-          <!-- RIGHT: Player Reveals — Guesspionage Style -->
-          <div class="fixed right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 w-56 md:w-72">
-            <div class="flex flex-col gap-2">
+          <!-- RIGHT SIDEBAR: Player Scores & Leaderboard (Supports 2 to 32 players seamlessly) -->
+          <div class="fixed right-3 sm:right-6 top-16 bottom-6 z-40 w-72 sm:w-80 md:w-96 flex flex-col bg-[#0e0524]/90 backdrop-blur-xl rounded-2xl border-2 border-white/20 shadow-[0_12px_40px_rgba(0,0,0,0.8),0_0_20px_rgba(139,92,246,0.25)] overflow-hidden">
+            
+            <!-- Sidebar Header -->
+            <div class="px-4 py-3 bg-black/50 border-b border-white/10 flex items-center justify-between flex-shrink-0">
+              <div class="flex items-center gap-2">
+                <span class="text-base sm:text-lg">🏆</span>
+                <span class="font-black text-xs sm:text-sm uppercase tracking-wider text-white">Таблица раунда</span>
+              </div>
+              <div class="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] sm:text-xs font-black text-purple-200">
+                {{ game.players.length }} игроков
+              </div>
+            </div>
+
+            <!-- Scrollable Player List -->
+            <div class="flex-1 overflow-y-auto p-2 sm:p-2.5 space-y-1.5 custom-scrollbar">
               <TransitionGroup name="player-reveal">
-                <div 
-                  v-for="(player, index) in game.players"
+                <div
+                  v-for="(player, index) in resultsRankedPlayers"
                   :key="player.id"
                   v-show="index <= revealedPlayerIndex"
-                  class="relative transform transition-all"
+                  class="relative rounded-xl overflow-hidden border transition-all duration-300"
+                  :class="[
+                    index === 0 && getScoreDiff(player.id) > 0 ? 'border-yellow-400 bg-yellow-500/15 shadow-[0_0_15px_rgba(250,204,21,0.25)]' :
+                    index === 1 ? 'border-purple-300/40 bg-purple-900/30' :
+                    index === 2 ? 'border-amber-600/40 bg-amber-900/25' :
+                    'border-white/10 bg-black/40 hover:bg-white/5'
+                  ]"
                 >
-                  <div class="bg-black/80 backdrop-blur-md rounded-xl overflow-hidden border-2 transition-all duration-500"
-                    :class="[getAccuracyGlow(player.id)]"
-                  >
-                    <!-- Top row: avatar + name + answer -->
-                    <div class="flex items-center gap-2 px-3 pt-2.5 pb-1">
-                      <div class="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
-                        <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="36" />
+                  <!-- Standard Card (for <= 6 players) -->
+                  <div v-if="game.players.length <= 6" class="p-2.5">
+                    <div class="flex items-center gap-2">
+                      <!-- Rank -->
+                      <span class="w-5 text-center text-xs font-black font-mono" :class="index === 0 ? 'text-yellow-400' : index === 1 ? 'text-purple-300' : index === 2 ? 'text-amber-400' : 'text-white/40'">
+                        #{{ index + 1 }}
+                      </span>
+                      <!-- Avatar -->
+                      <div class="w-8 h-8 rounded-lg bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
+                        <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="30" />
                       </div>
+                      <!-- Name -->
                       <div class="flex-1 min-w-0">
-                        <div class="font-black text-xs md:text-sm truncate text-white leading-tight">{{ player.name }}</div>
+                        <div class="font-black text-xs truncate text-white leading-tight">{{ player.name }}</div>
+                        <div class="text-[10px] font-bold" :class="getScoreDiff(player.id) > 0 ? 'text-emerald-400' : 'text-white/40'">
+                          {{ getAccuracyLabel(player.id) }}
+                        </div>
                       </div>
-                      <div class="text-right flex-shrink-0">
-                        <div class="text-lg md:text-xl font-mono font-black leading-tight"
-                          :class="getScoreDiff(player.id) > 0 ? 'text-white' : getScoreDiff(player.id) < 0 ? 'text-red-400' : 'text-gray-400'"
-                        >
+                      <!-- Answer + Points -->
+                      <div class="text-right flex-shrink-0 flex flex-col items-end">
+                        <div class="text-xs font-black font-mono text-purple-200">
                           {{ formatPlayerAnswer(player.id) }}
                         </div>
-                      </div>
-                    </div>
-                    
-                    <!-- Accuracy bar (Guesspionage style) -->
-                    <div class="px-3 pb-2.5 pt-1">
-                      <div class="flex items-center justify-between mb-1">
-                        <span class="text-[10px] font-black uppercase tracking-wider"
-                          :class="getAccuracyPercent(player.id) >= 90 ? 'text-yellow-400' : getAccuracyPercent(player.id) >= 60 ? 'text-green-400' : getAccuracyPercent(player.id) >= 30 ? 'text-orange-400' : 'text-red-400'"
-                        >{{ getAccuracyLabel(player.id) }}</span>
-                        <span v-if="showFinalScoreFor.includes(player.id)" class="text-[10px] font-bold text-yellow-300">
-                          Итог: <span class="font-mono">{{ player.score }}</span>
-                        </span>
-                      </div>
-                      <div class="w-full h-2 bg-white/10 rounded-full overflow-hidden">
-                        <div 
-                          class="h-full rounded-full bg-gradient-to-r transition-all duration-1000 ease-out accuracy-bar-animate"
-                          :class="[getAccuracyBarColor(player.id)]"
-                          :style="{ width: `${getAccuracyPercent(player.id)}%` }"
-                        ></div>
-                      </div>
-                    </div>
-                    
-                    <!-- Points Overlay -->
-                    <Transition name="points-pop">
-                      <div v-if="showPointsFor.includes(player.id)" 
-                        class="absolute inset-0 flex items-center justify-center bg-black/90 rounded-xl z-10"
-                      >
-                        <div class="text-center">
-                          <div class="text-4xl md:text-5xl font-black drop-shadow-lg"
-                            :class="getScoreDiff(player.id) > 0 ? 'text-green-400' : 'text-red-400'"
-                          >
-                            {{ getScoreDiff(player.id) > 0 ? '+' : '' }}{{ getScoreDiff(player.id) }}
-                          </div>
-                          <div class="text-xs text-white/60 font-bold mt-1">очков</div>
+                        <div v-if="showPointsFor.includes(player.id)" class="text-xs font-black text-emerald-400 animate-bounce">
+                          +{{ getScoreDiff(player.id) }}
+                        </div>
+                        <div v-else class="text-xs font-black font-mono text-yellow-300">
+                          {{ player.score }}
                         </div>
                       </div>
-                    </Transition>
+                    </div>
+                  </div>
+
+                  <!-- Compact Row (for > 6 players, up to 32 players) -->
+                  <div v-else class="px-2 py-1.5 flex items-center gap-2">
+                    <!-- Rank -->
+                    <span class="w-4 text-center text-[10px] font-black font-mono flex-shrink-0" :class="index === 0 ? 'text-yellow-400' : index === 1 ? 'text-purple-300' : index === 2 ? 'text-amber-400' : 'text-white/40'">
+                      {{ index + 1 }}
+                    </span>
+                    <!-- Avatar -->
+                    <div class="w-6 h-6 rounded-md bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
+                      <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="22" />
+                    </div>
+                    <!-- Name -->
+                    <div class="flex-1 min-w-0">
+                      <div class="font-bold text-[11px] truncate text-white leading-tight">{{ player.name }}</div>
+                    </div>
+                    <!-- Guess -->
+                    <span class="text-[10px] font-mono font-bold text-purple-200/80 bg-white/5 px-1.5 py-0.5 rounded flex-shrink-0">
+                      {{ formatPlayerAnswer(player.id) }}
+                    </span>
+                    <!-- Points / Score -->
+                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                      <span
+                        v-if="showPointsFor.includes(player.id)"
+                        class="text-[10px] font-black font-mono text-emerald-400 animate-pulse bg-emerald-500/20 px-1 py-0.5 rounded"
+                      >
+                        +{{ getScoreDiff(player.id) }}
+                      </span>
+                      <span class="text-xs font-black font-mono text-yellow-300 min-w-[34px] text-right">
+                        {{ player.score }}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </TransitionGroup>
@@ -4748,6 +4767,21 @@ body {
   border: 4px solid rgba(52, 211, 153, 0.85);
   pointer-events: none;
   animation: shockwave-burst 0.9s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(168, 85, 247, 0.4);
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(168, 85, 247, 0.7);
 }
 
 @keyframes shockwave-burst {

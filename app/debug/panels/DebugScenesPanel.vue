@@ -3,6 +3,7 @@ import { hasDebugRuntime, useDebugRuntime } from '../registry';
 import type { DebugRoundType, DebugScene } from '../types';
 
 const roundType = ref<DebugRoundType>('slider');
+const playerCount = ref(4);
 const play = ref(false);
 
 const scenes: { id: DebugScene; label: string }[] = [
@@ -20,7 +21,7 @@ const scenes: { id: DebugScene; label: string }[] = [
 
 const apply = (scene: DebugScene) => {
   if (!hasDebugRuntime()) return;
-  useDebugRuntime().applyScene(scene, { roundType: roundType.value, play: play.value });
+  useDebugRuntime().applyScene(scene, { roundType: roundType.value, play: play.value, playerCount: playerCount.value });
 };
 </script>
 
@@ -37,6 +38,21 @@ const apply = (scene: DebugScene) => {
           @click="roundType = rt"
         >
           {{ rt === 'slider' ? 'Слайдер' : rt === 'higher_lower' ? 'Больше/меньше' : 'Порядок' }}
+        </button>
+      </div>
+    </div>
+
+    <div>
+      <div class="text-[10px] font-black uppercase tracking-wider text-cyan-300 mb-1">Игроков в демо</div>
+      <div class="flex flex-wrap gap-1">
+        <button
+          v-for="cnt in [4, 8, 16, 32]"
+          :key="cnt"
+          class="px-2 py-1 rounded text-[10px] font-bold"
+          :class="playerCount === cnt ? 'bg-cyan-400 text-black' : 'bg-white/10 hover:bg-white/20'"
+          @click="playerCount = cnt"
+        >
+          {{ cnt }} игр.
         </button>
       </div>
     </div>
