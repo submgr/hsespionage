@@ -1911,9 +1911,9 @@ const revealPlayersSequentially = (totalPlayers: number, live: () => boolean = (
 const pickReactionType = (): 'bullseye' | 'close' | 'miss' | 'spread' | 'general' => {
   const g = game.value;
   if (!g) return 'general';
-  const diffs = g.players.map(p => getScoreDiff(p.id));
+  const diffs = g.players.map((p: Player) => getScoreDiff(p.id));
   const maxDiff = Math.max(...diffs, 0);
-  const scored = diffs.filter(d => d > 0).length;
+  const scored = diffs.filter((d: number) => d > 0).length;
   if (scored === 0) return 'miss';
 
   switch (g.currentRoundType) {

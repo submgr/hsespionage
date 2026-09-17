@@ -254,7 +254,7 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
   const playRoundIntro = (roundIndex: number, onDuck?: (d: boolean) => void) => {
     const files = ['round1_intro.mp3', 'round2_intro.mp3', 'round3_intro.mp3'];
     const safeIndex = Math.min(files.length - 1, Math.max(0, Math.floor(roundIndex)));
-    return playVoice(files[safeIndex], { onDuck });
+    return playVoice(files[safeIndex] ?? 'round1_intro.mp3', { onDuck });
   };
 
   const playQuestionStart = (roundType?: string, onDuck?: (d: boolean) => void) => {
