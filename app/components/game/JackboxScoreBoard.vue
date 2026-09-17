@@ -13,6 +13,12 @@ const props = withDefaults(defineProps<{
   isFinal?: boolean;
   isHost?: boolean;
   autoBreakout?: boolean;
+  /** Did the leader change on the last question (drives the "new leader" comment). */
+  leaderChanged?: boolean;
+  /** After the last round the next stop is the survey, so the "next round!" line is skipped. */
+  isLastRound?: boolean;
+  /** Host muted the sound: skip narrator lines (timeline still runs). */
+  muted?: boolean;
 }>(), {
   title: 'scores',
   subtitle: 'Раунд 1',
@@ -20,6 +26,9 @@ const props = withDefaults(defineProps<{
   isFinal: false,
   isHost: true,
   autoBreakout: false,
+  leaderChanged: false,
+  isLastRound: false,
+  muted: false,
 });
 
 const emit = defineEmits<{
@@ -27,7 +36,27 @@ const emit = defineEmits<{
   menu: [];
 }>();
 
-const voiceHost = useVoiceHost();
+const voiceHost = useVoiceHost({ isMuted: () => props.muted || !props.isHost });
+
+// Round scoreboard timeline (ms): rank digits are visible immediately, the players pop in
+// PLAYERS_REVEAL_DELAY_MS after the narrator starts, then we hold HOLD_AFTER_PLAYERS_MS more.
+// The actual advance also waits for every voice line to finish, so nothing gets cut.
+const PLAYERS_REVEAL_DELAY_MS = 6000;
+const HOLD_AFTER_PLAYERS_MS = 15000;
+
+const playersRevealed = ref(false);
+const advancing = ref(false);
+let mounted = true;
+let timelineGen = 0;
+let timelineTimers: number[] = [];
+
+const clearTimeline = () => {
+  timelineTimers.forEach((t) => window.clearTimeout(t));
+  timelineTimers = [];
+};
+const wait = (ms: number) => new Promise<void>((r) => {
+  timelineTimers.push(window.setTimeout(r, ms));
+});
 
 // Sort players by score descending
 const ranked = computed(() => {
@@ -54,23 +83,32 @@ const revealSecondsLeft = ref(7);
 let revealTimer: ReturnType<typeof setInterval> | null = null;
 const showAllDrawer = ref(false);
 
+const winnerWaitingForVoice = ref(false);
+
 const startWinnerSequence = () => {
   if (!props.isFinal || !ranked.value[0]) {
     showWinnerReveal.value = false;
     return;
   }
   showWinnerReveal.value = true;
+  winnerWaitingForVoice.value = false;
   revealSecondsLeft.value = 7;
   synthFanfare(0.32);
-  if (props.isHost) {
-    voiceHost.playWinnerShout();
-  }
+  playersRevealed.value = true; // final board: everyone is shown as soon as the curtain lifts
+  const shout = voiceHost.playWinnerShout();
 
   if (revealTimer) clearInterval(revealTimer);
   revealTimer = setInterval(() => {
     revealSecondsLeft.value--;
     if (revealSecondsLeft.value <= 0) {
-      goToScoreboard();
+      if (revealTimer) clearInterval(revealTimer);
+      revealTimer = null;
+      // Some winner takes run ~12s: hold the spotlight until the narrator has finished.
+      winnerWaitingForVoice.value = true;
+      void shout.then(() => {
+        if (!mounted || !showWinnerReveal.value) return;
+        goToScoreboard();
+      });
     }
   }, 1000);
 };
@@ -80,43 +118,79 @@ const goToScoreboard = () => {
     clearInterval(revealTimer);
     revealTimer = null;
   }
+  winnerWaitingForVoice.value = false;
+  if (!showWinnerReveal.value) return;
   showWinnerReveal.value = false;
-  if (props.isHost) {
-    voiceHost.playWinnerToScoreboard();
-  }
+  void voiceHost.playWinnerToScoreboard();
 };
 
 const replayWinner = () => {
   startWinnerSequence();
 };
 
+/** Manual skip by the host: advance right away (intentionally cuts whatever is playing). */
 const handleAdvance = () => {
-  if (props.isHost) {
-    voiceHost.playLeaderboardNextRound();
-  }
+  if (advancing.value) return;
+  advancing.value = true;
+  timelineGen += 1;
+  clearTimeline();
   emit('advance');
 };
 
 const handleMenu = () => {
-  if (props.isHost) {
-    voiceHost.playGameGoodbye();
-  }
+  void voiceHost.playGameGoodbye();
   emit('menu');
 };
 
+/**
+ * Round scoreboard: enter line → (players at +6s) → comment line → hold → "next round" line → advance.
+ * Every step is gated on audio completion, with the fixed delays as minimums, not maximums.
+ */
+const runRoundTimeline = async () => {
+  const gen = ++timelineGen;
+  const live = () => mounted && gen === timelineGen && !props.isFinal;
+  playersRevealed.value = false;
+  advancing.value = false;
+
+  const enter = voiceHost.playLeaderboardEnter();
+  const revealAt = wait(PLAYERS_REVEAL_DELAY_MS).then(() => {
+    if (live()) playersRevealed.value = true;
+  });
+
+  await enter;
+  if (!live()) return;
+  await voiceHost.playLeaderboardComment(props.leaderChanged);
+  if (!live()) return;
+
+  // Players must be on screen for HOLD_AFTER_PLAYERS_MS, measured from the moment they appeared.
+  await revealAt;
+  if (!live()) return;
+  await wait(HOLD_AFTER_PLAYERS_MS);
+  if (!live()) return;
+  await voiceHost.whenIdle();
+  if (!live()) return;
+
+  if (!props.isLastRound) {
+    await voiceHost.playLeaderboardNextRound();
+    if (!live()) return;
+  }
+  advancing.value = true;
+  emit('advance');
+};
+
 onMounted(() => {
+  mounted = true;
   if (props.isFinal) {
     startWinnerSequence();
-  } else if (props.isHost) {
-    voiceHost.playLeaderboardEnter();
-    setTimeout(() => {
-      voiceHost.playLeaderboardComment();
-    }, 4500);
+  } else {
+    void runRoundTimeline();
   }
 });
 
 watch(() => props.isFinal, (val) => {
   if (val) {
+    timelineGen += 1;
+    clearTimeline();
     startWinnerSequence();
   } else {
     showWinnerReveal.value = false;
@@ -124,6 +198,9 @@ watch(() => props.isFinal, (val) => {
 });
 
 onUnmounted(() => {
+  mounted = false;
+  timelineGen += 1;
+  clearTimeline();
   if (revealTimer) {
     clearInterval(revealTimer);
     revealTimer = null;
@@ -188,7 +265,8 @@ onUnmounted(() => {
         <!-- Auto-progress indicator (Click anywhere to skip, NO intrusive buttons!) -->
         <div class="winner-auto-bar">
           <div class="winner-bar-text">
-            <span>Общий счёт через {{ revealSecondsLeft }}с</span>
+            <span v-if="revealSecondsLeft > 0">Общий счёт через {{ revealSecondsLeft }}с</span>
+            <span v-else>🎙 Секунду...</span>
             <span class="winner-tap-hint">• нажмите в любое место, чтобы перейти сразу →</span>
           </div>
           <div class="winner-progress-track">
@@ -205,7 +283,7 @@ onUnmounted(() => {
     <!-- ============================================================= -->
     <!-- VIEW B: FULL SCOREBOARD (2 Rows: 1>2>3 on top, 4 5 6 on bottom)-->
     <!-- ============================================================= -->
-    <div v-show="!showWinnerReveal" class="full-scoreboard-content">
+    <div v-show="!showWinnerReveal" class="full-scoreboard-content" :class="{ 'players-hidden': !playersRevealed }">
       
       <!-- TOP-LEFT: VINTAGE TAPE STAMP -->
       <div class="stamp-container">
@@ -412,14 +490,19 @@ onUnmounted(() => {
       <!-- CONTROLS BAR (Bottom Center) -->
       <div v-if="isHost" class="host-advance-bar">
         <!-- Round mode: Advance to next round -->
-        <button
-          v-if="!isFinal"
-          type="button"
-          class="btn-jackbox btn-yellow px-10 py-3.5 sm:px-14 sm:py-4 text-lg sm:text-xl font-black shadow-[0_0_35px_rgba(250,204,21,0.5)] active:scale-95 transition-transform"
-          @click="handleAdvance"
-        >
-          К СЛЕДУЮЩЕМУ РАУНДУ →
-        </button>
+        <div v-if="!isFinal" class="flex flex-col items-center gap-2">
+          <button
+            type="button"
+            class="btn-jackbox btn-yellow px-10 py-3.5 sm:px-14 sm:py-4 text-lg sm:text-xl font-black shadow-[0_0_35px_rgba(250,204,21,0.5)] active:scale-95 transition-transform disabled:opacity-60"
+            :disabled="advancing"
+            @click="handleAdvance"
+          >
+            {{ advancing ? 'ПЕРЕХОДИМ...' : (isLastRound ? 'К ОПРОСУ →' : 'К СЛЕДУЮЩЕМУ РАУНДУ →') }}
+          </button>
+          <span v-if="!advancing" class="text-[11px] font-bold uppercase tracking-wider text-white/55">
+            🎙 Дальше автоматически, когда ведущий закончит
+          </span>
+        </div>
 
         <!-- Final mode: Menu return + Optional Winner replay -->
         <div v-else class="flex items-center gap-4">
@@ -717,6 +800,43 @@ onUnmounted(() => {
   justify-content: space-between;
 }
 
+/* Round scoreboard: rank digits are on stage from the first frame; the characters, nameplates and
+   the 9+ ribbon pop in later (see PLAYERS_REVEAL_DELAY_MS). We animate `opacity` + the standalone
+   `scale`/`translate` properties so the existing inline rotate() and sway keyframes stay intact. */
+.avatar-mount,
+.black-nameplate,
+.rest-players-ribbon {
+  transition:
+    opacity 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275),
+    scale 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275),
+    translate 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.players-hidden .avatar-mount,
+.players-hidden .black-nameplate,
+.players-hidden .rest-players-ribbon {
+  opacity: 0;
+  scale: 0.55;
+  translate: 0 40px;
+  pointer-events: none;
+}
+
+.rank-col-2 .avatar-mount,
+.rank-col-2 .black-nameplate { transition-delay: 0.08s; }
+.rank-col-3 .avatar-mount,
+.rank-col-3 .black-nameplate { transition-delay: 0.16s; }
+.bottom-uniform-row .number-col:nth-child(1) .avatar-mount,
+.bottom-uniform-row .number-col:nth-child(1) .black-nameplate { transition-delay: 0.22s; }
+.bottom-uniform-row .number-col:nth-child(2) .avatar-mount,
+.bottom-uniform-row .number-col:nth-child(2) .black-nameplate { transition-delay: 0.28s; }
+.bottom-uniform-row .number-col:nth-child(3) .avatar-mount,
+.bottom-uniform-row .number-col:nth-child(3) .black-nameplate { transition-delay: 0.34s; }
+.bottom-uniform-row .number-col:nth-child(4) .avatar-mount,
+.bottom-uniform-row .number-col:nth-child(4) .black-nameplate { transition-delay: 0.4s; }
+.bottom-uniform-row .number-col:nth-child(5) .avatar-mount,
+.bottom-uniform-row .number-col:nth-child(5) .black-nameplate { transition-delay: 0.46s; }
+.rest-players-ribbon { transition-delay: 0.5s; }
+
 /* Vintage paper stamp in top left */
 .stamp-container {
   position: absolute;
@@ -972,7 +1092,11 @@ onUnmounted(() => {
   align-items: center;
   z-index: 8;
   filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.85));
-  transition: transform 0.3s ease;
+  transition:
+    transform 0.3s ease,
+    opacity 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275),
+    scale 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275),
+    translate 0.55s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 
 .rank-1-mount { top: 4%; }
