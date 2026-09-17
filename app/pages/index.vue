@@ -930,6 +930,12 @@ const playTrack = (track: 'lobby' | 'intense') => {
 
 const toggleMute = () => {
   isMuted.value = !isMuted.value;
+
+  if (isMuted.value) {
+    // Cut the narrator too; awaiting flows resolve immediately and simply move on.
+    voiceHost.stopVoice();
+    stopHostVoice();
+  }
   
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
@@ -1856,6 +1862,7 @@ onMounted(() => {
 // Cleanup socket listeners on unmount to prevent stacking when navigating between pages
 onUnmounted(() => {
   stopRoundSlideCycle();
+  stopStartQuestionsRetry();
   bindDebugRuntime(null);
   if (debugKeyHandler) {
     window.removeEventListener('keydown', debugKeyHandler);
@@ -3787,107 +3794,75 @@ const formatPlayerAnswer = (playerId: string) => {
                   </div>
                 </template>
                 
-                <!-- Timer at bottom -->
-                <div v-if="resultsPhase === 'points'" class="mt-8 text-white/50 text-base font-bold">
-                  Дальше через <span class="text-yellow-300 font-mono text-lg">{{ timer }}</span>
-                </div>
               </div>
             </Transition>
           </div>
           
-          <!-- RIGHT SIDEBAR: Player Scores & Leaderboard (Supports 2 to 32 players seamlessly) -->
-          <div class="fixed right-3 sm:right-6 top-16 bottom-6 z-40 w-72 sm:w-80 md:w-96 flex flex-col bg-[#0e0524]/90 backdrop-blur-xl rounded-2xl border-2 border-white/20 shadow-[0_12px_40px_rgba(0,0,0,0.8),0_0_20px_rgba(139,92,246,0.25)] overflow-hidden">
-            
-            <!-- Sidebar Header -->
-            <div class="px-4 py-3 bg-black/50 border-b border-white/10 flex items-center justify-between flex-shrink-0">
-              <div class="flex items-center gap-2">
-                <span class="text-base sm:text-lg">🏆</span>
-                <span class="font-black text-xs sm:text-sm uppercase tracking-wider text-white">Таблица раунда</span>
-              </div>
-              <div class="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] sm:text-xs font-black text-purple-200">
-                {{ game.players.length }} игроков
-              </div>
-            </div>
+          <!-- RIGHT EDGE: round standings, no card chrome — plain rows hugging the right edge
+               over a soft left→right shade for legibility (supports 2 to 32 players). -->
+          <div class="results-edge-list fixed right-0 top-14 bottom-4 z-40 w-64 sm:w-72 md:w-80 flex flex-col justify-center pointer-events-none">
+            <div class="results-edge-shade" aria-hidden="true"></div>
 
-            <!-- Scrollable Player List -->
-            <div class="flex-1 overflow-y-auto p-2 sm:p-2.5 space-y-1.5 custom-scrollbar">
-              <TransitionGroup name="player-reveal">
+            <div class="relative flex-1 min-h-0 overflow-y-auto no-scrollbar py-2 pr-3 sm:pr-5 pl-6 flex flex-col">
+              <TransitionGroup name="player-reveal" tag="div" class="flex flex-col my-auto" :class="game.players.length <= 6 ? 'gap-2' : game.players.length <= 14 ? 'gap-1' : 'gap-0.5'">
                 <div
                   v-for="(player, index) in resultsRankedPlayers"
                   :key="player.id"
                   v-show="index <= revealedPlayerIndex"
-                  class="relative rounded-xl overflow-hidden border transition-all duration-300"
-                  :class="[
-                    index === 0 && getScoreDiff(player.id) > 0 ? 'border-yellow-400 bg-yellow-500/15 shadow-[0_0_15px_rgba(250,204,21,0.25)]' :
-                    index === 1 ? 'border-purple-300/40 bg-purple-900/30' :
-                    index === 2 ? 'border-amber-600/40 bg-amber-900/25' :
-                    'border-white/10 bg-black/40 hover:bg-white/5'
-                  ]"
+                  class="results-edge-row flex items-center justify-end gap-2 sm:gap-2.5 transition-opacity duration-300"
+                  :class="game.players.length <= 6 ? 'py-0.5' : ''"
                 >
-                  <!-- Standard Card (for <= 6 players) -->
-                  <div v-if="game.players.length <= 6" class="p-2.5">
-                    <div class="flex items-center gap-2">
-                      <!-- Rank -->
-                      <span class="w-5 text-center text-xs font-black font-mono" :class="index === 0 ? 'text-yellow-400' : index === 1 ? 'text-purple-300' : index === 2 ? 'text-amber-400' : 'text-white/40'">
-                        #{{ index + 1 }}
-                      </span>
-                      <!-- Avatar -->
-                      <div class="w-8 h-8 rounded-lg bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
-                        <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="30" />
-                      </div>
-                      <!-- Name -->
-                      <div class="flex-1 min-w-0">
-                        <div class="font-black text-xs truncate text-white leading-tight">{{ player.name }}</div>
-                        <div class="text-[10px] font-bold" :class="getScoreDiff(player.id) > 0 ? 'text-emerald-400' : 'text-white/40'">
-                          {{ getAccuracyLabel(player.id) }}
-                        </div>
-                      </div>
-                      <!-- Answer + Points -->
-                      <div class="text-right flex-shrink-0 flex flex-col items-end">
-                        <div class="text-xs font-black font-mono text-purple-200">
-                          {{ formatPlayerAnswer(player.id) }}
-                        </div>
-                        <div v-if="showPointsFor.includes(player.id)" class="text-xs font-black text-emerald-400 animate-bounce">
-                          +{{ getScoreDiff(player.id) }}
-                        </div>
-                        <div v-else class="text-xs font-black font-mono text-yellow-300">
-                          {{ player.score }}
-                        </div>
-                      </div>
+                  <!-- Rank -->
+                  <span
+                    class="w-6 text-right font-black font-mono tabular-nums flex-shrink-0"
+                    :class="[
+                      game.players.length <= 6 ? 'text-sm' : 'text-[11px]',
+                      index === 0 ? 'text-yellow-300' : index === 1 ? 'text-purple-200' : index === 2 ? 'text-amber-300' : 'text-white/45'
+                    ]"
+                  >{{ index + 1 }}</span>
+
+                  <!-- Avatar -->
+                  <div
+                    class="flex-shrink-0 rounded-lg overflow-hidden flex items-center justify-center"
+                    :class="[
+                      game.players.length <= 6 ? 'w-8 h-8' : 'w-6 h-6',
+                      index === 0 && getScoreDiff(player.id) > 0 ? 'ring-2 ring-yellow-300/80' : ''
+                    ]"
+                  >
+                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="game.players.length <= 6 ? 30 : 22" />
+                  </div>
+
+                  <!-- Name + accuracy -->
+                  <div class="flex-1 min-w-0 text-right">
+                    <div class="font-black truncate text-white leading-tight" :class="game.players.length <= 6 ? 'text-sm' : 'text-[11px]'">
+                      {{ player.name }}
+                    </div>
+                    <div
+                      v-if="game.players.length <= 6"
+                      class="text-[10px] font-bold leading-tight"
+                      :class="getScoreDiff(player.id) > 0 ? 'text-emerald-300' : 'text-white/40'"
+                    >
+                      {{ getAccuracyLabel(player.id) }}
                     </div>
                   </div>
 
-                  <!-- Compact Row (for > 6 players, up to 32 players) -->
-                  <div v-else class="px-2 py-1.5 flex items-center gap-2">
-                    <!-- Rank -->
-                    <span class="w-4 text-center text-[10px] font-black font-mono flex-shrink-0" :class="index === 0 ? 'text-yellow-400' : index === 1 ? 'text-purple-300' : index === 2 ? 'text-amber-400' : 'text-white/40'">
-                      {{ index + 1 }}
-                    </span>
-                    <!-- Avatar -->
-                    <div class="w-6 h-6 rounded-md bg-white/10 p-0.5 flex-shrink-0 overflow-hidden flex items-center justify-center">
-                      <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="22" />
-                    </div>
-                    <!-- Name -->
-                    <div class="flex-1 min-w-0">
-                      <div class="font-bold text-[11px] truncate text-white leading-tight">{{ player.name }}</div>
-                    </div>
-                    <!-- Guess -->
-                    <span class="text-[10px] font-mono font-bold text-purple-200/80 bg-white/5 px-1.5 py-0.5 rounded flex-shrink-0">
-                      {{ formatPlayerAnswer(player.id) }}
-                    </span>
-                    <!-- Points / Score -->
-                    <div class="flex items-center gap-1.5 flex-shrink-0">
-                      <span
-                        v-if="showPointsFor.includes(player.id)"
-                        class="text-[10px] font-black font-mono text-emerald-400 animate-pulse bg-emerald-500/20 px-1 py-0.5 rounded"
-                      >
-                        +{{ getScoreDiff(player.id) }}
-                      </span>
-                      <span class="text-xs font-black font-mono text-yellow-300 min-w-[34px] text-right">
-                        {{ player.score }}
-                      </span>
-                    </div>
-                  </div>
+                  <!-- Answer -->
+                  <span
+                    class="font-mono font-bold text-purple-200/90 flex-shrink-0 text-right"
+                    :class="game.players.length <= 6 ? 'text-xs min-w-[36px]' : 'text-[10px] min-w-[30px]'"
+                  >{{ formatPlayerAnswer(player.id) }}</span>
+
+                  <!-- Points / Score -->
+                  <span
+                    v-if="showPointsFor.includes(player.id)"
+                    class="font-black font-mono text-emerald-300 flex-shrink-0 text-right animate-bounce"
+                    :class="game.players.length <= 6 ? 'text-sm min-w-[52px]' : 'text-[11px] min-w-[44px]'"
+                  >+{{ getScoreDiff(player.id) }}</span>
+                  <span
+                    v-else
+                    class="font-black font-mono text-yellow-300 flex-shrink-0 text-right tabular-nums"
+                    :class="game.players.length <= 6 ? 'text-sm min-w-[52px]' : 'text-[11px] min-w-[44px]'"
+                  >{{ player.score }}</span>
                 </div>
               </TransitionGroup>
             </div>
@@ -3927,6 +3902,9 @@ const formatPlayerAnswer = (playerId: string) => {
                 :subtitle="`Раунд ${(game?.currentRound || 0) + 1}`"
                 :room-code="game?.roomCode"
                 :is-host="true"
+                :leader-changed="leaderChangedThisQuestion"
+                :is-last-round="isLastRound"
+                :muted="isMuted"
                 @advance="advanceFromLeaderboard"
               />
             </div>
@@ -4011,10 +3989,11 @@ const formatPlayerAnswer = (playerId: string) => {
               <div class="flex justify-center">
                 <button
                   type="button"
-                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl shadow-[0_0_30px_rgba(250,204,21,0.4)]"
+                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl shadow-[0_0_30px_rgba(250,204,21,0.4)] disabled:opacity-60 disabled:cursor-wait"
+                  :disabled="surveyFinishing"
                   @click="finishSurveyAndShowResults"
                 >
-                  Показать победителей 🏆
+                  {{ surveyFinishing ? '🎙 Подводим итоги...' : 'Показать победителей 🏆' }}
                 </button>
               </div>
             </div>
@@ -4043,6 +4022,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 :is-final="true"
                 :auto-breakout="true"
                 :is-host="true"
+                :muted="isMuted"
                 @menu="returnToMenu"
               />
             </div>
@@ -4686,6 +4666,34 @@ body {
 }
 
 /* Player reveal animation (results) */
+/* Results: right-edge standings without a card. A soft left→right shade keeps text readable
+   over the busy background; rows get a micro text-shadow for the same reason. */
+.results-edge-shade {
+  position: absolute;
+  inset: -24px -16px -24px 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(6, 2, 18, 0) 0%,
+    rgba(6, 2, 18, 0.35) 22%,
+    rgba(6, 2, 18, 0.62) 55%,
+    rgba(6, 2, 18, 0.72) 100%
+  );
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+
+.results-edge-row {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.55);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .player-reveal-enter-active {
   animation: playerSlideIn 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
