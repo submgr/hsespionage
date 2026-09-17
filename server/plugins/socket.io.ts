@@ -121,9 +121,9 @@ export default defineNitroPlugin((nitroApp) => {
               console.warn(`[Socket.io] transport error for ${socket.id}: ${err.message}`);
             });
 
-            socket.on('create-game', (options?: { preset?: string }) => {
-                console.log(`[Socket.io] create-game event from ${socket.id} (spectator host)${options?.preset ? `, preset: ${options.preset}` : ''}`);
-                const roomCode = gameManager.createGame(socket.id, options?.preset);
+            socket.on('create-game', (options?: any) => {
+                console.log(`[Socket.io] create-game event from ${socket.id} (spectator host)${options?.preset ? `, preset: ${options.preset}` : ''}${options?.condition ? `, condition: ${options.condition}` : ''}`);
+                const roomCode = gameManager.createGame(socket.id, options);
                 socket.join(roomCode);
                 
                 const game = gameManager.getGame(roomCode);
@@ -219,6 +219,50 @@ export default defineNitroPlugin((nitroApp) => {
                 }
             });
 
+            // Player submits research survey
+            socket.on('submit-survey', ({ roomCode, survey }) => {
+                const success = gameManager.submitSurvey(roomCode, socket.id, survey);
+                if (success) {
+                    const game = gameManager.getGame(roomCode);
+                    if (game) {
+                        io.to(roomCode).emit('update-game', game);
+                        console.log(`[Socket.io] Player ${socket.id} submitted survey in room ${roomCode}`);
+                    }
+                }
+            });
+
+            // Track prospective student newsletter CTA click
+            socket.on('track-cta-click', ({ roomCode }) => {
+                const success = gameManager.trackCtaClick(roomCode, socket.id);
+                if (success) {
+                    const game = gameManager.getGame(roomCode);
+                    if (game) {
+                        io.to(roomCode).emit('update-game', game);
+                        console.log(`[Socket.io] Player ${socket.id} clicked research CTA in room ${roomCode}`);
+                    }
+                }
+            });
+
+            // Host finishes survey and reveals final results
+            socket.on('finish-survey-and-show-results', async (roomCode) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = await gameManager.finishSurveyAndShowResults(roomCode);
+                if (game) {
+                    io.to(roomCode).emit('update-game', game);
+                    console.log(`[Socket.io] Host finished survey in room ${roomCode} -> showing game over`);
+                }
+            });
+
+            // Host advances from round leaderboard to next round or survey
+            socket.on('advance-round-leaderboard', (roomCode) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.advanceFromRoundLeaderboard(roomCode);
+                if (game) {
+                    io.to(roomCode).emit('update-game', game);
+                    console.log(`[Socket.io] Host advanced from round leaderboard in room ${roomCode}`);
+                }
+            });
+
             // Reconnect a player who lost connection
             socket.on('reconnect-player', ({ roomCode, playerName }) => {
                 console.log(`[Socket.io] Reconnect attempt: ${playerName} to ${roomCode}`);
@@ -243,8 +287,11 @@ export default defineNitroPlugin((nitroApp) => {
                 if (game) {
                     // Update host ID to new socket
                     game.hostId = socket.id;
+                    game.hostConnected = true;
+                    game.hostDisconnectedAt = undefined;
                     socket.join(roomCode);
                     socket.emit('host-mode', true);
+                    socket.emit('reconnect-host-success', { game });
                     socket.emit('update-game', game);
                     console.log(`[Socket.io] Host reconnected to ${roomCode}`);
                 } else {

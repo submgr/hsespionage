@@ -1,5 +1,12 @@
 import { QUESTIONS } from '../data/questions';
 import { PRESETS } from '../data/presets';
+import {
+  uploadSessionLogToS3,
+  type TelemetryAction,
+  type PlayerSurveyData,
+  type SessionMetadata,
+  type SessionEndRecord
+} from './s3Service';
 
 export interface Player {
   id: string;
@@ -8,6 +15,20 @@ export interface Player {
   score: number;
   currentGuess?: number | string | number[]; // number for slider, string for higher/lower, number[] for ordering
   avatar: string; // DiceBear avatar seed
+  connected?: boolean;
+}
+
+export interface ResearchConfig {
+  condition?: 'treatment' | 'control';
+  groupName?: string;
+  groupType?: string;
+  facilitator?: string;
+  notes?: string;
+  irbProtocol?: string;
+}
+
+export interface CreateGameOptions extends ResearchConfig {
+  preset?: string;
 }
 
 export interface Question {
@@ -75,8 +96,10 @@ export interface QuestionTriplet {
 export interface GameState {
   roomCode: string;
   hostId: string;
+  hostConnected?: boolean;
+  hostDisconnectedAt?: number;
   players: Player[];
-  status: 'LOBBY' | 'PLAYING' | 'ROUND_RESULTS' | 'ROUND_INTRO' | 'GAME_OVER';
+  status: 'LOBBY' | 'PLAYING' | 'ROUND_RESULTS' | 'ROUND_INTRO' | 'ROUND_LEADERBOARD' | 'SURVEY' | 'GAME_OVER';
   
   // Round system
   currentRound: number; // 0-3 (index into ROUNDS)
@@ -96,6 +119,8 @@ export interface GameState {
   
   // Answers (format depends on round type)
   answers: Record<string, number | string | number[]>;
+  answerTimestamps: Record<string, number>;
+  questionStartTime: number;
   
   // For confidence round - stores window size chosen by player
   confidenceWindows: Record<string, number>;
@@ -107,17 +132,31 @@ export interface GameState {
   
   // Preset used for this game (if any)
   preset?: string;
+
+  // Research experiment fields (RCT)
+  condition: 'treatment' | 'control';
+  researchConfig?: ResearchConfig;
+  startedAt?: string;
+  telemetry: TelemetryAction[];
+  surveyResponses: Record<string, PlayerSurveyData>;
+  surveyReady: Record<string, boolean>;
+  ctaClicks: Record<string, string>;
 }
 
 export class GameManager {
   private games: Map<string, GameState> = new Map();
 
-  createGame(hostId: string, preset?: string): string {
+  createGame(hostId: string, options?: string | CreateGameOptions): string {
     const roomCode = this.generateRoomCode();
-    console.log(`[GameManager] Creating game: ${roomCode} for host: ${hostId}${preset ? `, preset: ${preset}` : ''}`);
+    const opts: CreateGameOptions = typeof options === 'string' ? { preset: options } : (options || {});
+    const preset = opts.preset || (opts.condition === 'control' ? 'control-trivia' : 'sci-belonging');
+    const condition: 'treatment' | 'control' = opts.condition || (preset === 'control-trivia' || preset?.includes('control') ? 'control' : 'treatment');
+
+    console.log(`[GameManager] Creating game: ${roomCode} for host: ${hostId}, preset: ${preset} (condition: ${condition}, group: ${opts.groupName || 'none'})`);
     this.games.set(roomCode, {
       roomCode,
       hostId,
+      hostConnected: true,
       players: [],
       status: 'LOBBY',
       currentRound: 0,
@@ -126,10 +165,25 @@ export class GameManager {
       gameQuestions: [],
       questionPairs: [],
       answers: {},
+      answerTimestamps: {},
+      questionStartTime: 0,
       confidenceWindows: {},
       timer: 0,
       previousScores: {},
-      preset
+      preset,
+      condition,
+      researchConfig: {
+        condition,
+        groupName: opts.groupName,
+        groupType: opts.groupType,
+        facilitator: opts.facilitator,
+        notes: opts.notes,
+        irbProtocol: opts.irbProtocol || 'HSE-IRB-2026-RCT-01',
+      },
+      telemetry: [],
+      surveyResponses: {},
+      surveyReady: {},
+      ctaClicks: {}
     });
     return roomCode;
   }
@@ -139,14 +193,51 @@ export class GameManager {
     if (!game) return false;
     
     if (player.id === game.hostId) {
+      game.hostConnected = true;
       return true;
     }
     
-    const existing = game.players.find(p => p.id === player.id);
-    if (!existing) {
-      game.players.push(player);
+    // Check if player with same name already existed (reconnection attempt via join)
+    const existingByName = game.players.find(p => p.name.trim().toLowerCase() === player.name.trim().toLowerCase());
+    if (existingByName) {
+      const oldId = existingByName.id;
+      existingByName.id = player.id;
+      existingByName.connected = true;
+      if (player.avatar && player.avatar !== 'default') {
+        existingByName.avatar = player.avatar;
+      }
+      
+      // Migrate answers & submissions
+      if (game.answers[oldId] !== undefined) {
+        game.answers[player.id] = game.answers[oldId];
+        delete game.answers[oldId];
+      }
+      if (game.confidenceWindows && game.confidenceWindows[oldId] !== undefined) {
+        game.confidenceWindows[player.id] = game.confidenceWindows[oldId];
+        delete game.confidenceWindows[oldId];
+      }
+      if (game.surveyResponses && game.surveyResponses[oldId] !== undefined) {
+        game.surveyResponses[player.id] = game.surveyResponses[oldId];
+        delete game.surveyResponses[oldId];
+      }
+      if (game.surveyReady && game.surveyReady[oldId] !== undefined) {
+        game.surveyReady[player.id] = game.surveyReady[oldId];
+        delete game.surveyReady[oldId];
+      }
+      return true;
     }
-    return true;
+
+    // Only add new players in LOBBY
+    if (game.status === 'LOBBY') {
+      const existing = game.players.find(p => p.id === player.id);
+      if (!existing) {
+        player.connected = true;
+        game.players.push(player);
+      }
+      return true;
+    }
+
+    return false;
   }
 
   updateAvatar(roomCode: string, playerId: string, avatar: string): GameState | null {
@@ -164,14 +255,27 @@ export class GameManager {
     const game = this.games.get(roomCode);
     if (!game) return null;
     
-    const player = game.players.find(p => p.name === playerName);
+    const player = game.players.find(p => p.name.trim().toLowerCase() === playerName.trim().toLowerCase());
     if (player) {
       const oldId = player.id;
       player.id = newSocketId;
+      player.connected = true;
       
       if (game.answers[oldId] !== undefined) {
         game.answers[newSocketId] = game.answers[oldId];
         delete game.answers[oldId];
+      }
+      if (game.confidenceWindows && game.confidenceWindows[oldId] !== undefined) {
+        game.confidenceWindows[newSocketId] = game.confidenceWindows[oldId];
+        delete game.confidenceWindows[oldId];
+      }
+      if (game.surveyResponses && game.surveyResponses[oldId] !== undefined) {
+        game.surveyResponses[newSocketId] = game.surveyResponses[oldId];
+        delete game.surveyResponses[oldId];
+      }
+      if (game.surveyReady && game.surveyReady[oldId] !== undefined) {
+        game.surveyReady[newSocketId] = game.surveyReady[oldId];
+        delete game.surveyReady[oldId];
       }
       
       return player;
@@ -244,6 +348,7 @@ export class GameManager {
     game.gameQuestions = sliderQuestions;
     game.questionPairs = pairs;
     game.questionTriplet = triplet;
+    game.currentTriplet = triplet;
     
     // Start with Round 1
     game.currentRound = 0;
@@ -251,6 +356,7 @@ export class GameManager {
     game.currentQuestionInRound = 0;
     game.status = 'ROUND_INTRO';
     game.timer = 50; // Allows intro guide (~33s) + countdown + round intro before auto-start
+    game.startedAt = new Date().toISOString();
     
     // Store initial scores
     game.previousScores = {};
@@ -269,6 +375,7 @@ export class GameManager {
     game.status = 'PLAYING';
     game.currentQuestionInRound = 0;
     game.answers = {};
+    game.answerTimestamps = {};
     game.timer = round.timerSeconds;
     
     // Set current question based on round type
@@ -279,6 +386,8 @@ export class GameManager {
 
   private setCurrentQuestion(game: GameState): void {
     const round = ROUNDS[game.currentRound];
+    game.questionStartTime = Date.now();
+    game.answerTimestamps = {};
     
     switch (round.type) {
       case 'slider':
@@ -290,7 +399,7 @@ export class GameManager {
         break;
       case 'ordering':
         game.currentQuestion = undefined;
-        // currentTriplet is already set
+        game.currentTriplet = game.questionTriplet;
         break;
       case 'confidence':
         game.currentQuestion = game.confidenceQuestion;
@@ -304,6 +413,7 @@ export class GameManager {
     if (playerId === game.hostId) return false;
     
     game.answers[playerId] = guess;
+    game.answerTimestamps[playerId] = Date.now();
     
     // Store window size for confidence round
     if (game.currentRoundType === 'confidence' && windowSize !== undefined) {
@@ -349,6 +459,50 @@ export class GameManager {
         this.calculateConfidenceScores(game);
         break;
     }
+
+    // Record research telemetry action for each answering player
+    game.players.forEach(player => {
+      const guess = game.answers[player.id];
+      if (guess !== undefined) {
+        const responseTime = (game.answerTimestamps[player.id] && game.questionStartTime > 0)
+          ? Math.max(80, game.answerTimestamps[player.id] - game.questionStartTime)
+          : undefined;
+
+        let correctVal: number | string | number[] | undefined;
+        let predictionErr: number | undefined;
+        let qText: string | undefined;
+
+        if (round.type === 'slider' && game.currentQuestion) {
+          correctVal = game.currentQuestion.correctPercentage;
+          predictionErr = Math.abs(game.currentQuestion.correctPercentage - Number(guess));
+          qText = game.currentQuestion.text;
+        } else if (round.type === 'higher_lower' && game.currentPair) {
+          correctVal = game.currentPair.correctAnswer;
+          predictionErr = guess === correctVal ? 0 : 1;
+          qText = `${game.currentPair.questionA.text} vs ${game.currentPair.questionB.text}`;
+        } else if (round.type === 'ordering' && game.questionTriplet) {
+          correctVal = game.questionTriplet.correctOrder;
+          qText = game.questionTriplet.questions.map(q => q.text).join(' | ');
+        }
+
+        const pointsGained = Math.max(0, player.score - (game.previousScores[player.id] || 0));
+
+        game.telemetry.push({
+          type: 'game_action',
+          player_id: player.id,
+          round_index: game.currentRound,
+          round_type: round.type,
+          question_id: `r${game.currentRound}_q${game.currentQuestionInRound}`,
+          question_text: qText,
+          correct_answer: correctVal,
+          player_guess: guess,
+          prediction_error: predictionErr,
+          response_time_ms: responseTime,
+          points_awarded: pointsGained,
+          timestamp: new Date().toISOString()
+        });
+      }
+    });
 
     game.status = 'ROUND_RESULTS';
     game.timer = 60;
@@ -460,8 +614,10 @@ export class GameManager {
     
     // Check if round is complete
     if (game.currentQuestionInRound >= round.questionCount) {
-      // Move to next round or end game
-      return this.nextRound(roomCode);
+      // Show round leaderboard before advancing!
+      game.status = 'ROUND_LEADERBOARD';
+      game.timer = 18; // 18s visible scoreboard or host advances manually
+      return game;
     }
     
     // Continue with next question in current round
@@ -474,6 +630,10 @@ export class GameManager {
     return game;
   }
 
+  advanceFromRoundLeaderboard(roomCode: string): GameState | null {
+    return this.nextRound(roomCode);
+  }
+
   nextRound(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
@@ -481,25 +641,112 @@ export class GameManager {
     game.currentRound++;
     
     if (game.currentRound >= ROUNDS.length) {
-      // Game over!
-      game.status = 'GAME_OVER';
-      game.timer = 0;
+      // Transition to research survey before game over
+      game.status = 'SURVEY';
+      game.timer = 180; // 3 min timer; host can advance anytime
     } else {
       // Show intro for next round
       game.currentRoundType = ROUNDS[game.currentRound].type;
       game.currentQuestionInRound = 0;
       game.status = 'ROUND_INTRO';
-      game.timer = 12;
+      // Give sufficient time for round voice intro (round 2 ~29s, round 3 ~36s)
+      game.timer = game.currentRound === 1 ? 32 : 38;
     }
     
     return game;
+  }
+
+  submitSurvey(roomCode: string, playerId: string, survey: Partial<PlayerSurveyData>): boolean {
+    const game = this.games.get(roomCode);
+    if (!game) return false;
+
+    const existing = game.surveyResponses[playerId] || {
+      type: 'survey_response',
+      player_id: playerId,
+      submitted_at: new Date().toISOString()
+    };
+
+    game.surveyResponses[playerId] = {
+      ...existing,
+      ...survey,
+      player_id: playerId,
+      submitted_at: new Date().toISOString()
+    };
+    game.surveyReady[playerId] = true;
+    return true;
+  }
+
+  trackCtaClick(roomCode: string, playerId: string): boolean {
+    const game = this.games.get(roomCode);
+    if (!game) return false;
+    game.ctaClicks[playerId] = new Date().toISOString();
+    if (game.surveyResponses[playerId]) {
+      game.surveyResponses[playerId].cta_clicked = true;
+      game.surveyResponses[playerId].cta_timestamp = game.ctaClicks[playerId];
+    }
+    return true;
+  }
+
+  async finishSurveyAndShowResults(roomCode: string): Promise<GameState | null> {
+    const game = this.games.get(roomCode);
+    if (!game) return null;
+
+    game.status = 'GAME_OVER';
+    game.timer = 0;
+
+    // Trigger async S3 and local export
+    void this.exportSessionToS3(game);
+
+    return game;
+  }
+
+  async exportSessionToS3(game: GameState): Promise<void> {
+    try {
+      const sessionStart: SessionMetadata = {
+        type: 'session_start',
+        room_code: game.roomCode,
+        condition: game.condition,
+        preset: game.preset,
+        group_name: game.researchConfig?.groupName,
+        group_type: game.researchConfig?.groupType,
+        facilitator: game.researchConfig?.facilitator,
+        notes: game.researchConfig?.notes,
+        irb_protocol: game.researchConfig?.irbProtocol || 'HSE-IRB-2026-RCT-01',
+        started_at: game.startedAt || new Date().toISOString(),
+        total_players: game.players.length,
+        players: game.players.map(p => ({
+          id: p.id,
+          name: p.name,
+          avatar: p.avatar,
+          final_score: p.score
+        }))
+      };
+
+      const sessionEnd: SessionEndRecord = {
+        type: 'session_end',
+        room_code: game.roomCode,
+        finished_at: new Date().toISOString(),
+        completed_surveys_count: Object.keys(game.surveyResponses).length,
+        cta_clicks_count: Object.keys(game.ctaClicks).length
+      };
+
+      await uploadSessionLogToS3(
+        game.roomCode,
+        sessionStart,
+        game.telemetry,
+        Object.values(game.surveyResponses),
+        sessionEnd
+      );
+    } catch (err) {
+      console.error(`[GameManager] Failed to export session ${game.roomCode} to S3:`, err);
+    }
   }
 
   tickTimer(roomCode: string): { changed: boolean; game: GameState | null } {
     const game = this.games.get(roomCode);
     if (!game) return { changed: false, game: null };
     
-    if (game.status === 'PLAYING' || game.status === 'ROUND_RESULTS' || game.status === 'ROUND_INTRO') {
+    if (game.status === 'PLAYING' || game.status === 'ROUND_RESULTS' || game.status === 'ROUND_INTRO' || game.status === 'ROUND_LEADERBOARD' || game.status === 'SURVEY') {
       game.timer--;
       
       // Auto-start questions when round intro ends
@@ -519,6 +766,18 @@ export class GameManager {
         this.nextQuestion(roomCode);
         return { changed: true, game };
       }
+
+      // Auto-advance when timer hits 0 during ROUND_LEADERBOARD
+      if (game.status === 'ROUND_LEADERBOARD' && game.timer <= 0) {
+        this.advanceFromRoundLeaderboard(roomCode);
+        return { changed: true, game };
+      }
+
+      // Auto-finish survey when timer hits 0 during SURVEY
+      if (game.status === 'SURVEY' && game.timer <= 0) {
+        void this.finishSurveyAndShowResults(roomCode);
+        return { changed: true, game };
+      }
       
       return { changed: true, game };
     }
@@ -529,13 +788,16 @@ export class GameManager {
   removePlayer(socketId: string) {
     for (const game of this.games.values()) {
       if (game.hostId === socketId) {
-        this.games.delete(game.roomCode);
+        game.hostConnected = false;
+        game.hostDisconnectedAt = Date.now();
+        console.log(`[GameManager] Host socket ${socketId} disconnected from room ${game.roomCode}. Room preserved for reconnect.`);
         return game.roomCode;
       }
       
-      const idx = game.players.findIndex(p => p.id === socketId);
-      if (idx !== -1) {
-        game.players.splice(idx, 1);
+      const player = game.players.find(p => p.id === socketId);
+      if (player) {
+        player.connected = false;
+        console.log(`[GameManager] Player ${player.name} (${socketId}) marked disconnected in room ${game.roomCode}.`);
         return game.roomCode;
       }
     }

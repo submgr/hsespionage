@@ -3,19 +3,36 @@ const { $socket } = useNuxtApp();
 const socket = $socket;
 const router = useRouter();
 
-// Preset state
-const usePreset = ref(false);
-const selectedPreset = ref('sci-belonging');
+// Experiment Condition & Preset state
+const condition = ref<'treatment' | 'control'>('treatment');
 const isCreating = ref(false);
 const errorMsg = ref('');
+
+// Research cluster & IRB metadata
+const groupName = ref('');
+const groupType = ref('10 класс');
+const facilitator = ref('Арам Вирабян');
+const notes = ref('');
+const irbProtocol = ref('HSE-IRB-2026-RCT-01');
 
 // Available presets (matches server/data/presets.ts)
 const presets = [
   {
     id: 'sci-belonging',
+    condition: 'treatment' as const,
     name: 'Наука принадлежности',
     emoji: '🧪',
-    description: 'Вопросы, подобранные для абитуриентов: неожиданные ответы создают ощущение «я свой» через механизм prediction error',
+    badge: 'Эксперимент (Treatment)',
+    description: 'Вопросы про синдром самозванца и сомнения: разрушают ощущение «я хуже других» через ошибку предсказания (prediction error).',
+    questionCount: 11,
+  },
+  {
+    id: 'control-trivia',
+    condition: 'control' as const,
+    name: 'Факты о кампусе',
+    emoji: '🏛️',
+    badge: 'Контроль (Active Control)',
+    description: 'Эмоционально нейтральные факты об аудиториях, библиотеке и инфраструктуре кампуса (контролирует эффект геймификации).',
     questionCount: 11,
   },
 ];
@@ -31,14 +48,22 @@ const createGame = () => {
   if (isCreating.value) return;
   isCreating.value = true;
   
-  const options = usePreset.value ? { preset: selectedPreset.value } : undefined;
+  const selectedPreset = condition.value === 'treatment' ? 'sci-belonging' : 'control-trivia';
+  const options = {
+    preset: selectedPreset,
+    condition: condition.value,
+    groupName: groupName.value.trim() || undefined,
+    groupType: groupType.value || undefined,
+    facilitator: facilitator.value.trim() || undefined,
+    notes: notes.value.trim() || undefined,
+    irbProtocol: irbProtocol.value || 'HSE-IRB-2026-RCT-01',
+  };
   
   socket.emit('create-game', options);
   
   // Wait for game creation confirmation
   socket.once('update-game', (gameData: { roomCode: string }) => {
     saveSession({ roomCode: gameData.roomCode, isHost: true });
-    // Navigate to main game page — reconnection will pick up the session
     router.push('/');
   });
   
@@ -68,27 +93,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen text-white font-sans overflow-hidden relative bg-[#0a0515]">
+  <div class="min-h-screen text-white font-sans overflow-x-hidden relative bg-[#0a0515] pb-12">
     <!-- Background Image -->
-    <div class="fixed inset-0 z-0 min-h-screen min-w-full">
+    <div class="fixed inset-0 z-0 min-h-screen min-w-full pointer-events-none">
       <img 
         src="/images/backgrounds/host_bg.jpg" 
         alt="" 
         class="w-full h-full min-w-full min-h-full scale-[1.06] object-cover object-center blur-[2px]"
       >
       <div class="absolute inset-0 center-spotlight"></div>
-      <div class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
-    </div>
-    
-    <!-- Animated light effects -->
-    <div class="fixed inset-0 overflow-hidden pointer-events-none z-1">
-      <div class="absolute -top-1/2 -left-1/2 w-full h-full bg-gradient-to-br from-pink-500/10 to-transparent rounded-full blur-3xl animate-pulse"></div>
-      <div class="absolute -bottom-1/2 -right-1/2 w-full h-full bg-gradient-to-tl from-cyan-500/10 to-transparent rounded-full blur-3xl animate-pulse" style="animation-delay: 1s;"></div>
+      <div class="absolute inset-0 bg-gradient-to-b from-black/35 via-black/15 to-black/45"></div>
     </div>
 
     <div class="relative z-10 min-h-screen flex flex-col items-center p-4">
       <!-- Header -->
-      <header class="w-full flex justify-center items-center max-w-6xl relative">
+      <header class="w-full flex justify-center items-center max-w-6xl relative pt-2 md:pt-4">
         <NuxtLink to="/" class="relative inline-flex items-center justify-center">
           <span
             class="pointer-events-none absolute left-1/2 top-[58%] z-0 h-[70%] w-[90%] -translate-x-1/2 -translate-y-1/2 rounded-[46%] bg-[#070418]/70 blur-2xl md:blur-3xl"
@@ -96,10 +115,10 @@ onMounted(() => {
           ></span>
           <img 
             src="~/assets/images/logo.png" 
-            alt="ВШЭшпионаж"
+            alt="ВШЭшпионаж" 
             width="673"
             height="475"
-            class="relative z-10 h-44 md:h-44 lg:h-56 w-auto max-w-[96vw] object-contain drop-shadow-2xl hover:scale-105 transition-transform"
+            class="relative z-10 h-28 md:h-36 w-auto max-w-[96vw] object-contain drop-shadow-2xl hover:scale-105 transition-transform"
           >
         </NuxtLink>
       </header>
@@ -112,126 +131,184 @@ onMounted(() => {
       </Transition>
 
       <!-- CREATE GAME FORM -->
-      <div class="mt-4 md:mt-8 w-full max-w-lg px-4">
-        <div class="game-card p-5 md:p-8">
+      <div class="mt-4 w-full max-w-xl px-2 sm:px-4">
+        <div class="game-card p-5 sm:p-7 md:p-8">
           <div class="text-center mb-6">
-            <h1 class="text-2xl md:text-3xl font-black mb-2">
-              <span class="emo">📺</span> Создать игру
+            <h1 class="text-2xl md:text-3xl font-black mb-1">
+              <span class="emo">📺</span> Создать комнату игры
             </h1>
-            <p class="text-purple-200 text-sm md:text-base">Настрой игру перед запуском</p>
+            <p class="text-purple-200 text-xs sm:text-sm">Параметры выборки и этического протокола IRB</p>
           </div>
 
-          <!-- Preset Section -->
-          <div class="space-y-4">
-            <div class="text-yellow-300 font-black text-sm md:text-base uppercase tracking-wider">
-              Пресеты вопросов
+          <!-- Section 1: RCT Condition -->
+          <div class="space-y-3 mb-6">
+            <div class="flex items-center justify-between">
+              <span class="text-yellow-300 font-black text-xs sm:text-sm uppercase tracking-wider">
+                1. Экспериментальная группа (IRB Condition)
+              </span>
+              <span class="text-[10px] font-mono text-purple-300 font-bold bg-white/10 px-2 py-0.5 rounded-full">
+                Cluster RCT
+              </span>
             </div>
-            
-            <!-- Preset toggle -->
-            <label 
-              class="flex items-center gap-3 p-3 md:p-4 rounded-xl cursor-pointer transition-all border-2"
-              :class="usePreset ? 'bg-purple-600/30 border-purple-400' : 'bg-white/5 border-white/10 hover:bg-white/10'"
-            >
-              <div class="relative flex-shrink-0">
-                <input 
-                  type="checkbox" 
-                  v-model="usePreset"
-                  class="sr-only"
-                >
-                <div 
-                  class="w-6 h-6 rounded-md border-2 transition-all flex items-center justify-center"
-                  :class="usePreset ? 'bg-purple-500 border-purple-400' : 'bg-white/10 border-white/30'"
-                >
-                  <svg v-if="usePreset" class="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"></path>
-                  </svg>
-                </div>
-              </div>
-              <div class="flex-1">
-                <div class="font-bold text-white text-sm md:text-base">Использовать пресет</div>
-                <div class="text-purple-300 text-xs md:text-sm">Вопросы подобраны вручную вместо случайных</div>
-              </div>
-            </label>
 
-            <!-- Preset selection (shown when toggle is on) -->
-            <Transition name="slide">
-              <div v-if="usePreset" class="space-y-3 pl-2">
-                <div 
-                  v-for="preset in presets"
-                  :key="preset.id"
-                  @click="selectedPreset = preset.id"
-                  class="p-3 md:p-4 rounded-xl cursor-pointer transition-all border-2"
-                  :class="selectedPreset === preset.id ? 'bg-yellow-500/20 border-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.2)]' : 'bg-white/5 border-white/10 hover:bg-white/10'"
-                >
-                  <div class="flex items-start gap-3">
-                    <div class="text-3xl flex-shrink-0">
-                      <span class="emo">{{ preset.emoji }}</span>
-                    </div>
-                    <div class="flex-1">
-                      <div class="font-black text-white text-sm md:text-base">{{ preset.name }}</div>
-                      <div class="text-purple-200 text-xs md:text-sm mt-1 leading-relaxed">{{ preset.description }}</div>
-                      <div class="mt-2 flex items-center gap-2">
-                        <span class="text-[10px] md:text-xs bg-white/10 px-2 py-0.5 rounded-full text-purple-300 font-bold">
-                          {{ preset.questionCount }} вопросов
-                        </span>
-                        <span class="text-[10px] md:text-xs bg-purple-500/30 px-2 py-0.5 rounded-full text-purple-200 font-bold">
-                          фиксированный порядок
-                        </span>
-                      </div>
-                    </div>
-                    <!-- Radio indicator -->
-                    <div 
-                      class="w-5 h-5 rounded-full border-2 flex-shrink-0 flex items-center justify-center mt-1"
-                      :class="selectedPreset === preset.id ? 'border-yellow-400' : 'border-white/30'"
-                    >
-                      <div v-if="selectedPreset === preset.id" class="w-3 h-3 rounded-full bg-yellow-400"></div>
-                    </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <!-- Treatment Option -->
+              <div
+                @click="condition = 'treatment'"
+                class="p-4 rounded-2xl cursor-pointer transition-all border-2 flex flex-col justify-between"
+                :class="condition === 'treatment' ? 'bg-sky-500/20 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.25)] ring-2 ring-sky-400/50' : 'bg-white/5 border-white/10 hover:bg-white/10'"
+              >
+                <div>
+                  <div class="flex items-center justify-between mb-2">
+                    <span class="text-2xl">🧪</span>
+                    <span class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/30 text-sky-200">
+                      Эксперимент
+                    </span>
+                  </div>
+                  <div class="font-black text-white text-base">Наука принадлежности</div>
+                  <div class="text-purple-200 text-xs mt-1 leading-relaxed">
+                    Вопросы про синдром самозванца: эффект prediction error нормализует переживания.
                   </div>
                 </div>
-                
-                <!-- Hint about future presets -->
-                <div class="text-center text-purple-400/60 text-xs italic py-2">
-                  Больше пресетов появятся в будущем...
+                <div class="mt-3 text-[11px] font-mono font-bold text-sky-300">
+                  Treatment Group (11 вопр.)
                 </div>
               </div>
-            </Transition>
 
-            <!-- No preset info -->
-            <div v-if="!usePreset" class="p-3 rounded-xl bg-white/5 border border-white/10">
-              <div class="flex items-center gap-2 text-purple-300 text-xs md:text-sm">
-                <span class="emo">🎲</span>
-                <span>Вопросы будут выбраны <span class="font-bold text-white">случайно</span> из базы ({{ 539 }}+ вопросов)</span>
+              <!-- Control Option -->
+              <div
+                @click="condition = 'control'"
+                class="p-4 rounded-2xl cursor-pointer transition-all border-2 flex flex-col justify-between"
+                :class="condition === 'control' ? 'bg-amber-500/20 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.25)] ring-2 ring-amber-400/50' : 'bg-white/5 border-white/10 hover:bg-white/10'"
+              >
+                <div>
+                  <div class="flex items-center justify-between mb-2">
+                    <span class="text-2xl">🏛️</span>
+                    <span class="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/30 text-amber-200">
+                      Контроль
+                    </span>
+                  </div>
+                  <div class="font-black text-white text-base">Факты кампуса</div>
+                  <div class="text-purple-200 text-xs mt-1 leading-relaxed">
+                    Нейтральные вопросы об аудиториях, библиотеке и коворкингах кампуса.
+                  </div>
+                </div>
+                <div class="mt-3 text-[11px] font-mono font-bold text-amber-300">
+                  Active Control (11 вопр.)
+                </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Section 2: Research & Sampling Details -->
+          <div class="space-y-4 mb-6 pt-4 border-t border-white/10">
+            <div class="flex items-center justify-between">
+              <span class="text-yellow-300 font-black text-xs sm:text-sm uppercase tracking-wider">
+                2. Данные группы и выборки (IRB Metadata)
+              </span>
+              <span class="text-[11px] text-white/50">Пишется в заголовок .jsonl</span>
+            </div>
+
+            <!-- Group / School Name -->
+            <div>
+              <label class="block text-xs font-bold text-purple-200 mb-1.5">
+                Название группы / Номер школы (Cluster ID) <span class="text-yellow-400">*</span>
+              </label>
+              <input
+                v-model="groupName"
+                type="text"
+                placeholder="Например: Лицей НИУ ВШЭ 10А, Школа №1535, Экскурсия #4"
+                class="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/20 text-sm text-white placeholder-white/40 focus:border-yellow-400 focus:outline-none transition-colors"
+              />
+            </div>
+
+            <!-- Group Cohort Chips -->
+            <div>
+              <label class="block text-xs font-bold text-purple-200 mb-1.5">
+                Тип аудитории (Cohort)
+              </label>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="type in ['10 класс', '11 класс', 'Абитуриенты (смешанная)', 'Олимпиадники', 'День открытых дверей']"
+                  :key="type"
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all"
+                  :class="groupType === type ? 'bg-yellow-400 text-black font-black' : 'bg-white/10 text-white hover:bg-white/20'"
+                  @click="groupType = type"
+                >
+                  {{ type }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Facilitator & IRB Protocol Row -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-purple-200 mb-1">
+                  Ведущий / Экскурсовод
+                </label>
+                <input
+                  v-model="facilitator"
+                  type="text"
+                  placeholder="Арам Вирабян"
+                  class="w-full px-3.5 py-2 rounded-xl bg-black/40 border border-white/20 text-xs sm:text-sm text-white focus:border-yellow-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-bold text-purple-200 mb-1">
+                  Протокол IRB
+                </label>
+                <input
+                  v-model="irbProtocol"
+                  type="text"
+                  class="w-full px-3.5 py-2 rounded-xl bg-black/40 border border-white/20 text-xs sm:text-sm font-mono text-emerald-400 focus:border-yellow-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- Notes -->
+            <div>
+              <label class="block text-xs font-bold text-purple-200 mb-1">
+                Заметки к сессии (опционально)
+              </label>
+              <input
+                v-model="notes"
+                type="text"
+                placeholder="Например: Аудитория R401, экскурсия началась в 14:15"
+                class="w-full px-3.5 py-2 rounded-xl bg-black/40 border border-white/20 text-xs sm:text-sm text-white placeholder-white/30 focus:border-yellow-400 focus:outline-none"
+              />
             </div>
           </div>
 
           <!-- Create button -->
-          <div class="mt-8 space-y-3">
+          <div class="space-y-3 pt-2">
             <button 
               @click="createGame"
               :disabled="isCreating"
-              class="btn-jackbox btn-green w-full text-base md:text-xl py-3 md:py-4 disabled:opacity-50 disabled:cursor-not-allowed"
+              class="btn-jackbox btn-green w-full text-base sm:text-lg py-3.5 disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_0_25px_rgba(16,185,129,0.35)]"
             >
               <template v-if="isCreating">
-                <span class="animate-spin inline-block emo">⏳</span> Создаём...
+                <span class="animate-spin inline-block emo">⏳</span> Создаём комнату...
               </template>
               <template v-else>
-                <span class="emo">🚀</span> Создать игру
+                <span class="emo">🚀</span> Запустить комнату с этими параметрами
               </template>
             </button>
             
-            <div class="flex items-center justify-center gap-4 pt-2">
+            <div class="flex items-center justify-between pt-2 px-1 text-xs">
               <NuxtLink 
                 to="/"
-                class="text-purple-300 hover:text-white text-sm font-bold transition-colors"
+                class="text-purple-300 hover:text-white font-bold transition-colors"
               >
-                ← Назад
+                ← В главное меню
               </NuxtLink>
               <NuxtLink 
-                to="/simulate"
-                class="text-purple-400/80 hover:text-yellow-300 text-xs font-bold transition-colors"
+                to="/get"
+                class="text-yellow-300 hover:text-yellow-200 font-bold flex items-center gap-1 transition-colors"
               >
-                Simulate 100 players
+                <span>📥</span>
+                <span>Архив данных (/get)</span>
               </NuxtLink>
             </div>
           </div>
@@ -242,91 +319,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* Game card - matches main game style */
 .game-card {
   background: linear-gradient(180deg, #1a1040 0%, #0d0a20 100%);
   border-radius: 1.5rem;
-  border: 4px solid #3a2a6a;
+  border: 3px solid #3a2a6a;
   box-shadow: 
-    0 8px 0 #0a0515,
-    0 12px 24px rgba(0, 0, 0, 0.4);
-}
-
-/* Jackbox-style buttons */
-.btn-jackbox {
-  font-weight: 900;
-  border-radius: 1rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  transition: all 0.15s;
-  position: relative;
-  cursor: pointer;
-}
-
-.btn-jackbox:hover {
-  transform: translateY(-2px);
-  filter: brightness(1.1);
-}
-
-.btn-jackbox:active {
-  transform: translateY(2px);
-}
-
-.btn-green {
-  background: linear-gradient(180deg, #22c55e 0%, #16a34a 100%);
-  color: white;
-  border: 4px solid #15803d;
-  box-shadow: 0 6px 0 #14532d, 0 8px 16px rgba(0, 0, 0, 0.3);
-}
-
-.btn-green:active {
-  box-shadow: 0 2px 0 #14532d, 0 4px 8px rgba(0, 0, 0, 0.3);
-}
-
-.btn-pink {
-  background: linear-gradient(180deg, #ec4899 0%, #db2777 100%);
-  color: white;
-  border: 4px solid #be185d;
-  box-shadow: 0 6px 0 #9d174d, 0 8px 16px rgba(0, 0, 0, 0.3);
-}
-
-.btn-pink:active {
-  box-shadow: 0 2px 0 #9d174d, 0 4px 8px rgba(0, 0, 0, 0.3);
-}
-
-/* Emoji fix */
-.emo {
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-}
-
-/* Center spotlight */
-.center-spotlight {
-  background: radial-gradient(ellipse at center, transparent 30%, rgba(0,0,0,0.6) 70%);
-}
-
-/* Transitions */
-.bounce-enter-active {
-  animation: bounce-in 0.5s;
-}
-.bounce-leave-active {
-  animation: bounce-in 0.3s reverse;
-}
-
-@keyframes bounce-in {
-  0% { transform: scale(0); }
-  50% { transform: scale(1.1); }
-  100% { transform: scale(1); }
-}
-
-.slide-enter-active, .slide-leave-active {
-  transition: all 0.3s ease;
-}
-.slide-enter-from {
-  opacity: 0;
-  transform: translateY(-10px);
-}
-.slide-leave-to {
-  opacity: 0;
-  transform: translateY(-10px);
+    0 10px 40px rgba(0, 0, 0, 0.6),
+    0 0 30px rgba(100, 50, 150, 0.2);
 }
 </style>

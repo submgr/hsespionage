@@ -9,6 +9,8 @@ export type GameScene =
   | 'question_intro'
   | 'question'
   | 'results'
+  | 'round_leaderboard'
+  | 'survey'
   | 'game_over';
 
 export type GameSequence = 'openRound' | 'nextQuestion' | 'nextRound';
@@ -30,7 +32,7 @@ export function gameHasQuestion(game: GameState | null | undefined) {
     return !!game.currentQuestion;
   }
   if (game.currentRoundType === 'higher_lower') return !!game.currentPair;
-  if (game.currentRoundType === 'ordering') return !!game.currentTriplet;
+  if (game.currentRoundType === 'ordering') return !!(game.currentTriplet || game.questionTriplet);
   return false;
 }
 
@@ -70,6 +72,7 @@ function waitUntil(pred: () => boolean, isCurrent: () => boolean) {
 export function useGameFlow(hooks: {
   playGameIntro?: (isCurrent: () => boolean) => Promise<void>;
   onCountdownTick?: (n: number) => void;
+  playRoundIntro?: (isCurrent: () => boolean) => Promise<void>;
   playQuestionIntro?: (isCurrent: () => boolean) => Promise<void>;
   onEnterQuestion?: () => void;
   onEnterResults?: () => void;
@@ -92,16 +95,16 @@ export function useGameFlow(hooks: {
   const playCountdown = async (token: number) => {
     const live = () => isCurrent(token);
     hooks.onCountdownTick?.(3);
-    await delay(1000, live);
+    await delay(1800, live);
     if (!live()) return;
     hooks.onCountdownTick?.(2);
-    await delay(1000, live);
+    await delay(1800, live);
     if (!live()) return;
     hooks.onCountdownTick?.(1);
-    await delay(1000, live);
+    await delay(1800, live);
     if (!live()) return;
     hooks.onCountdownTick?.(0);
-    await delay(1500, live);
+    await delay(1800, live);
   };
 
   const playSequence = async (name: GameSequence, canEnterQuestion: () => boolean) => {
@@ -116,7 +119,11 @@ export function useGameFlow(hooks: {
         } else if (step === 'countdown') {
           await playCountdown(token);
         } else if (step === 'round_intro') {
-          await delay(SCENE_HOLD_MS.round_intro ?? 4000, live);
+          if (hooks.playRoundIntro) {
+            await hooks.playRoundIntro(live);
+          } else {
+            await delay(SCENE_HOLD_MS.round_intro ?? 4000, live);
+          }
           // Hold the round card until the server actually hands out a question,
           // otherwise the intro types a placeholder category.
           await waitUntil(canEnterQuestion, live);
@@ -146,6 +153,14 @@ export function useGameFlow(hooks: {
       hooks.onEnterGameOver?.();
       return;
     }
+    if (to === 'SURVEY' && from !== 'SURVEY') {
+      go('survey');
+      return;
+    }
+    if (to === 'ROUND_LEADERBOARD' && from !== 'ROUND_LEADERBOARD') {
+      go('round_leaderboard');
+      return;
+    }
     if (to === 'ROUND_RESULTS' && from !== 'ROUND_RESULTS') {
       // Do not abruptly abort the intro or countdown if client is still watching them
       if (scene.value === 'game_intro' || scene.value === 'countdown') {
@@ -164,7 +179,7 @@ export function useGameFlow(hooks: {
       void playSequence('openRound', canEnterQuestion);
       return;
     }
-    if (from === 'ROUND_RESULTS' && to === 'ROUND_INTRO') {
+    if ((from === 'ROUND_RESULTS' || from === 'ROUND_LEADERBOARD') && to === 'ROUND_INTRO') {
       void playSequence('nextRound', canEnterQuestion);
       return;
     }

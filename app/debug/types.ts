@@ -12,6 +12,8 @@ export type DebugScene =
   | 'question_intro'
   | 'question'
   | 'results'
+  | 'round_leaderboard'
+  | 'survey'
   | 'game_over';
 
 export type DebugRoundType = Extract<RoundType, 'slider' | 'higher_lower' | 'ordering'>;

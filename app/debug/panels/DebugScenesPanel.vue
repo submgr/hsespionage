@@ -16,6 +16,8 @@ const scenes: { id: DebugScene; label: string }[] = [
   { id: 'question_intro', label: 'Интро вопроса' },
   { id: 'question', label: 'Вопрос' },
   { id: 'results', label: 'Результаты' },
+  { id: 'round_leaderboard', label: 'Топ раунда' },
+  { id: 'survey', label: 'Опросник' },
   { id: 'game_over', label: 'Финал' },
 ];
 

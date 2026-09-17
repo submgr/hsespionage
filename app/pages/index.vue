@@ -7,6 +7,20 @@ import type { AvatarSelection } from '~/utils/avatar';
 import { decodeAvatarSelection, emptySelection, encodeAvatarSelection, selectionFromPreset } from '~/utils/avatar';
 import { gameHasQuestion, useGameFlow } from '~/composables/useGameFlow';
 import HostLobby from '~/components/host/HostLobby.vue';
+import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/ResearchSurveyCard.vue';
+import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
+import { useVoiceHost } from '~/composables/useVoiceHost';
+import {
+  synthTap,
+  synthChime,
+  synthError,
+  synthCountBeep,
+  synthTimerUrgent,
+  synthWhoosh,
+  synthFanfare,
+  synthTypewriter,
+  playSynthesizedSfx,
+} from '~/utils/soundSynthesizer';
 
 const QrJoinScanner = defineAsyncComponent(() => import('~/components/player/QrJoinScanner.client.vue'));
 
@@ -28,6 +42,9 @@ const game = ref<GameState | null>(null);
 const currentPlayerId = ref<string>('');
 const isHostMode = ref(false); // Spectator host mode
 const isReconnecting = ref(false);
+const savedSession = ref<{ roomCode: string; playerName?: string; avatar?: string; isHost: boolean } | null>(null);
+const reconnectErrorMsg = ref('');
+const currentHostDisplay = ref('hsespionage.ru');
 
 // ============ HOST-ONLY DISPLAY SETTINGS ============
 // When true: Results reveal, floating avatars, timer, and other non-answering UI
@@ -49,6 +66,7 @@ const confidenceWindowSize = ref(20); // Default 20% window
 const saveSession = (data: { roomCode: string; playerName?: string; avatar?: string; isHost: boolean }) => {
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem('hse-game-session', JSON.stringify(data));
+    savedSession.value = data;
   }
 };
 
@@ -69,7 +87,35 @@ const loadSession = () => {
 const clearSession = () => {
   if (typeof localStorage !== 'undefined') {
     localStorage.removeItem('hse-game-session');
+    savedSession.value = null;
   }
+};
+
+const triggerManualReconnect = () => {
+  if (!savedSession.value) return;
+  reconnectErrorMsg.value = '';
+  isReconnecting.value = true;
+  
+  if (!socket.connected) {
+    socket.connect();
+  }
+  
+  const session = savedSession.value;
+  console.log('[Client] Manual reconnect requested:', session);
+  
+  if (session.isHost) {
+    socket.emit('reconnect-host', { roomCode: session.roomCode });
+  } else {
+    socket.emit('reconnect-player', { 
+      roomCode: session.roomCode, 
+      playerName: session.playerName 
+    });
+  }
+};
+
+const discardSavedSession = () => {
+  clearSession();
+  reconnectErrorMsg.value = '';
 };
 
 // Avatar selection - OFFLINE with DiceBear (traditional avataaars style)
@@ -456,17 +502,54 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   }
 };
 
+const voiceHost = useVoiceHost({
+  onDuck: (ms) => duckMusic(ms),
+  isMuted: () => isMuted.value,
+});
+
+const playRoundIntro = async (isCurrent: () => boolean) => {
+  const roundNum = (game.value?.currentRound ?? 0) + 1;
+  if (isHostMode.value) {
+    const playPromise = voiceHost.playRoundIntro(roundNum);
+    await Promise.race([
+      playPromise,
+      new Promise<void>((r) => {
+        const check = setInterval(() => {
+          if (!isCurrent()) {
+            clearInterval(check);
+            r();
+          }
+        }, 100);
+      }),
+    ]);
+  } else {
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+};
+
 const flow = useGameFlow({
   playGameIntro,
+  playRoundIntro,
   onCountdownTick: (n) => {
     countdownNumber.value = n;
     if (n === 3) {
-      duckMusic(8000);
+      duckMusic(9000);
       playSfx('game_start.mp3', 0.9);
+      if (isHostMode.value) {
+        voiceHost.playCountdownGo();
+      }
+      synthCountBeep(false, 0.25);
+    } else if (n === 2 || n === 1) {
+      synthCountBeep(false, 0.25);
+    } else if (n === 0) {
+      synthCountBeep(true, 0.35);
     }
   },
   playQuestionIntro,
   onEnterQuestion: () => {
+    if (isHostMode.value) {
+      voiceHost.playQuestionStart();
+    }
     if (isHostMode.value && game.value?.roomCode) {
       socket.emit('start-round-questions', game.value.roomCode);
     }
@@ -667,6 +750,65 @@ const waitingPlayers = computed(() => {
   return game.value.players.filter((p: Player) => game.value!.answers[p.id] === undefined);
 });
 
+// Research survey state
+const surveyCompletedCount = computed(() => {
+  if (!game.value?.surveyReady) return 0;
+  return Object.values(game.value.surveyReady).filter(Boolean).length;
+});
+
+const isCurrentPlayerSurveyReady = computed(() => {
+  if (!game.value?.surveyReady) return false;
+  return !!game.value.surveyReady[currentPlayerId.value];
+});
+
+const onPlayerSurveySubmit = (answers: SurveyAnswers) => {
+  if (!game.value) return;
+  playSfx('points_pop_good.mp3', 0.6);
+  socket.emit('submit-survey', {
+    roomCode: game.value.roomCode,
+    survey: answers
+  });
+};
+
+const onPlayerCtaClick = () => {
+  if (!game.value) return;
+  socket.emit('track-cta-click', {
+    roomCode: game.value.roomCode
+  });
+};
+
+const finishSurveyAndShowResults = () => {
+  if (!game.value || !isHostMode.value) return;
+  playSfx('applause.mp3', 0.6);
+  voiceHost.playSurveyDone();
+  socket.emit('finish-survey-and-show-results', game.value.roomCode);
+};
+
+const advanceFromLeaderboard = () => {
+  if (!game.value || !isHostMode.value) return;
+  voiceHost.playLeaderboardNextRound();
+  socket.emit('advance-round-leaderboard', game.value.roomCode);
+};
+
+const returnToMenu = () => {
+  game.value = null;
+  currentPlayerId.value = '';
+  currentScene.value = 'landing';
+  playTrack('lobby');
+};
+
+const myPlacement = computed(() => {
+  if (!game.value?.players || !currentPlayerId.value) return null;
+  const sorted = [...game.value.players].sort((a, b) => b.score - a.score);
+  const idx = sorted.findIndex(p => p.id === currentPlayerId.value);
+  if (idx === -1) return null;
+  return {
+    rank: idx + 1,
+    score: sorted[idx].score,
+    total: sorted.length
+  };
+});
+
 // Audio system
 const isMuted = ref(false);
 const musicStarted = ref(false);
@@ -739,7 +881,7 @@ const musicDucked = ref(false);
 let duckTimeout: NodeJS.Timeout | null = null;
 
 // Duck (lower) background music when playing important SFX
-const duckMusic = (duration: number = 2000) => {
+function duckMusic(duration: number = 2000) {
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
   // Lower music volume
@@ -760,46 +902,39 @@ const duckMusic = (duration: number = 2000) => {
     if (intenseMusic.value) intenseMusic.value.volume = originalIntenseVol;
     musicDucked.value = false;
   }, duration);
-};
+}
 
-const playSfx = (name: string, volume: number = 0.7, duckDuration: number = 0) => {
+function playSfx(name: string, volume: number = 0.7, duckDuration: number = 0) {
   // No audio for players when mainActivitiesOnlyOnHost is true
   if (isMuted.value || (!isHostMode.value && !audioEnabledForPlayers)) return;
-  
-  let baseAudio = sfxCache.get(name);
-  if (!baseAudio) {
-    baseAudio = new Audio(`/audio/sfx/${name}`);
-    baseAudio.preload = 'auto';
-    sfxCache.set(name, baseAudio);
-  }
   
   // Duck music if requested
   if (duckDuration > 0) {
     duckMusic(duckDuration);
   }
   
-  // Clone so repeated plays work reliably across rounds
-  const audio = baseAudio.cloneNode(true) as HTMLAudioElement;
-  audio.volume = volume;
-  audio.currentTime = 0;
-  audio.play().catch(() => {});
-  return audio;
+  // High-fidelity procedural Web Audio synthesis (zero latency, no crooked MP3 assets)
+  playSynthesizedSfx(name, volume);
+  return null;
 };
 
-// Keyboard typing sound (plays continuously during typing animation)
-const typingAudio = ref<HTMLAudioElement | null>(null);
+// Keyboard typing sound (procedurally generated micro-clicks)
+let typewriterInterval: any = null;
 
 const startTypingSound = () => {
   if (isMuted.value) return;
-  typingAudio.value = new Audio('/audio/sfx/keyboard_typing_3s.mp3');
-  typingAudio.value.volume = 0.5;
-  typingAudio.value.play().catch(() => {});
+  if (typewriterInterval) clearInterval(typewriterInterval);
+  synthTypewriter(0.14);
+  typewriterInterval = setInterval(() => {
+    if (isMuted.value) return;
+    synthTypewriter(0.14);
+  }, 105);
 };
 
 const stopTypingSound = () => {
-  if (typingAudio.value) {
-    typingAudio.value.pause();
-    typingAudio.value = null;
+  if (typewriterInterval) {
+    clearInterval(typewriterInterval);
+    typewriterInterval = null;
   }
 };
 
@@ -971,6 +1106,9 @@ const startResultsScene = () => {
   
   duckMusic(45000);
   playSfx('suspense_buildup.mp3', 0.7);
+  if (isHostMode.value) {
+    voiceHost.playRevealSuspense();
+  }
   
   // Small delay then show reveal container
   setTimeout(() => {
@@ -984,34 +1122,37 @@ const startResultsScene = () => {
     playSfx('percentage_reveal.mp3', 0.9);
     
     if (roundType === 'slider') {
-      // Slider: count up percentage over ~3.8s, then show players
+      // Slider: count up percentage over ~3.8s, linger on answer, then show players
       setTimeout(() => {
         animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
       }, 500);
+      // Give 3.9 seconds for players and room to absorb the true statistic before revealing players
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 4600); // right after percentage slam completes
+      }, 8200);
       
     } else if (roundType === 'higher_lower') {
       // Higher/Lower: staged dramatic reveal
       setTimeout(() => { hlRevealPhase.value = 'showA'; }, 1000);
       setTimeout(() => { hlRevealPhase.value = 'showB'; }, 2200);
       setTimeout(() => { hlRevealPhase.value = 'winner'; }, 3400);
+      // Linger on winning card before moving to player scores
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 4800);
+      }, 7800);
       
     } else if (roundType === 'ordering') {
       // Ordering: reveal each item one by one
       setTimeout(() => { orderRevealIndex.value = 0; }, 1000);
-      setTimeout(() => { orderRevealIndex.value = 1; }, 2200);
-      setTimeout(() => { orderRevealIndex.value = 2; }, 3400);
+      setTimeout(() => { orderRevealIndex.value = 2; }, 2200);
+      setTimeout(() => { orderRevealIndex.value = 3; }, 3400);
+      // Linger on correct ranking before showing player scores
       setTimeout(() => {
         resultsPhase.value = 'players';
         revealPlayersSequentially(game.value?.players.length || 0);
-      }, 4600);
+      }, 7800);
     }
   }, 1500);
 };
@@ -1159,6 +1300,16 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
       } else {
         freezeResults();
       }
+      break;
+    case 'round_leaderboard':
+      mock.status = 'ROUND_LEADERBOARD';
+      game.value = mock;
+      currentScene.value = 'round_leaderboard';
+      break;
+    case 'survey':
+      mock.status = 'SURVEY';
+      game.value = mock;
+      currentScene.value = 'survey';
       break;
     case 'game_over':
       mock.status = 'GAME_OVER';
@@ -1385,6 +1536,10 @@ watch(currentScene, (newScene) => {
   } else {
     stopRoundSlideCycle();
   }
+
+  if (newScene === 'survey' && isHostMode.value) {
+    voiceHost.playSurveyIntro();
+  }
 });
 
 // Total questions answered so far
@@ -1425,14 +1580,23 @@ onMounted(() => {
   };
   window.addEventListener('keydown', debugKeyHandler);
 
+  // Dynamic domain / host display for in-room players
+  if (typeof window !== 'undefined' && window.location?.host) {
+    currentHostDisplay.value = window.location.host;
+  }
+
   // Session recovery logic — works for both fresh connect and already-connected (page navigation)
+  savedSession.value = loadSession();
+
   const trySessionRecovery = () => {
     if (previewActive.value) return;
     currentPlayerId.value = socket.id || '';
     
-    const session = loadSession();
+    const session = savedSession.value || loadSession();
     if (session && !game.value) {
+      savedSession.value = session;
       isReconnecting.value = true;
+      reconnectErrorMsg.value = '';
       console.log('[Client] Attempting reconnect:', session);
       
       if (session.isHost) {
@@ -1446,7 +1610,7 @@ onMounted(() => {
     }
   };
   
-  const existingSession = loadSession();
+  const existingSession = savedSession.value || loadSession();
 
   // If socket already connected (e.g., navigating from /create), recover immediately
   if (socket.connected) {
@@ -1465,6 +1629,7 @@ onMounted(() => {
     if (previewActive.value) return;
     console.log('[Client] Player reconnected successfully!', player);
     isReconnecting.value = false;
+    reconnectErrorMsg.value = '';
     isHostMode.value = false;
     game.value = gameData;
     currentPlayerId.value = player.id;
@@ -1486,6 +1651,10 @@ onMounted(() => {
       resultsRevealReady.value = true;
       hlRevealPhase.value = 'winner';
       orderRevealIndex.value = 2;
+    } else if (gameData.status === 'ROUND_LEADERBOARD') {
+      flow.go('round_leaderboard');
+    } else if (gameData.status === 'SURVEY') {
+      flow.go('survey');
     } else if (gameData.status === 'GAME_OVER') {
       flow.go('game_over');
     } else {
@@ -1495,10 +1664,20 @@ onMounted(() => {
     startMusic();
   });
 
+  socket.on('reconnect-host-success', ({ game: gameData }) => {
+    if (previewActive.value) return;
+    console.log('[Client] Host reconnected successfully!', gameData.roomCode);
+    isHostMode.value = true;
+    isReconnecting.value = false;
+    reconnectErrorMsg.value = '';
+    game.value = gameData;
+    startMusic();
+  });
+
   socket.on('reconnect-failed', (msg) => {
     console.log('[Client] Reconnect failed:', msg);
     isReconnecting.value = false;
-    clearSession();
+    reconnectErrorMsg.value = typeof msg === 'string' ? msg : 'Комната не найдена или игра завершена';
   });
 
   // Handle host reconnect (via host-mode + update-game)
@@ -1536,6 +1715,9 @@ onMounted(() => {
       const allAnswered = Object.keys(updatedGame.answers).length === updatedGame.players.length;
       if (allAnswered && oldAnswersCount < updatedGame.players.length && updatedGame.players.length > 0) {
         playSfx('all_ready.mp3', 0.5);
+        if (isHostMode.value) {
+          voiceHost.playAllIn();
+        }
       }
     }
 
@@ -1545,6 +1727,16 @@ onMounted(() => {
   socket.on('timer-update', ({ timer: t }: { timer: number }) => {
     timer.value = t;
     if (game.value) game.value.timer = t;
+    if (isHostMode.value && game.value?.status === 'PLAYING') {
+      if (t === 5) {
+        voiceHost.playTimerHurry();
+        synthTimerUrgent(0.25);
+      } else if (t < 5 && t > 0) {
+        synthTimerUrgent(0.2);
+      } else if (t === 0) {
+        voiceHost.playTimesUp();
+      }
+    }
   });
 
   socket.on('game-ended', () => {
@@ -1571,6 +1763,7 @@ onUnmounted(() => {
   }
   socket.off('connect');
   socket.off('reconnect-success');
+  socket.off('reconnect-host-success');
   socket.off('reconnect-failed');
   socket.off('host-mode');
   socket.off('update-game');
@@ -1629,11 +1822,21 @@ const revealPointsWave = () => {
     showFinalScoreFor.value = players.map(p => p.id);
     playSfx('applause.mp3', 0.5);
 
-    // After celebration, host advances to next question
+    if (isHostMode.value) {
+      if (maxDiff >= 800) {
+        synthChime(0.28);
+        voiceHost.playReaction('accurate');
+      } else {
+        synthError(0.22);
+        voiceHost.playReaction('off');
+      }
+    }
+
+    // After celebration, host advances to next question (7.5s pause to celebrate)
     if (isHostMode.value) {
       window.setTimeout(() => {
         socket.emit('next-question', game.value?.roomCode);
-      }, 3500);
+      }, 7500);
     }
   }, 1600);
 };
@@ -2110,7 +2313,7 @@ const formatPlayerAnswer = (playerId: string) => {
             </div>
             <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-white">
               <span class="text-purple-300 font-bold uppercase text-[10px] sm:text-xs tracking-wider">Играйте на:</span>
-              <span class="font-mono font-black text-yellow-300 tracking-wider">hsespionage.ru</span>
+              <span class="font-mono font-black text-yellow-300 tracking-wider">{{ currentHostDisplay }}</span>
             </div>
           </div>
 
@@ -2162,6 +2365,68 @@ const formatPlayerAnswer = (playerId: string) => {
           v-if="!game"
           class="mt-auto w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
+          <!-- RECONNECT CARD IF SAVED SESSION EXISTS -->
+          <div
+            v-if="savedSession"
+            class="mb-3 p-4 rounded-3xl border-2 border-emerald-400/50 bg-slate-900/95 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.6)] text-white text-left transition-all"
+          >
+            <div class="flex items-center justify-between gap-2 mb-2.5">
+              <div class="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-emerald-400">
+                <span class="relative flex h-2.5 w-2.5">
+                  <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                </span>
+                <span>Предыдущая сессия</span>
+              </div>
+              <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-white/10 font-bold text-purple-200 border border-white/10">
+                {{ savedSession.isHost ? '👑 Экран ведущего' : '👤 Игрок' }}
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between mb-3 bg-white/5 rounded-2xl p-3 border border-white/10">
+              <div>
+                <div class="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Комната</div>
+                <div class="text-2xl font-black font-mono tracking-widest text-yellow-400 leading-tight">
+                  {{ savedSession.roomCode }}
+                </div>
+              </div>
+              <div v-if="savedSession.playerName" class="text-right">
+                <div class="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Ваше имя</div>
+                <div class="text-base font-black text-white truncate max-w-[160px]">
+                  {{ savedSession.playerName }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="reconnectErrorMsg" class="mb-3 px-3 py-2 rounded-xl bg-red-500/20 border border-red-400/50 text-xs text-red-200 flex items-center gap-2">
+              <span class="text-sm">⚠️</span>
+              <span class="leading-tight">{{ reconnectErrorMsg }}</span>
+            </div>
+
+            <button
+              type="button"
+              :disabled="isReconnecting"
+              class="w-full py-3.5 px-4 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-400 hover:to-teal-400 text-white font-black rounded-2xl shadow-[0_4px_16px_rgba(16,185,129,0.4)] flex items-center justify-center gap-2 text-base active:scale-98 transition-all disabled:opacity-50"
+              @click="triggerManualReconnect"
+            >
+              <svg v-if="isReconnecting" class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+              </svg>
+              <span v-else class="text-lg">⚡</span>
+              <span>{{ isReconnecting ? 'Подключение...' : 'Переподключиться' }}</span>
+            </button>
+
+            <button
+              type="button"
+              class="w-full mt-2.5 py-1.5 text-xs text-purple-300/80 hover:text-white transition-colors text-center flex items-center justify-center gap-1.5"
+              @click="discardSavedSession"
+            >
+              <span class="opacity-60">✕</span>
+              <span>Сменить комнату или имя</span>
+            </button>
+          </div>
+
           <div class="home-sheet">
             <h1 class="home-title">Присоединиться к игре</h1>
 
@@ -2229,6 +2494,16 @@ const formatPlayerAnswer = (playerId: string) => {
                 <img :src="generateAvatarSvg({ seed: 'tim', backgroundColor: 'fdcb6e', eyes: 'wink', mouth: 'smile' })" alt="">
               </div>
             </div>
+
+            <!-- Facilitator quick links -->
+            <div class="mt-4 pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <NuxtLink to="/create" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
+                <span>👑 Создать комнату</span>
+              </NuxtLink>
+              <NuxtLink to="/get" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
+                <span>📊 Архив /get</span>
+              </NuxtLink>
+            </div>
           </div>
         </div>
       </Transition>
@@ -2255,7 +2530,10 @@ const formatPlayerAnswer = (playerId: string) => {
       </div>
 
     <!-- GAME CONTAINER -->
-      <div v-if="game && (isHostMode || game.status !== 'LOBBY')" class="w-full max-w-5xl flex flex-col items-center mt-4">
+      <div
+        v-if="game && (isHostMode || game.status !== 'LOBBY')"
+        :class="isPlayerScreen ? 'flex-1 flex flex-col items-center w-full min-h-[calc(100vh-80px)]' : 'w-full max-w-5xl flex flex-col items-center mt-4'"
+      >
         
         <!-- VIEW: LOBBY -->
         <HostLobby
@@ -2498,25 +2776,29 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- PLAYER VIEW: Waiting during game intro (No audio, just wait screen) -->
+        <!-- PLAYER VIEW: Waiting during game intro (Docked bottom white sheet) -->
         <Transition name="fade">
           <div
             v-if="currentScene === 'game_intro' && !isHostMode"
-            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
-            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-yellow-400/40 shadow-2xl">
-              <div class="w-20 h-20 rounded-2xl bg-yellow-400/20 border-2 border-yellow-400/60 flex items-center justify-center text-4xl mb-4 shadow-[0_0_25px_rgba(250,204,21,0.35)] animate-pulse">
-                <span>📺</span>
+            <div class="player-info-sheet">
+              <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
+                <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                  <line x1="8" y1="21" x2="16" y2="21"></line>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
               </div>
-              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+              <h2 class="player-info-title">
                 Смотри на экран!
               </h2>
-              <p class="text-sm font-bold text-purple-200 mb-6">
-                Ведущий знакомит всех с игрой
+              <p class="player-info-sub">
+                Ведущий знакомит всех с правилами игры
               </p>
-              <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/20">
-                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                <span class="text-xs font-black text-white/90 uppercase tracking-wider">Вы в игре • Скоро старт</span>
+              <div class="player-status-pill">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                <span>Вы в игре • Скоро старт</span>
               </div>
             </div>
           </div>
@@ -2784,28 +3066,30 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- PLAYER VIEW: Waiting during round intro -->
+        <!-- PLAYER VIEW: Waiting during round intro (Docked bottom white sheet) -->
         <Transition name="fade">
           <div
             v-if="currentScene === 'round_intro' && !isHostMode"
-            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
-            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-white/20 shadow-2xl">
-              <div class="w-20 h-20 rounded-2xl bg-purple-500/20 border-2 border-purple-400/60 flex items-center justify-center text-4xl mb-4 shadow-[0_0_25px_rgba(168,85,247,0.35)] animate-pulse">
-                <span>{{ currentRoundTheme.icon }}</span>
+            <div class="player-info-sheet">
+              <div class="w-16 h-16 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(99,102,241,0.2)]">
+                <svg class="w-8 h-8 text-indigo-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                </svg>
               </div>
-              <div class="cinematic-round-stamp mb-3 !border-yellow-400 !px-3 !py-1">
-                <span class="cinematic-stamp-text text-xs">{{ currentRoundTheme.numberLabel }}</span>
+              <div class="text-xs font-extrabold uppercase tracking-wider text-indigo-600 mb-1">
+                {{ currentRoundTheme.numberLabel }}
               </div>
-              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+              <h2 class="player-info-title">
                 Смотри на экран!
               </h2>
-              <p class="text-sm font-bold text-purple-200 mb-6">
+              <p class="player-info-sub">
                 Ведущий объясняет правила раунда
               </p>
-              <div class="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/20">
-                <span class="w-2 h-2 rounded-full bg-yellow-400 animate-ping"></span>
-                <span class="text-xs font-black text-white/90 uppercase tracking-wider">Приготовьтесь отвечать</span>
+              <div class="player-status-pill">
+                <span class="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
+                <span>Приготовьтесь отвечать</span>
               </div>
             </div>
           </div>
@@ -2832,22 +3116,29 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- PLAYER VIEW: Waiting during question intro -->
+        <!-- PLAYER VIEW: Waiting during question intro (Docked bottom white sheet) -->
         <Transition name="fade">
           <div
             v-if="currentScene === 'question_intro' && !isHostMode"
-            class="w-full max-w-sm mx-auto my-auto text-center px-4 py-8"
+            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
-            <div class="game-card p-6 sm:p-8 flex flex-col items-center border-2 border-cyan-400/40 shadow-2xl">
-              <div class="text-5xl mb-4 animate-bounce"><span>🎯</span></div>
-              <h2 class="text-2xl font-black text-white uppercase tracking-wide mb-2">
+            <div class="player-info-sheet">
+              <div class="w-16 h-16 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(14,165,233,0.2)]">
+                <svg class="w-8 h-8 text-sky-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <circle cx="12" cy="12" r="6"></circle>
+                  <circle cx="12" cy="12" r="2"></circle>
+                </svg>
+              </div>
+              <h2 class="player-info-title">
                 Внимание!
               </h2>
-              <p class="text-sm font-bold text-cyan-200 mb-4">
+              <p class="player-info-sub mb-3">
                 {{ categoryText || 'Новый вопрос' }}
               </p>
-              <div class="text-xs font-bold text-purple-300">
-                Приготовьтесь отвечать со смартфона
+              <div class="player-status-pill">
+                <span class="w-2 h-2 rounded-full bg-sky-500 animate-ping"></span>
+                <span>Приготовьтесь отвечать со смартфона</span>
               </div>
             </div>
           </div>
@@ -2975,12 +3266,27 @@ const formatPlayerAnswer = (playerId: string) => {
                 </div>
               </Transition>
 
-              <!-- Player answered -->
+              <!-- Player answered (Docked bottom white sheet) -->
               <Transition name="fade">
-                <div v-if="!isHostMode && hasGuessed" class="game-card p-6 text-center max-w-md mx-auto">
-                  <div class="text-2xl font-black text-green-400 mb-2">Выбор сделан!</div>
-                  <div class="text-4xl font-black text-white">{{ game.answers[currentPlayerId] === 'A' ? '🔵 A' : '🔴 B' }}</div>
-                  <div class="text-purple-300 text-sm mt-4 animate-pulse">Ждём остальных...</div>
+                <div
+                  v-if="!isHostMode && hasGuessed"
+                  class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+                >
+                  <div class="player-info-sheet">
+                    <div class="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(16,185,129,0.2)]">
+                      <svg class="w-7 h-7 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                      </svg>
+                    </div>
+                    <h2 class="player-info-title text-emerald-600">Выбор сделан!</h2>
+                    <div class="text-2xl sm:text-3xl font-black my-2 font-mono" :class="game.answers[currentPlayerId] === 'A' ? 'text-blue-600' : 'text-rose-600'">
+                      {{ game.answers[currentPlayerId] === 'A' ? 'ВАРИАНТ A' : 'ВАРИАНТ B' }}
+                    </div>
+                    <div class="player-status-pill mt-1">
+                      <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                      <span>Ждём остальных игроков...</span>
+                    </div>
+                  </div>
                 </div>
               </Transition>
             </template>
@@ -2991,7 +3297,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full">
                   <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
                     <div class="text-[#0c234a] text-lg md:text-xl font-black">
-                      Расставь от БОЛЬШЕГО к меньшему! 📊
+                      Расставь от БОЛЬШЕГО к меньшему
                     </div>
                   </GameCardQuestion>
                   <div class="space-y-3">
@@ -3019,9 +3325,9 @@ const formatPlayerAnswer = (playerId: string) => {
                     </div>
                   </div>
                   <button @click="submitGuess" class="btn-jackbox btn-green w-full text-xl py-4 mt-6">
-                    <span class="emo">✅</span> Готово!
+                    Подтвердить порядок
                   </button>
-                  <div class="text-center mt-3 text-yellow-400 text-sm font-bold">🏆 3000 очков за всё верно!</div>
+                  <div class="text-center mt-3 text-yellow-400 text-sm font-bold">+3000 очков за идеальный порядок</div>
                 </div>
               </Transition>
 
@@ -3030,7 +3336,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 <div v-if="showQuestion && isHostMode" class="w-full flex flex-col items-center">
                   <GameCardQuestion class="mb-6 md:mb-10">
                     <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a]">
-                      Расставь от БОЛЬШЕГО к меньшему! 📊
+                      Расставь от БОЛЬШЕГО к меньшему
                     </h2>
                   </GameCardQuestion>
                   <div class="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-8 w-full items-stretch">
@@ -3049,11 +3355,25 @@ const formatPlayerAnswer = (playerId: string) => {
                 </div>
               </Transition>
 
-              <!-- Player answered -->
+              <!-- Player answered (Docked bottom white sheet) -->
               <Transition name="fade">
-                <div v-if="!isHostMode && hasGuessed" class="game-card p-6 text-center">
-                  <div class="text-2xl font-black text-green-400 mb-2">Порядок сохранён!</div>
-                  <div class="text-purple-300 text-sm mt-4 animate-pulse">Ждём остальных...</div>
+                <div
+                  v-if="!isHostMode && hasGuessed"
+                  class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+                >
+                  <div class="player-info-sheet">
+                    <div class="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(16,185,129,0.2)]">
+                      <svg class="w-7 h-7 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                      </svg>
+                    </div>
+                    <h2 class="player-info-title text-emerald-600">Порядок сохранён!</h2>
+                    <p class="player-info-sub mb-3">Ваш ответ принят и отправлен на главный экран</p>
+                    <div class="player-status-pill">
+                      <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                      <span>Ждём остальных игроков...</span>
+                    </div>
+                  </div>
                 </div>
               </Transition>
             </template>
@@ -3164,26 +3484,30 @@ const formatPlayerAnswer = (playerId: string) => {
                 <template v-if="game.currentRoundType === 'slider'">
                   <div class="flex flex-col items-center justify-center max-w-3xl mx-auto w-full px-4">
                     
-                    <!-- STAMP / BADGE -->
-                    <div
-                      class="cinematic-round-stamp mb-4 !border-emerald-400 transition-transform duration-300"
-                      :class="{ 'scale-105 shadow-[0_0_25px_rgba(52,211,153,0.8)]': isPercentageSlammed }"
-                    >
-                      <span class="text-emerald-400">★</span>
-                      <span class="cinematic-stamp-text">ПРАВИЛЬНЫЙ ОТВЕТ</span>
-                      <span class="text-emerald-400">★</span>
-                      <div class="cinematic-stamp-sub text-emerald-300">РЕАЛЬНАЯ СТАТИСТИКА</div>
+                    <!-- QUESTION CARD AT TOP (Immediate context) -->
+                    <div class="w-full max-w-2xl mb-4 p-4 sm:p-5 rounded-3xl bg-white/10 backdrop-blur-md border-2 border-white/20 shadow-xl text-center">
+                      <div class="inline-block px-3 py-0.5 rounded-full bg-yellow-400 text-black text-[11px] font-black uppercase tracking-wider mb-2 shadow-sm">
+                        {{ game.currentQuestion?.category || 'ВОПРОС РАУНДА' }}
+                      </div>
+                      <p class="text-lg sm:text-2xl md:text-3xl font-black text-white tracking-wide leading-snug">
+                        {{ game.currentQuestion?.text }}
+                      </p>
                     </div>
 
                     <!-- HERO PERCENTAGE VAULT CARD -->
                     <div
-                      class="relative w-full max-w-xl p-6 sm:p-8 rounded-3xl bg-[#170c2e]/95 border-4 border-white/80 shadow-[0_16px_40px_rgba(0,0,0,0.8),0_0_35px_rgba(16,185,129,0.3)] flex flex-col items-center transition-all duration-300"
-                      :class="isPercentageSlammed ? 'scale-100 border-emerald-400 shadow-[0_20px_55px_rgba(0,0,0,0.9),0_0_55px_rgba(16,185,129,0.6)]' : 'scale-[0.98]'"
+                      class="relative w-full max-w-2xl p-6 sm:p-8 rounded-3xl bg-[#140827]/95 border-4 border-yellow-400/80 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(250,204,21,0.25)] flex flex-col items-center transition-all duration-300"
+                      :class="isPercentageSlammed ? 'scale-100 border-yellow-400 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_55px_rgba(250,204,21,0.5)]' : 'scale-[0.98]'"
                     >
+                      <!-- STAMP / BADGE -->
+                      <div class="flex items-center gap-2 px-4 py-1.5 rounded-full bg-yellow-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider mb-2 shadow-[0_3px_0_#000]">
+                        <span>★ ПРАВИЛЬНЫЙ ОТВЕТ ★</span>
+                      </div>
+
                       <!-- Pulsing Aura Behind Numbers -->
                       <div
                         class="cinematic-icon-aura"
-                        :style="{ background: isPercentageSlammed ? 'radial-gradient(circle, rgba(16,185,129,0.55) 0%, transparent 70%)' : 'radial-gradient(circle, rgba(139,92,246,0.3) 0%, transparent 70%)' }"
+                        :style="{ background: isPercentageSlammed ? 'radial-gradient(circle, rgba(250,204,21,0.45) 0%, transparent 70%)' : 'radial-gradient(circle, rgba(168,85,247,0.3) 0%, transparent 70%)' }"
                         aria-hidden="true"
                       ></div>
 
@@ -3195,19 +3519,19 @@ const formatPlayerAnswer = (playerId: string) => {
                       ></div>
 
                       <!-- BIG NUMBER DISPLAY -->
-                      <div class="relative z-10 my-1">
+                      <div class="relative z-10 my-1 sm:my-2">
                         <div
-                          class="percentage-number font-black text-7xl sm:text-9xl md:text-[10.5rem] leading-none tracking-tight transition-transform duration-200"
-                          :class="isPercentageSlammed ? 'text-emerald-300 scale-105' : 'text-yellow-300'"
+                          class="percentage-number font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight transition-transform duration-200"
+                          :class="isPercentageSlammed ? 'scale-105' : ''"
                         >
-                          {{ revealedPercentage }}<span class="text-5xl sm:text-7xl md:text-8xl align-top">%</span>
+                          {{ revealedPercentage }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
                         </div>
                       </div>
 
-                      <!-- 0% - 100% VISUAL ACCURACY GAUGE -->
-                      <div class="w-full mt-6 px-2 sm:px-4">
-                        <!-- Gauge Scale Markers -->
-                        <div class="flex justify-between text-[11px] sm:text-xs font-black text-white/50 mb-1.5 uppercase tracking-wider font-mono">
+                      <!-- CHUNKY JACKBOX ARCADE GAUGE -->
+                      <div class="w-full mt-4 sm:mt-6 px-2 sm:px-6">
+                        <!-- Markers -->
+                        <div class="flex justify-between text-xs sm:text-sm font-black text-white/70 mb-2 uppercase tracking-widest font-mono">
                           <span>0%</span>
                           <span>25%</span>
                           <span>50%</span>
@@ -3216,30 +3540,23 @@ const formatPlayerAnswer = (playerId: string) => {
                         </div>
 
                         <!-- Gauge Track -->
-                        <div class="relative w-full h-5 sm:h-6 bg-black/70 rounded-full p-1 border-2 border-white/30 overflow-visible shadow-inner">
+                        <div class="relative w-full h-8 sm:h-10 bg-[#080214] rounded-full p-1 border-3 border-white/50 shadow-[inset_0_4px_12px_rgba(0,0,0,0.9)] overflow-visible">
                           <!-- Filled progress bar -->
                           <div
-                            class="h-full rounded-full transition-all duration-150 bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 shadow-[0_0_12px_rgba(52,211,153,0.8)]"
+                            class="h-full rounded-full transition-all duration-100 bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 shadow-[0_0_20px_rgba(250,204,21,0.8)]"
                             :style="{ width: `${revealedPercentage}%` }"
                           ></div>
 
                           <!-- Glowing target needle marker -->
                           <div
-                            class="absolute top-1/2 -translate-y-1/2 -ml-3.5 sm:-ml-4 w-7 sm:w-8 h-7 sm:h-8 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_15px_rgba(250,204,21,1)] flex items-center justify-center transition-all duration-150"
+                            class="absolute top-1/2 -translate-y-1/2 -ml-5 sm:-ml-6 w-10 sm:w-12 h-10 sm:h-12 rounded-full bg-yellow-400 border-3 border-white shadow-[0_0_25px_rgba(250,204,21,1),0_4px_12px_rgba(0,0,0,0.8)] flex items-center justify-center transition-all duration-100 z-20"
                             :style="{ left: `${revealedPercentage}%` }"
                           >
-                            <span class="w-2 sm:w-2.5 h-2 sm:h-2.5 bg-black rounded-full"></span>
+                            <span class="w-3.5 h-3.5 bg-black rounded-full border-2 border-yellow-300"></span>
                           </div>
                         </div>
                       </div>
 
-                    </div>
-
-                    <!-- QUESTION PLAQUE -->
-                    <div class="cinematic-plaque w-full max-w-xl p-4 sm:p-5 mt-5 text-center">
-                      <p class="text-base sm:text-xl font-bold text-white tracking-wide leading-snug drop-shadow">
-                        {{ game.currentQuestion?.text }}
-                      </p>
                     </div>
 
                   </div>
@@ -3438,92 +3755,186 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </div>
 
-        <!-- PLAYER VIEW: Waiting during results (when mainActivitiesOnlyOnHost) -->
+        <!-- PLAYER VIEW: Waiting during results (Docked bottom white sheet) -->
         <Transition name="fade">
-          <div v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost && !isPlayerSliderHud" class="w-full max-w-md text-center">
-            <div class="game-card p-8">
-              <div class="text-4xl mb-4 animate-bounce"><span class="emo">👀</span></div>
-              <div class="text-xl font-black text-white mb-2">Смотри на экран!</div>
-              <div class="text-purple-300">Результаты показываются на главном экране</div>
+          <div
+            v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost && !isPlayerSliderHud"
+            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+          >
+            <div class="player-info-sheet">
+              <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
+                <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </div>
+              <h2 class="player-info-title">Смотри на экран!</h2>
+              <p class="player-info-sub">Результаты показываются на главном экране</p>
+              <div class="player-status-pill">
+                <span class="w-2 h-2 rounded-full bg-sky-500 animate-pulse"></span>
+                <span>Идёт подсчёт баллов...</span>
+              </div>
             </div>
           </div>
         </Transition>
 
-        <!-- VIEW: GAME OVER -->
+        <!-- VIEW: ROUND LEADERBOARD (Jackbox 3D Scoreboard after each round) -->
         <Transition name="fade">
-          <div v-if="currentScene === 'game_over'" class="w-full max-w-3xl text-center">
-            <div class="mb-8">
-              <div class="text-6xl mb-4 animate-bounce"><span class="emo">🎉</span></div>
-              <h1 class="text-5xl font-black bg-gradient-to-r from-yellow-400 via-pink-400 to-purple-400 bg-clip-text text-transparent mb-2">
-                ИГРА ОКОНЧЕНА!
-              </h1>
+          <div v-if="currentScene === 'round_leaderboard'" class="w-full flex-1 flex flex-col items-center">
+            <div v-if="isHostMode" class="w-full">
+              <JackboxScoreBoard
+                :players="game?.players || []"
+                :title="'scores'"
+                :subtitle="`Раунд ${(game?.currentRound || 0) + 1}`"
+                :room-code="game?.roomCode"
+                :is-host="true"
+                @advance="advanceFromLeaderboard"
+              />
             </div>
-            
-            <!-- Winner podium -->
-            <div class="flex justify-center items-end gap-4 mb-12 h-72">
-              <!-- 2nd place -->
-              <div v-if="sortedPlayers[1]" class="flex flex-col items-center">
-                <div class="w-16 h-16 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden flex items-center justify-center">
-                  <PlayerGameAvatar :avatar="sortedPlayers[1].avatar" :alt="sortedPlayers[1].name" :size="60" />
-                 </div>
-                <div class="text-4xl mb-1"><span class="emo">🥈</span></div>
-                <div class="font-bold text-base mb-2">{{ sortedPlayers[1].name }}</div>
-                <div class="w-24 bg-gradient-to-t from-gray-500 to-gray-400 rounded-t-xl flex items-end justify-center pb-4 h-32">
-                  <span class="font-mono font-black text-xl">{{ sortedPlayers[1].score }}</span>
-                 </div>
-             </div>
-             
-              <!-- 1st place -->
-              <div v-if="sortedPlayers[0]" class="flex flex-col items-center">
-                <div class="w-20 h-20 rounded-xl bg-yellow-400/20 p-1 mb-2 animate-bounce border-2 border-yellow-400 overflow-hidden flex items-center justify-center">
-                  <PlayerGameAvatar :avatar="sortedPlayers[0].avatar" :alt="sortedPlayers[0].name" :size="76" />
+            <div v-else class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div class="player-info-sheet">
+                <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
+                  <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path>
+                    <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path>
+                    <path d="M4 22h16"></path>
+                    <path d="M10 14.66V17c0 .55-.45 1-1 1H7v4h10v-4h-2c-.55 0-1-.45-1-1v-2.34"></path>
+                    <path d="M6 4h12a2 2 0 0 1 2 2v3a6 6 0 0 1-6 6h0a6 6 0 0 1-6-6V6a2 2 0 0 1 2-2Z"></path>
+                  </svg>
                 </div>
-                <div class="text-5xl mb-1"><span class="emo">🏆</span></div>
-                <div class="font-black text-xl mb-2">{{ sortedPlayers[0].name }}</div>
-                <div class="w-28 bg-gradient-to-t from-yellow-600 to-yellow-400 rounded-t-xl flex items-end justify-center pb-4 h-48 relative">
-                  <div class="absolute -top-2 -left-2 -right-2 h-4 bg-yellow-300 rounded-t-xl"></div>
-                  <span class="font-mono font-black text-2xl">{{ sortedPlayers[0].score }}</span>
+                <h2 class="player-info-title">Итоги раунда</h2>
+                <p class="player-info-sub">Смотри своё место на большом экране!</p>
+                <div v-if="myPlacement" class="player-placement-card">
+                  <div class="text-xs font-bold text-[#5b7390] mb-0.5">Ваше текущее место</div>
+                  <div class="text-3xl font-black text-[#16385c] font-mono">#{{ myPlacement.rank }}</div>
+                  <div class="text-sm font-bold text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
+                </div>
+                <div class="player-status-pill">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                  <span>Скоро следующий раунд</span>
                 </div>
               </div>
-              
-              <!-- 3rd place -->
-              <div v-if="sortedPlayers[2]" class="flex flex-col items-center">
-                <div class="w-14 h-14 rounded-xl bg-white/10 p-1 mb-2 overflow-hidden flex items-center justify-center">
-                  <PlayerGameAvatar :avatar="sortedPlayers[2].avatar" :alt="sortedPlayers[2].name" :size="52" />
+            </div>
+          </div>
+        </Transition>
+
+        <!-- VIEW: RESEARCH SURVEY (Before final results and podium) -->
+        <Transition name="fade">
+          <div v-if="currentScene === 'survey'" class="w-full flex flex-col items-center justify-center">
+            
+            <!-- HOST VIEW: Progress & Player readiness -->
+            <div v-if="isHostMode" class="w-full max-w-3xl text-center px-4">
+              <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-purple-500/20 border border-purple-400/30 text-purple-200 text-xs sm:text-sm font-black uppercase tracking-wider mb-4">
+                <span>📝</span>
+                <span>Финальный опросник исследования</span>
+              </div>
+              <h1 class="text-3xl sm:text-5xl font-black text-white mb-3 tracking-tight">
+                Перед тем как узнать победителей...
+              </h1>
+              <p class="text-base sm:text-lg text-purple-200/90 font-medium mb-8 max-w-xl mx-auto">
+                Ответьте на несколько коротких вопросов на своих телефонах. Ваши ответы помогут сделать университет ещё лучше!
+              </p>
+
+              <!-- Progress bar on host screen -->
+              <div class="game-card p-6 sm:p-8 mb-8 border-2 border-purple-400/40">
+                <div class="flex items-center justify-between mb-3 text-sm sm:text-base font-black">
+                  <span class="text-white">Готовность участников</span>
+                  <span class="text-emerald-400 font-mono">{{ surveyCompletedCount }} / {{ game?.players.length || 0 }} ответили</span>
                 </div>
-                <div class="text-3xl mb-1"><span class="emo">🥉</span></div>
-                <div class="font-bold text-sm mb-2">{{ sortedPlayers[2].name }}</div>
-                <div class="w-24 bg-gradient-to-t from-orange-700 to-orange-500 rounded-t-xl flex items-end justify-center pb-4 h-24">
-                  <span class="font-mono font-black text-xl">{{ sortedPlayers[2].score }}</span>
+                <div class="w-full h-4 sm:h-5 bg-black/50 rounded-full overflow-hidden p-0.5 border border-white/10 mb-6">
+                  <div
+                    class="h-full bg-gradient-to-r from-purple-500 via-pink-500 to-emerald-400 rounded-full transition-all duration-500"
+                    :style="{ width: `${game?.players.length ? Math.round((surveyCompletedCount / game.players.length) * 100) : 0}%` }"
+                  ></div>
                 </div>
+
+                <!-- Players readiness cloud (adaptive for up to 32 players) -->
+                <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 max-h-64 overflow-y-auto custom-scrollbar p-1">
+                  <div
+                    v-for="p in game?.players"
+                    :key="p.id"
+                    class="flex flex-col items-center p-2 rounded-xl transition-all duration-300 border"
+                    :class="game?.surveyReady?.[p.id] ? 'bg-emerald-500/15 border-emerald-400/50 shadow-[0_0_12px_rgba(16,185,129,0.3)]' : 'bg-black/30 border-white/10 opacity-70'"
+                  >
+                    <div class="relative w-10 h-10 rounded-lg overflow-hidden bg-white/10 mb-1 flex items-center justify-center">
+                      <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="36" />
+                      <span v-if="game?.surveyReady?.[p.id]" class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-black">✓</span>
+                    </div>
+                    <span class="text-[10px] font-bold truncate max-w-full text-white">{{ p.name }}</span>
+                    <span class="text-[9px] font-bold" :class="game?.surveyReady?.[p.id] ? 'text-emerald-400' : 'text-purple-300/60'">
+                      {{ game?.surveyReady?.[p.id] ? 'ГОТОВ' : 'Думает...' }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Host action button -->
+              <div class="flex justify-center">
+                <button
+                  type="button"
+                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl shadow-[0_0_30px_rgba(250,204,21,0.4)]"
+                  @click="finishSurveyAndShowResults"
+                >
+                  Показать победителей 🏆
+                </button>
               </div>
             </div>
 
-            <!-- Full leaderboard -->
-            <div class="bg-black/30 backdrop-blur rounded-2xl p-6 mb-8">
-              <h3 class="text-xl font-bold mb-4 text-purple-300">Итоговый счёт</h3>
-              <div class="space-y-2">
-                <div 
-                  v-for="(player, index) in sortedPlayers" 
-                  :key="player.id"
-                  class="flex items-center justify-between py-2 border-b border-white/10 last:border-0"
-                >
-                  <div class="flex items-center gap-3">
-                    <span class="text-purple-400 font-mono w-6">{{ index + 1 }}.</span>
-                    <span class="font-bold">{{ player.name }}</span>
-                  </div>
-                  <span class="font-mono font-bold text-yellow-400">{{ player.score }}</span>
+            <!-- PLAYER VIEW: Interactive Survey Card on Smartphone -->
+            <div v-else class="w-full max-w-md px-2 py-4">
+              <ResearchSurveyCard
+                :is-ready="isCurrentPlayerSurveyReady"
+                @submit="onPlayerSurveySubmit"
+                @cta-click="onPlayerCtaClick"
+              />
+            </div>
+
+          </div>
+        </Transition>
+
+        <!-- VIEW: GAME OVER (Final Jackbox Scores & Breakout Winner Celebration) -->
+        <Transition name="fade">
+          <div v-if="currentScene === 'game_over'" class="w-full">
+            <div v-if="isHostMode" class="w-full">
+              <JackboxScoreBoard
+                :players="game?.players || []"
+                :title="'scores'"
+                :subtitle="'ФИНАЛ'"
+                :room-code="game?.roomCode"
+                :is-final="true"
+                :auto-breakout="true"
+                :is-host="true"
+                @menu="returnToMenu"
+              />
+            </div>
+            <div v-else class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <div class="player-info-sheet">
+                <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
+                  <svg class="w-8 h-8 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                  </svg>
                 </div>
+                <h2 class="player-info-title">
+                  Игра завершена!
+                </h2>
+                <p class="player-info-sub">
+                  Победитель объявляется на главном экране!
+                </p>
+                <div v-if="myPlacement" class="player-placement-card">
+                  <div class="text-xs font-bold text-[#5b7390] mb-1">Ваш результат</div>
+                  <div class="text-4xl font-black text-[#16385c] font-mono mb-1">#{{ myPlacement.rank }}</div>
+                  <div class="text-base font-black text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn-jackbox btn-blue px-6 py-2.5 text-sm font-black w-full"
+                  @click="returnToMenu"
+                >
+                  ← В главное меню
+                </button>
               </div>
             </div>
-            
-            <button 
-              @click="game = null; currentPlayerId = ''; playTrack('lobby');" 
-              class="btn-jackbox btn-blue px-10"
-            >
-              ← Вернуться в меню
-             </button>
-        </div>
+          </div>
         </Transition>
 
       </div>
@@ -3650,6 +4061,58 @@ body {
   padding: 22px 18px 14px;
   color: #16385c;
   box-shadow: 0 10px 32px rgba(22, 56, 92, 0.1);
+}
+
+.player-info-sheet {
+  background: rgba(246, 249, 252, 0.96);
+  backdrop-filter: blur(18px);
+  border-radius: 28px;
+  padding: 22px 20px 18px;
+  color: #16385c;
+  box-shadow: 0 12px 35px rgba(22, 56, 92, 0.16);
+  border: 1.5px solid rgba(255, 255, 255, 0.75);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.player-info-title {
+  font-size: 22px;
+  font-weight: 900;
+  color: #16385c;
+  margin: 0 0 6px;
+  line-height: 1.18;
+}
+
+.player-info-sub {
+  font-size: 14px;
+  font-weight: 600;
+  color: #5b7390;
+  margin: 0 0 16px;
+  line-height: 1.35;
+}
+
+.player-placement-card {
+  background: #ffffff;
+  border-radius: 20px;
+  border: 1px solid rgba(22, 56, 92, 0.08);
+  box-shadow: 0 4px 14px rgba(22, 56, 92, 0.05);
+  padding: 14px 18px;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.player-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(22, 56, 92, 0.06);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #16385c;
 }
 
 .home-title {
@@ -4752,12 +5215,14 @@ body {
 }
 
 .percentage-number {
+  color: #fde047;
+  -webkit-text-stroke: 4px #000;
   text-shadow: 
-    0 2px 0 #fff,
-    0 5px 0 #047857,
-    0 9px 0 #064e3b,
-    0 14px 0 #0c041e,
-    0 22px 35px rgba(0, 0, 0, 0.9);
+    0 4px 0 #000,
+    0 8px 0 #000,
+    0 12px 0 #120326,
+    0 18px 30px rgba(0, 0, 0, 0.95);
+  filter: drop-shadow(0 0 30px rgba(250, 204, 21, 0.4));
 }
 
 .percentage-shockwave {

@@ -106,7 +106,77 @@ export const QuestionsSciPreset: GamePreset = {
   ],
 };
 
+export const CampusTriviaPreset: GamePreset = {
+  id: 'control-trivia',
+  name: 'Кампус и факты (Контроль)',
+  description: 'Фактическая статистика об университете и кампусе без эмоционального контекста',
+  emoji: '🏛️',
+  questions: [
+    // ============ ROUND 1: SLIDER (4 questions) ============
+    { 
+      text: "Какой процент корпусов университета оборудованы зонами для совместной работы (коворкингами)?", 
+      correctPercentage: 85,
+      category: "Кампус"
+    },
+    { 
+      text: "Какой процент учебных аудиторий имеют мультимедийное проекционное оборудование?", 
+      correctPercentage: 94,
+      category: "Инфраструктура"
+    },
+    { 
+      text: "Какой процент студентов регулярно пользуются цифровой университетской библиотекой?", 
+      correctPercentage: 72,
+      category: "Ресурсы"
+    },
+    { 
+      text: "Какой процент студентов добираются до учебного корпуса на общественном транспорте менее чем за 45 минут?", 
+      correctPercentage: 68,
+      category: "Транспорт"
+    },
+
+    // ============ ROUND 2: HIGHER/LOWER (2 pairs = 4 questions) ============
+    { 
+      text: "Какой процент книжного фонда библиотеки составляют издания на иностранных языках?", 
+      correctPercentage: 42,
+      category: "Библиотека"
+    },
+    { 
+      text: "Какой процент учебных курсов имеют онлайн-сопровождение в системе LMS?", 
+      correctPercentage: 96,
+      category: "Технологии"
+    },
+    { 
+      text: "Какой процент преподавателей имеют ученую степень кандидата или доктора наук?", 
+      correctPercentage: 81,
+      category: "Академия"
+    },
+    { 
+      text: "Какой процент выпускников находят работу по специальности в первые 6 месяцев?", 
+      correctPercentage: 88,
+      category: "Карьера"
+    },
+
+    // ============ ROUND 3: ORDERING (1 triplet = 3 questions) ============
+    { 
+      text: "Какой процент учебных корпусов имеют собственные столовые или кафе?", 
+      correctPercentage: 91,
+      category: "Инфраструктура"
+    },
+    { 
+      text: "Какой процент студентов выбирают хотя бы один факультативный курс в семестр?", 
+      correctPercentage: 64,
+      category: "Учеба"
+    },
+    { 
+      text: "Какой процент учебных материалов доступен студентам в мобильном приложении?", 
+      correctPercentage: 78,
+      category: "Технологии"
+    },
+  ],
+};
+
 // Registry of all available presets
 export const PRESETS: Record<string, GamePreset> = {
   'sci-belonging': QuestionsSciPreset,
+  'control-trivia': CampusTriviaPreset,
 };

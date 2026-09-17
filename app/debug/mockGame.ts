@@ -136,5 +136,16 @@ export function createMockGame(roundType: DebugRoundType = 'slider', count = 4):
     confidenceWindows: {},
     timer: 18,
     previousScores,
+    condition: 'treatment',
+    answerTimestamps: {},
+    questionStartTime: 0,
+    telemetry: [],
+    surveyResponses: {},
+    surveyReady: {
+      p1: true,
+      p2: true,
+      p3: false,
+    },
+    ctaClicks: {},
   };
 }
