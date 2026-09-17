@@ -2644,7 +2644,7 @@ const formatPlayerAnswer = (playerId: string) => {
             </div>
 
             <!-- Facilitator quick links -->
-            <div class="mt-4 pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+            <div style="display: none !important;" class="mt-4 pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
               <NuxtLink to="/create" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
                 <span>👑 Создать комнату</span>
               </NuxtLink>
