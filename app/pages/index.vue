@@ -535,13 +535,15 @@ const awaitVoiceIdle = (isCurrent: () => boolean = () => true) => {
 };
 
 const playRoundIntro = async (isCurrent: () => boolean) => {
-  const roundIndex = game.value?.currentRound ?? 0; // zero-based → round{N+1}_intro.mp3
-  if (isHostMode.value) {
-    void voiceHost.playRoundIntro(roundIndex);
-    await awaitVoiceIdle(isCurrent);
-  } else {
+  const roundIndex = game.value?.currentRound ?? 0; // 0 → round1_intro.mp3
+  if (!isHostMode.value) {
     await new Promise((r) => setTimeout(r, 3000));
+    return;
   }
+  // Await the file itself. Do not treat "flow cancelled" as "audio finished" —
+  // that used to skip round 1's 37s explanation after the countdown line.
+  await voiceHost.playRoundIntro(roundIndex);
+  if (!isCurrent()) return;
 };
 
 // Re-emit 'start-round-questions' until the server confirms PLAYING so a dropped packet can't stall the game.

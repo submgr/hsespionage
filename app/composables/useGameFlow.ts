@@ -173,8 +173,12 @@ export function useGameFlow(hooks: {
       return;
     }
     if (to === 'ROUND_RESULTS' && from !== 'ROUND_RESULTS') {
-      // Do not abruptly abort the intro or countdown if client is still watching them
-      if (scene.value === 'game_intro' || scene.value === 'countdown') {
+      // Do not abort intros — the host is still playing narrator audio for these beats.
+      if (
+        scene.value === 'game_intro'
+        || scene.value === 'countdown'
+        || scene.value === 'round_intro'
+      ) {
         return;
       }
       go('results');
