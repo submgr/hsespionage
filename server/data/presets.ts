@@ -28,149 +28,150 @@ export const QuestionsSciPreset: GamePreset = {
   emoji: '🧪',
   questions: [
     // ============ ROUND 1: SLIDER (4 questions) ============
-    // High prediction error — surprising percentages that create belonging
+    // High prediction error — surprising percentages that normalize self-doubt and foster social belonging
     
-    // #0: Almost everyone feels imposter syndrome → "you're not alone"
+    // #0: Imposter syndrome normalization
     { 
-      text: "Какой процент студентов испытывали «синдром самозванца» (ощущение, что вы хуже других)?", 
-      correctPercentage: 87,
+      text: "Какой процент первокурсников Вышки признались, что в первый месяц учёбы испытывали страх, что они «не дотягивают» до остальных?", 
+      correctPercentage: 86,
       category: "Психология"
     },
-    // #1: Almost everyone uses AI for learning → normalizes modern tools
+    // #1: Universally relatable academic behavior
     { 
-      text: "Какой процент студентов использовали нейросети (ChatGPT), чтобы они объяснили им сложную тему?", 
-      correctPercentage: 92,
-      category: "Технологии"
+      text: "Какой процент студентов хотя бы раз кивали преподавателю на паре с умным видом, совершенно не понимая, о чём идёт речь?", 
+      correctPercentage: 93,
+      category: "Учёба"
     },
-    // #2: Alumni love the university → positive institutional belonging
+    // #2: Peer solidarity & support
     { 
-      text: "Какой процент студентов хотели бы, чтобы их дети учились в ВШЭ?", 
-      correctPercentage: 82,
-      category: "Общее"
+      text: "Какой процент студентов отметили, что без помощи, поддержки и конспектов однокурсников они бы не пережили сессию?", 
+      correctPercentage: 88,
+      category: "Дружба"
     },
-    // #3: Universally relatable — "we're all the same" feeling
+    // #3: Normalizing session anxiety
     { 
-      text: "Какой процент студентов кивали преподавателю с умным видом, хотя вообще не понимали, о чем речь?", 
-      correctPercentage: 92,
-      category: "Учеба"
+      text: "Какой процент первокурсников признались, что панически боялись вылететь на своей самой первой зимней сессии?", 
+      correctPercentage: 81,
+      category: "Эмоции"
     },
 
     // ============ ROUND 2: HIGHER/LOWER (2 pairs = 4 questions) ============
-    // Pairs designed to surprise with which is higher
+    // Carefully paired contrasts between belonging/community and perceived isolation
     
-    // Pair 1: HSE merch (53%) vs "Everyone around me is a genius" (49%)
-    // Prediction error: close numbers make it tricky; merch = campus identity & pride
+    // Pair 1: Merch & belonging (64%) vs Belief that everyone else is a genius (48%)
     { 
-      text: "Какой процент студентов имеют мерч с Вороной (символом Вышки)?", 
-      correctPercentage: 53,
+      text: "Какой процент студентов Вышки имеют хотя бы одну вещь с фирменной Вороной (худи, стикерпак, шоппер)?", 
+      correctPercentage: 64,
       category: "Кампус"
     },
     { 
-      text: "Какой процент студентов считают, что вокруг них одни гении?", 
-      correctPercentage: 49,
+      text: "Какой процент студентов считают, что вокруг них учатся одни сплошные гении, которые всё успевают?", 
+      correctPercentage: 48,
       category: "Психология"
     },
     
-    // Pair 2: Cross-faculty friends (79%) vs Working alongside studies (34%)
-    // Prediction error: social bonds across fields are surprisingly strong
+    // Pair 2: Cross-faculty friendships (79%) vs Full-time working alongside studies (24%)
     { 
-      text: "Какой процент студентов имеют друзей с совершенно других направлений обучения?", 
+      text: "Какой процент студентов находят близких друзей с совершенно других факультетов и направлений?", 
       correctPercentage: 79,
       category: "Социальное"
     },
     { 
-      text: "Какой процент студентов работают (или стажируются) параллельно с учебой?", 
-      correctPercentage: 34,
+      text: "Какой процент студентов работают на полный рабочий день параллельно с очной учёбой?", 
+      correctPercentage: 24,
       category: "Карьера"
     },
 
     // ============ ROUND 3: ORDERING (1 triplet = 3 questions) ============
-    // Topics about critical thinking and engagement — hard to order correctly
-    
-    // Correct order: skepticism (61%) > networking (53%) > student orgs (29%)
+    // Relatable habits and student engagement in descending order: 84% > 68% > 19%
     { 
-      text: "Какой процент студентов стали скептически относиться к новостям, в которых нет ссылок на источники?", 
-      correctPercentage: 61,
+      text: "Какой процент студентов обращаются за советом и помощью к кураторам-старшекурсникам в первый месяц?", 
+      correctPercentage: 84,
+      category: "Поддержка"
+    },
+    { 
+      text: "Какой процент студентов завели привычку проверять первоисточники и критически относиться к новостям?", 
+      correctPercentage: 68,
       category: "Привычки"
     },
     { 
-      text: "Какой процент студентов знакомились с кем-то в университете ради полезных связей (нетворкинга)?", 
-      correctPercentage: 53,
-      category: "Социальное"
-    },
-    { 
-      text: "Какой процент студентов состоят хотя бы в одной студенческой организации?", 
-      correctPercentage: 29,
-      category: "Кампус"
+      text: "Какой процент студентов регулярно готовятся к дедлайнам за две недели до сдачи, а не в последнюю ночь?", 
+      correctPercentage: 19,
+      category: "Прокрастинация"
     },
   ],
 };
 
 export const CampusTriviaPreset: GamePreset = {
   id: 'control-trivia',
-  name: 'Кампус и факты (Контроль)',
+  name: 'Факты о кампусе (Контроль)',
   description: 'Фактическая статистика об университете и кампусе без эмоционального контекста',
   emoji: '🏛️',
   questions: [
     // ============ ROUND 1: SLIDER (4 questions) ============
+    // Engaging, authentic campus navigation and student lifestyle facts (neutral to self-worth)
     { 
-      text: "Какой процент корпусов университета оборудованы зонами для совместной работы (коворкингами)?", 
-      correctPercentage: 85,
+      text: "Какой процент первокурсников признались, что в первую неделю заблудились в переходах комплекса на Покровке?", 
+      correctPercentage: 78,
+      category: "Навигация"
+    },
+    { 
+      text: "Какой процент студентов покупают кофе в кампусах Вышки или кофейнях рядом как минимум 2 раза в день?", 
+      correctPercentage: 63,
       category: "Кампус"
     },
     { 
-      text: "Какой процент учебных аудиторий имеют мультимедийное проекционное оборудование?", 
-      correctPercentage: 94,
-      category: "Инфраструктура"
-    },
-    { 
-      text: "Какой процент студентов регулярно пользуются цифровой университетской библиотекой?", 
-      correctPercentage: 72,
+      text: "Какой процент учебных и научных материалов студенты ВШЭ читают в электронном виде через цифровую библиотеку?", 
+      correctPercentage: 89,
       category: "Ресурсы"
     },
     { 
-      text: "Какой процент студентов добираются до учебного корпуса на общественном транспорте менее чем за 45 минут?", 
-      correctPercentage: 68,
-      category: "Транспорт"
+      text: "Какой процент студентов добираются до учебных корпусов на общественном транспорте (метро, МЦК, трамваи)?", 
+      correctPercentage: 91,
+      category: "Город"
     },
 
     // ============ ROUND 2: HIGHER/LOWER (2 pairs = 4 questions) ============
+    // Pair 1: Group projects in Atrium (82%) vs 24/7 overnight study spaces (44%)
     { 
-      text: "Какой процент книжного фонда библиотеки составляют издания на иностранных языках?", 
-      correctPercentage: 42,
-      category: "Библиотека"
+      text: "Какой процент студентов хотя бы раз готовили групповой проект в Атриуме на Покровке?", 
+      correctPercentage: 82,
+      category: "Проекты"
     },
     { 
-      text: "Какой процент учебных курсов имеют онлайн-сопровождение в системе LMS?", 
-      correctPercentage: 96,
-      category: "Технологии"
+      text: "Какой процент студентов пользовались зонами самоподготовки 24/7 ночью во время зачётной недели?", 
+      correctPercentage: 44,
+      category: "Инфраструктура"
+    },
+
+    // Pair 2: English exam high grade (67%) vs Olympiad BVI entrants (31%)
+    { 
+      text: "Какой процент студентов бакалавриата сдают независимый экзамен по английскому языку на 8+ баллов?", 
+      correctPercentage: 67,
+      category: "Языки"
     },
     { 
-      text: "Какой процент преподавателей имеют ученую степень кандидата или доктора наук?", 
-      correctPercentage: 81,
-      category: "Академия"
-    },
-    { 
-      text: "Какой процент выпускников находят работу по специальности в первые 6 месяцев?", 
-      correctPercentage: 88,
-      category: "Карьера"
+      text: "Какой процент абитуриентов поступают на топовые программы Вышки по олимпиадам без вступительных испытаний (БВИ)?", 
+      correctPercentage: 31,
+      category: "Абитуриенты"
     },
 
     // ============ ROUND 3: ORDERING (1 triplet = 3 questions) ============
+    // Campus infrastructure stats in descending order: 94% > 76% > 38%
     { 
-      text: "Какой процент учебных корпусов имеют собственные столовые или кафе?", 
-      correctPercentage: 91,
-      category: "Инфраструктура"
-    },
-    { 
-      text: "Какой процент студентов выбирают хотя бы один факультативный курс в семестр?", 
-      correctPercentage: 64,
-      category: "Учеба"
-    },
-    { 
-      text: "Какой процент учебных материалов доступен студентам в мобильном приложении?", 
-      correctPercentage: 78,
+      text: "Какой процент учебных аудиторий на Покровском бульваре оборудованы климат-контролем и мультимедиа?", 
+      correctPercentage: 94,
       category: "Технологии"
+    },
+    { 
+      text: "Какой процент студентов регулярно пользуются мобильным приложением HSE App для расписания?", 
+      correctPercentage: 76,
+      category: "Приложения"
+    },
+    { 
+      text: "Какой процент иногородних студентов живут в студенческих городках и общежитиях Вышки?", 
+      correctPercentage: 38,
+      category: "Общежития"
     },
   ],
 };
