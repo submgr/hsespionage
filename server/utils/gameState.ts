@@ -53,6 +53,11 @@ export interface Round {
 // Animation buffer: ~10s for question intro + reveal + delay before timer shows
 const ANIMATION_BUFFER = 10;
 
+// Safety fallbacks. The host screen drives these transitions when its narrator audio finishes;
+// the server only steps in if the host never does (e.g. host device offline).
+export const ROUND_INTRO_SAFETY_SECONDS = 120;
+export const LEADERBOARD_SAFETY_SECONDS = 120;
+
 export const ROUNDS: Round[] = [
   {
     type: 'slider',
@@ -60,7 +65,7 @@ export const ROUNDS: Round[] = [
     emoji: '🟢',
     description: 'Угадай процент с помощью слайдера',
     questionCount: 4,
-    timerSeconds: 30 + ANIMATION_BUFFER // 30s visible + animation buffer
+    timerSeconds: 45 + ANIMATION_BUFFER // 45s visible (1.5× the original 30s) + animation buffer
   },
   {
     type: 'higher_lower',
@@ -68,7 +73,7 @@ export const ROUNDS: Round[] = [
     emoji: '🟡',
     description: 'Где процент выше?',
     questionCount: 2,
-    timerSeconds: 15 + ANIMATION_BUFFER // 15s visible (fast round) + animation buffer
+    timerSeconds: 30 + ANIMATION_BUFFER // 30s visible (2× the original 15s) + animation buffer
   },
   {
     type: 'ordering',
@@ -355,7 +360,9 @@ export class GameManager {
     game.currentRoundType = 'slider';
     game.currentQuestionInRound = 0;
     game.status = 'ROUND_INTRO';
-    game.timer = 50; // Allows intro guide (~33s) + countdown + round intro before auto-start
+    // Host emits 'start-round-questions' once the rules intro + countdown + round voice finish
+    // (~80s in total). This is only a fallback if the host never does.
+    game.timer = ROUND_INTRO_SAFETY_SECONDS;
     game.startedAt = new Date().toISOString();
     
     // Store initial scores
@@ -616,7 +623,8 @@ export class GameManager {
     if (game.currentQuestionInRound >= round.questionCount) {
       // Show round leaderboard before advancing!
       game.status = 'ROUND_LEADERBOARD';
-      game.timer = 18; // 18s visible scoreboard or host advances manually
+      // Host advances after its scoreboard voice-over finishes (~25-40s); this is only a fallback.
+      game.timer = LEADERBOARD_SAFETY_SECONDS;
       return game;
     }
     
@@ -649,8 +657,8 @@ export class GameManager {
       game.currentRoundType = ROUNDS[game.currentRound].type;
       game.currentQuestionInRound = 0;
       game.status = 'ROUND_INTRO';
-      // Give sufficient time for round voice intro (round 2 ~29s, round 3 ~36s)
-      game.timer = game.currentRound === 1 ? 32 : 38;
+      // Host emits 'start-round-questions' when the round voice intro (~29-36s) finishes; fallback only.
+      game.timer = ROUND_INTRO_SAFETY_SECONDS;
     }
     
     return game;

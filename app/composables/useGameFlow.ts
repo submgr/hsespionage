@@ -72,7 +72,11 @@ function waitUntil(pred: () => boolean, isCurrent: () => boolean) {
 export function useGameFlow(hooks: {
   playGameIntro?: (isCurrent: () => boolean) => Promise<void>;
   onCountdownTick?: (n: number) => void;
+  /** Awaited after the 3-2-1-GO ticks so a long "go!" voice line is never cut by the round intro. */
+  afterCountdown?: (isCurrent: () => boolean) => Promise<void>;
   playRoundIntro?: (isCurrent: () => boolean) => Promise<void>;
+  /** Called once the round intro (voice) has finished — the host uses it to ask the server for the first question. */
+  onRoundIntroDone?: () => void;
   playQuestionIntro?: (isCurrent: () => boolean) => Promise<void>;
   onEnterQuestion?: () => void;
   onEnterResults?: () => void;
@@ -105,6 +109,9 @@ export function useGameFlow(hooks: {
     if (!live()) return;
     hooks.onCountdownTick?.(0);
     await delay(1800, live);
+    if (!live()) return;
+    // Hold "GO!" until the narrator finishes (some takes run ~10s vs the 7.2s of ticks).
+    if (hooks.afterCountdown) await hooks.afterCountdown(live);
   };
 
   const playSequence = async (name: GameSequence, canEnterQuestion: () => boolean) => {
@@ -124,6 +131,10 @@ export function useGameFlow(hooks: {
           } else {
             await delay(SCENE_HOLD_MS.round_intro ?? 4000, live);
           }
+          if (!live()) return;
+          // The voice is done: the host now asks the server to hand out the first question.
+          // (Transition is driven by audio completion, not by a fixed server timer.)
+          hooks.onRoundIntroDone?.();
           // Hold the round card until the server actually hands out a question,
           // otherwise the intro types a placeholder category.
           await waitUntil(canEnterQuestion, live);

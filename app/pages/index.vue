@@ -429,12 +429,17 @@ const playIntroAudioPart = (src: string, maxDurationMs: number, isCurrent: () =>
     };
 
     let resolved = false;
+    let stallTimer: number | null = null;
     const finish = () => {
       if (resolved) return;
       resolved = true;
       if (ticker) {
         clearInterval(ticker);
         ticker = null;
+      }
+      if (stallTimer) {
+        window.clearTimeout(stallTimer);
+        stallTimer = null;
       }
       if (gameIntroActiveAudio) {
         gameIntroActiveAudio = null;
@@ -457,18 +462,20 @@ const playIntroAudioPart = (src: string, maxDurationMs: number, isCurrent: () =>
 
     stopGameIntroAudio();
     const audio = new Audio(src);
-    audio.volume = 0.95;
+    audio.volume = 1.0;
     gameIntroActiveAudio = audio;
 
     audio.ontimeupdate = () => {
       introAudioTime.value = audio.currentTime;
     };
 
+    // Stall guard: never hang the intro longer than the file itself (+3s).
+    stallTimer = window.setTimeout(finish, maxDurationMs + 15000);
     audio.onloadedmetadata = () => {
-      const durMs = Math.round((audio.duration || 10) * 1000) + 500;
-      duckMusic(durMs);
+      if (stallTimer) window.clearTimeout(stallTimer);
+      const durMs = Math.round((audio.duration || maxDurationMs / 1000) * 1000) + 3000;
+      stallTimer = window.setTimeout(finish, durMs);
     };
-    duckMusic(maxDurationMs);
 
     gameIntroResolve = () => {
       try {
@@ -502,29 +509,62 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   }
 };
 
+// Narrator lines only play on the host device (players' phones stay silent).
 const voiceHost = useVoiceHost({
-  onDuck: (ms) => duckMusic(ms),
-  isMuted: () => isMuted.value,
+  isMuted: () => isMuted.value || !isHostMode.value,
 });
 
+/**
+ * Resolves when the narrator is silent, or as soon as the running flow generation is cancelled.
+ * Used everywhere a scene transition must wait for audio instead of a fixed timer.
+ */
+const awaitVoiceIdle = (isCurrent: () => boolean = () => true) => {
+  if (!isHostMode.value) return Promise.resolve();
+  return Promise.race([
+    voiceHost.whenIdle(),
+    new Promise<void>((r) => {
+      const check = window.setInterval(() => {
+        if (!isCurrent()) {
+          window.clearInterval(check);
+          r();
+        }
+      }, 100);
+      void voiceHost.whenIdle().then(() => window.clearInterval(check));
+    }),
+  ]);
+};
+
 const playRoundIntro = async (isCurrent: () => boolean) => {
-  const roundNum = (game.value?.currentRound ?? 0) + 1;
+  const roundIndex = game.value?.currentRound ?? 0; // zero-based → round{N+1}_intro.mp3
   if (isHostMode.value) {
-    const playPromise = voiceHost.playRoundIntro(roundNum);
-    await Promise.race([
-      playPromise,
-      new Promise<void>((r) => {
-        const check = setInterval(() => {
-          if (!isCurrent()) {
-            clearInterval(check);
-            r();
-          }
-        }, 100);
-      }),
-    ]);
+    void voiceHost.playRoundIntro(roundIndex);
+    await awaitVoiceIdle(isCurrent);
   } else {
     await new Promise((r) => setTimeout(r, 3000));
   }
+};
+
+// Re-emit 'start-round-questions' until the server confirms PLAYING so a dropped packet can't stall the game.
+let startQuestionsRetry: number | null = null;
+const stopStartQuestionsRetry = () => {
+  if (startQuestionsRetry !== null) {
+    window.clearInterval(startQuestionsRetry);
+    startQuestionsRetry = null;
+  }
+};
+const requestStartRoundQuestions = () => {
+  if (!isHostMode.value || previewActive.value) return;
+  stopStartQuestionsRetry();
+  const send = () => {
+    const g = game.value;
+    if (!g?.roomCode || g.status !== 'ROUND_INTRO') {
+      stopStartQuestionsRetry();
+      return;
+    }
+    socket.emit('start-round-questions', g.roomCode);
+  };
+  send();
+  startQuestionsRetry = window.setInterval(send, 4000);
 };
 
 const flow = useGameFlow({
@@ -533,10 +573,9 @@ const flow = useGameFlow({
   onCountdownTick: (n) => {
     countdownNumber.value = n;
     if (n === 3) {
-      duckMusic(9000);
       playSfx('game_start.mp3', 0.9);
       if (isHostMode.value) {
-        voiceHost.playCountdownGo();
+        void voiceHost.playCountdownGo();
       }
       synthCountBeep(false, 0.25);
     } else if (n === 2 || n === 1) {
@@ -545,13 +584,13 @@ const flow = useGameFlow({
       synthCountBeep(true, 0.35);
     }
   },
+  afterCountdown: (isCurrent) => awaitVoiceIdle(isCurrent),
+  onRoundIntroDone: () => requestStartRoundQuestions(),
   playQuestionIntro,
   onEnterQuestion: () => {
+    stopStartQuestionsRetry();
     if (isHostMode.value) {
-      voiceHost.playQuestionStart();
-    }
-    if (isHostMode.value && game.value?.roomCode) {
-      socket.emit('start-round-questions', game.value.roomCode);
+      void voiceHost.playQuestionStart(game.value?.currentRoundType);
     }
     timerVisible.value = false;
     resetPlayerBgClip();
@@ -777,18 +816,46 @@ const onPlayerCtaClick = () => {
   });
 };
 
-const finishSurveyAndShowResults = () => {
-  if (!game.value || !isHostMode.value) return;
-  playSfx('applause.mp3', 0.6);
-  voiceHost.playSurveyDone();
-  socket.emit('finish-survey-and-show-results', game.value.roomCode);
+const surveyFinishing = ref(false);
+const finishSurveyAndShowResults = async () => {
+  if (!game.value || !isHostMode.value || surveyFinishing.value) return;
+  surveyFinishing.value = true;
+  const roomCode = game.value.roomCode;
+  try {
+    // Host explicitly moves on: cut the (long) survey intro if it is still talking,
+    // then let the "survey done" line play out fully before the winner screen takes over.
+    voiceHost.stopVoice();
+    playSfx('applause.mp3', 0.6);
+    await voiceHost.playSurveyDone();
+  } finally {
+    surveyFinishing.value = false;
+  }
+  if (game.value?.status === 'SURVEY' && game.value.roomCode === roomCode) {
+    socket.emit('finish-survey-and-show-results', roomCode);
+  }
 };
 
+// The scoreboard component owns the narrator timeline (enter → comment → "next round") and emits
+// `advance` only after its audio is done, so here we just tell the server.
 const advanceFromLeaderboard = () => {
   if (!game.value || !isHostMode.value) return;
-  voiceHost.playLeaderboardNextRound();
+  if (game.value.status !== 'ROUND_LEADERBOARD') return;
   socket.emit('advance-round-leaderboard', game.value.roomCode);
 };
+
+// Did the leader change on the last question? Drives the "new leader" scoreboard comment.
+const leaderChangedThisQuestion = computed(() => {
+  const players = game.value?.players ?? [];
+  if (players.length < 2) return false;
+  const prev = game.value?.previousScores ?? {};
+  const byNow = [...players].sort((a, b) => b.score - a.score)[0];
+  const byBefore = [...players].sort((a, b) => (prev[b.id] ?? 0) - (prev[a.id] ?? 0))[0];
+  if (!byNow || !byBefore) return false;
+  // Only count it as a change if the previous leader actually had points.
+  return byNow.id !== byBefore.id && (prev[byBefore.id] ?? 0) > 0;
+});
+
+const isLastRound = computed(() => (game.value?.currentRound ?? 0) >= ROUND_INFO.length - 1);
 
 const returnToMenu = () => {
   game.value = null;
@@ -816,6 +883,9 @@ const currentTrack = ref<'lobby' | 'intense'>('lobby');
 const lobbyMusic = ref<HTMLAudioElement | null>(null);
 const intenseMusic = ref<HTMLAudioElement | null>(null);
 
+// Background music levels (20% quieter than the original 0.4 / 0.5).
+const MUSIC_VOLUME = { lobby: 0.32, intense: 0.4 } as const;
+
 const initAudio = () => {
   if (lobbyMusic.value) return; // Already initialized
   
@@ -825,8 +895,8 @@ const initAudio = () => {
   lobbyMusic.value.loop = true;
   intenseMusic.value.loop = true;
   
-  lobbyMusic.value.volume = 0.4;
-  intenseMusic.value.volume = 0.5;
+  lobbyMusic.value.volume = MUSIC_VOLUME.lobby;
+  intenseMusic.value.volume = MUSIC_VOLUME.intense;
 };
 
 const startMusic = () => {
@@ -880,14 +950,14 @@ const sfxCache = new Map<string, HTMLAudioElement>();
 const musicDucked = ref(false);
 let duckTimeout: NodeJS.Timeout | null = null;
 
-// Duck (lower) background music when playing important SFX
+// Duck (lower) background music when playing important SFX.
+// Note: narrator lines intentionally do NOT duck the music any more — the music itself is
+// quieter now and the voice is boosted, so it stays readable without pumping.
 function duckMusic(duration: number = 2000) {
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
   // Lower music volume
   const targetVolume = 0.1;
-  const originalLobbyVol = 0.4;
-  const originalIntenseVol = 0.5;
   
   lobbyMusic.value.volume = targetVolume;
   intenseMusic.value.volume = targetVolume;
@@ -898,8 +968,8 @@ function duckMusic(duration: number = 2000) {
   
   // Restore after duration
   duckTimeout = setTimeout(() => {
-    if (lobbyMusic.value) lobbyMusic.value.volume = originalLobbyVol;
-    if (intenseMusic.value) intenseMusic.value.volume = originalIntenseVol;
+    if (lobbyMusic.value) lobbyMusic.value.volume = MUSIC_VOLUME.lobby;
+    if (intenseMusic.value) intenseMusic.value.volume = MUSIC_VOLUME.intense;
     musicDucked.value = false;
   }, duration);
 }
@@ -995,7 +1065,7 @@ function stopHostVoice() {
   }
 }
 
-function playHostVoice(src: string, volume: number = 0.95): Promise<void> {
+function playHostVoice(src: string, volume: number = 1.0): Promise<void> {
   return new Promise((resolve) => {
     // Only host plays voice lines
     if (!isHostMode.value || isMuted.value) {
@@ -1015,20 +1085,20 @@ function playHostVoice(src: string, volume: number = 0.95): Promise<void> {
     audio.volume = volume;
     currentVoiceAudio = audio;
 
-    // Duck background music for the duration of the voice line
-    audio.onloadedmetadata = () => {
-      const durMs = Math.round((audio.duration || 9) * 1000) + 800;
-      duckMusic(durMs);
-    };
-
-    // Safe fallback duck if metadata delay
-    duckMusic(10000);
-
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
     const onFinish = () => {
+      if (stallTimer) clearTimeout(stallTimer);
       if (currentVoiceAudio === audio) {
         currentVoiceAudio = null;
       }
       resolve();
+    };
+
+    // Never leave the lobby banter loop hanging on a stalled file.
+    stallTimer = setTimeout(onFinish, 30000);
+    audio.onloadedmetadata = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(onFinish, Math.round((audio.duration || 15) * 1000) + 3000);
     };
 
     audio.onended = onFinish;
@@ -1092,67 +1162,70 @@ function scheduleNextLobbyVoice() {
 // Scene: results reveal (presentation only; flow.go already set the scene)
 // Scene 5: Show results
 // percentage_reveal.mp3 is 9.5s — the answer reveal phase should last ~9.5s total
-const startResultsScene = () => {
+// Generation token: every results scene invalidates timers/awaits of the previous one.
+let resultsGen = 0;
+
+const startResultsScene = async () => {
+  const token = ++resultsGen;
+  const live = () => token === resultsGen && currentScene.value === 'results';
+
   currentScene.value = 'results';
   revealedPercentage.value = 0;
   isPercentageSlammed.value = false;
   resultsPhase.value = 'percentage';
   revealedPlayerIndex.value = -1;
-  resultsRevealReady.value = false;
   hlRevealPhase.value = 'suspense';
   orderRevealIndex.value = -1;
   showPointsFor.value = [];
   showFinalScoreFor.value = [];
+  // Show the (still hidden-answer) reveal stage right away — the wait below is the suspense.
+  resultsRevealReady.value = true;
   
+  // If the narrator is mid-sentence ("everyone's in!" / "time's up!"), let them finish first.
+  await awaitVoiceIdle(live);
+  if (!live()) return;
+
   duckMusic(45000);
   playSfx('suspense_buildup.mp3', 0.7);
   if (isHostMode.value) {
-    voiceHost.playRevealSuspense();
+    void voiceHost.playRevealSuspense();
   }
-  
-  // Small delay then show reveal container
-  setTimeout(() => {
-    resultsRevealReady.value = true;
-  }, 0);
   
   const roundType = game.value?.currentRoundType;
   
   // After 1.5s suspense, start the 9.5s reveal audio + animation
   setTimeout(() => {
+    if (!live()) return;
     playSfx('percentage_reveal.mp3', 0.9);
     
+    // Scene-scoped timer: silently dropped if a newer results scene (or another scene) took over.
+    const at = (ms: number, fn: () => void) => window.setTimeout(() => { if (live()) fn(); }, ms);
+    const toPlayers = () => {
+      resultsPhase.value = 'players';
+      revealPlayersSequentially(game.value?.players.length || 0, live);
+    };
+
     if (roundType === 'slider') {
       // Slider: count up percentage over ~3.8s, linger on answer, then show players
-      setTimeout(() => {
-        animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
-      }, 500);
+      at(500, () => animatePercentage(game.value?.currentQuestion?.correctPercentage || 0));
       // Give 3.9 seconds for players and room to absorb the true statistic before revealing players
-      setTimeout(() => {
-        resultsPhase.value = 'players';
-        revealPlayersSequentially(game.value?.players.length || 0);
-      }, 8200);
+      at(8200, toPlayers);
       
     } else if (roundType === 'higher_lower') {
       // Higher/Lower: staged dramatic reveal
-      setTimeout(() => { hlRevealPhase.value = 'showA'; }, 1000);
-      setTimeout(() => { hlRevealPhase.value = 'showB'; }, 2200);
-      setTimeout(() => { hlRevealPhase.value = 'winner'; }, 3400);
+      at(1000, () => { hlRevealPhase.value = 'showA'; });
+      at(2200, () => { hlRevealPhase.value = 'showB'; });
+      at(3400, () => { hlRevealPhase.value = 'winner'; });
       // Linger on winning card before moving to player scores
-      setTimeout(() => {
-        resultsPhase.value = 'players';
-        revealPlayersSequentially(game.value?.players.length || 0);
-      }, 7800);
+      at(7800, toPlayers);
       
     } else if (roundType === 'ordering') {
       // Ordering: reveal each item one by one
-      setTimeout(() => { orderRevealIndex.value = 0; }, 1000);
-      setTimeout(() => { orderRevealIndex.value = 2; }, 2200);
-      setTimeout(() => { orderRevealIndex.value = 3; }, 3400);
+      at(1000, () => { orderRevealIndex.value = 0; });
+      at(2200, () => { orderRevealIndex.value = 2; });
+      at(3400, () => { orderRevealIndex.value = 3; });
       // Linger on correct ranking before showing player scores
-      setTimeout(() => {
-        resultsPhase.value = 'players';
-        revealPlayersSequentially(game.value?.players.length || 0);
-      }, 7800);
+      at(7800, toPlayers);
     }
   }, 1500);
 };
@@ -1347,6 +1420,16 @@ const sortedPlayers = computed(() => {
 const totalQuestions = computed(() => {
   // Total questions across all rounds: 4 + 2 + 1 = 7
   return 7;
+});
+
+// Visible thinking time per round (mirrors server ROUNDS.timerSeconds minus the animation buffer).
+const questionTimerTotal = computed(() => {
+  switch (game.value?.currentRoundType) {
+    case 'higher_lower': return 30;
+    case 'ordering': return 45;
+    case 'slider':
+    default: return 45;
+  }
 });
 
 // Current round info
@@ -1590,23 +1673,35 @@ onMounted(() => {
 
   const trySessionRecovery = () => {
     if (previewActive.value) return;
-    currentPlayerId.value = socket.id || '';
     
     const session = savedSession.value || loadSession();
-    if (session && !game.value) {
-      savedSession.value = session;
+    if (!session) {
+      currentPlayerId.value = socket.id || '';
+      return;
+    }
+
+    // Two cases share this path:
+    //  1) fresh page load with a saved session (game.value is null) → full restore with overlay;
+    //  2) the socket dropped mid-game (phone screen lock, Wi-Fi hiccup) and auto-reconnected with a NEW
+    //     socket id. The server only knows the old id and the new socket isn't in the room, so without
+    //     re-registering this device would silently stop receiving updates and stay stuck on the last
+    //     screen (e.g. players never got the survey). Always re-register.
+    const midGame = !!game.value;
+    savedSession.value = session;
+    if (!midGame) {
       isReconnecting.value = true;
-      reconnectErrorMsg.value = '';
-      console.log('[Client] Attempting reconnect:', session);
-      
-      if (session.isHost) {
-        socket.emit('reconnect-host', { roomCode: session.roomCode });
-      } else {
-        socket.emit('reconnect-player', { 
-          roomCode: session.roomCode, 
-          playerName: session.playerName 
-        });
-      }
+      currentPlayerId.value = socket.id || '';
+    }
+    reconnectErrorMsg.value = '';
+    console.log(`[Client] ${midGame ? 'Re-registering after reconnect' : 'Attempting reconnect'}:`, session);
+    
+    if (session.isHost) {
+      socket.emit('reconnect-host', { roomCode: session.roomCode });
+    } else {
+      socket.emit('reconnect-player', { 
+        roomCode: session.roomCode, 
+        playerName: session.playerName 
+      });
     }
   };
   
@@ -1645,7 +1740,9 @@ onMounted(() => {
       flow.go('question');
       timerVisible.value = true;
     } else if (gameData.status === 'ROUND_INTRO') {
-      flow.go('round_intro');
+      // Run the real sequence so the device follows through to the question once the server
+      // switches to PLAYING (a bare go('round_intro') would leave it stuck on the intro card).
+      void flow.playSequence('nextRound', canEnterQuestion);
     } else if (gameData.status === 'ROUND_RESULTS') {
       flow.go('results');
       resultsRevealReady.value = true;
@@ -1715,8 +1812,9 @@ onMounted(() => {
       const allAnswered = Object.keys(updatedGame.answers).length === updatedGame.players.length;
       if (allAnswered && oldAnswersCount < updatedGame.players.length && updatedGame.players.length > 0) {
         playSfx('all_ready.mp3', 0.5);
-        if (isHostMode.value) {
-          voiceHost.playAllIn();
+        // Don't cut the question-start line if the room answered instantly.
+        if (isHostMode.value && !voiceHost.isPlaying.value) {
+          void voiceHost.playAllIn();
         }
       }
     }
@@ -1728,13 +1826,15 @@ onMounted(() => {
     timer.value = t;
     if (game.value) game.value.timer = t;
     if (isHostMode.value && game.value?.status === 'PLAYING') {
+      // Hurry / time's-up are fillers: never interrupt a line already in progress
+      // (e.g. "everyone's in!" when the server shortens the timer to 3s).
       if (t === 5) {
-        voiceHost.playTimerHurry();
+        if (!voiceHost.isPlaying.value) void voiceHost.playTimerHurry();
         synthTimerUrgent(0.25);
       } else if (t < 5 && t > 0) {
         synthTimerUrgent(0.2);
       } else if (t === 0) {
-        voiceHost.playTimesUp();
+        if (!voiceHost.isPlaying.value) void voiceHost.playTimesUp();
       }
     }
   });
@@ -1773,16 +1873,18 @@ onUnmounted(() => {
 });
 
 // Fast, High-Energy Staggered Reveal (~1.2 - 1.5s total for any player count up to 32)
-const revealPlayersSequentially = (totalPlayers: number) => {
+const revealPlayersSequentially = (totalPlayers: number, live: () => boolean = () => true) => {
   const stepDelay = Math.max(35, Math.min(120, Math.floor(1200 / Math.max(1, totalPlayers))));
   let currentIndex = 0;
 
   const revealNext = () => {
+    if (!live()) return;
     if (currentIndex >= totalPlayers) {
       // All cards in! Pause 600ms before points surge
       window.setTimeout(() => {
+        if (!live()) return;
         resultsPhase.value = 'points';
-        revealPointsWave();
+        void revealPointsWave(live);
       }, 600);
       return;
     }
@@ -1798,10 +1900,39 @@ const revealPlayersSequentially = (totalPlayers: number) => {
   revealNext();
 };
 
+// Picks the narrator reaction pool from how the room did on this question.
+const pickReactionType = (): 'bullseye' | 'close' | 'miss' | 'spread' | 'general' => {
+  const g = game.value;
+  if (!g) return 'general';
+  const diffs = g.players.map(p => getScoreDiff(p.id));
+  const maxDiff = Math.max(...diffs, 0);
+  const scored = diffs.filter(d => d > 0).length;
+  if (scored === 0) return 'miss';
+
+  switch (g.currentRoundType) {
+    case 'slider':
+      if (maxDiff >= 1000) return 'bullseye';
+      if (maxDiff >= 600) return 'close';
+      return 'general';
+    case 'higher_lower':
+      if (scored === diffs.length) return 'bullseye';
+      return 'spread';
+    case 'ordering':
+      if (maxDiff >= 3000) return 'bullseye';
+      return 'close';
+    default:
+      return 'general';
+  }
+};
+
+const MIN_CELEBRATION_MS = 7500;
+
 // Points Surge Wave (Fast & Celebratory, ~2s total)
-const revealPointsWave = () => {
+const revealPointsWave = async (live: () => boolean = () => true) => {
   if (!game.value) return;
   const players = game.value.players;
+  const roomCode = game.value.roomCode;
+  const questionKey = `${game.value.currentRound}:${game.value.currentQuestionInRound}`;
   
   // Show points for all players simultaneously
   showPointsFor.value = players.map(p => p.id);
@@ -1816,29 +1947,37 @@ const revealPointsWave = () => {
     playSfx('points_pop_zero.mp3', 0.6);
   }
 
-  // After 1.6s, show final scores with applause
-  window.setTimeout(() => {
-    showPointsFor.value = [];
-    showFinalScoreFor.value = players.map(p => p.id);
-    playSfx('applause.mp3', 0.5);
+  await new Promise((r) => window.setTimeout(r, 1600));
+  if (!live()) return;
 
-    if (isHostMode.value) {
-      if (maxDiff >= 800) {
-        synthChime(0.28);
-        voiceHost.playReaction('accurate');
-      } else {
-        synthError(0.22);
-        voiceHost.playReaction('off');
-      }
-    }
+  // Show final scores with applause
+  showPointsFor.value = [];
+  showFinalScoreFor.value = players.map(p => p.id);
+  playSfx('applause.mp3', 0.5);
 
-    // After celebration, host advances to next question (7.5s pause to celebrate)
-    if (isHostMode.value) {
-      window.setTimeout(() => {
-        socket.emit('next-question', game.value?.roomCode);
-      }, 7500);
-    }
-  }, 1600);
+  if (!isHostMode.value) return;
+
+  const reaction = pickReactionType();
+  if (reaction === 'miss') synthError(0.22);
+  else synthChime(0.28);
+
+  // Celebrate for at least MIN_CELEBRATION_MS, but never move on while the narrator is still talking.
+  const celebrationStart = Date.now();
+  await awaitVoiceIdle(live);
+  if (!live()) return;
+  await voiceHost.playReaction(reaction);
+  if (!live()) return;
+  const remaining = MIN_CELEBRATION_MS - (Date.now() - celebrationStart);
+  if (remaining > 0) await new Promise((r) => window.setTimeout(r, remaining));
+  if (!live()) return;
+
+  const g = game.value;
+  const stillSameQuestion = g?.roomCode === roomCode
+    && g?.status === 'ROUND_RESULTS'
+    && `${g.currentRound}:${g.currentQuestionInRound}` === questionKey;
+  if (stillSameQuestion && !previewActive.value) {
+    socket.emit('next-question', roomCode);
+  }
 };
 
 const animatePercentage = (target: number) => {
@@ -2869,7 +3008,7 @@ const formatPlayerAnswer = (playerId: string) => {
               <div class="w-full max-w-xl px-4 flex flex-col items-center gap-1.5 pb-2">
                 <div class="flex justify-between w-full text-xs font-bold text-white/70 tracking-wider">
                   <span class="uppercase">Приготовьтесь к раунду</span>
-                  <span class="text-yellow-300 font-mono font-black text-sm">через {{ timer }}с</span>
+                  <span class="text-yellow-300 font-black text-xs uppercase tracking-wider">🎙 Ведущий объясняет правила</span>
                 </div>
                 <!-- Cinematic hold progress bar -->
                 <div class="w-full h-2.5 bg-black/60 rounded-full overflow-hidden p-0.5 border border-white/20">
@@ -3407,7 +3546,7 @@ const formatPlayerAnswer = (playerId: string) => {
                   stroke-width="8"
                   stroke-linecap="round"
                   :stroke-dasharray="264"
-                  :stroke-dashoffset="264 - (timer / 30) * 264"
+                  :stroke-dashoffset="264 - Math.min(1, timer / questionTimerTotal) * 264"
                   class="transition-all duration-1000"
                 />
               </svg>

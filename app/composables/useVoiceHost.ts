@@ -6,8 +6,20 @@ export interface VoicePlaybackResult {
 }
 
 let activeAudio: HTMLAudioElement | null = null;
+// Promise of the currently playing voice line (shared across all composable instances),
+// so any screen can `await whenIdle()` before starting its own line.
+let activePlayback: Promise<VoicePlaybackResult> | null = null;
 let voiceCtx: AudioContext | null = null;
 let roomImpulseBuffer: AudioBuffer | null = null;
+
+/** Narrator gain: +21% (was +10%, bumped another 10% per request). */
+const VOICE_GAIN = 1.21;
+/** Hard cap on how long we wait for a stalled file before giving up (ms). */
+const VOICE_STALL_FALLBACK_MS = 45000;
+
+// Shared reactive state (module-level) so `isPlaying` is consistent across instances.
+const sharedIsPlaying = ref(false);
+const sharedCurrentFile = ref<string | null>(null);
 
 function getVoiceAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -60,14 +72,29 @@ const pickRandom = <T>(arr: T[]): T => {
   return arr[Math.floor(Math.random() * arr.length)];
 };
 
-export function useVoiceHost() {
-  const isPlaying = ref(false);
-  const currentFile = ref<string | null>(null);
+export interface VoiceHostOptions {
+  /** When true, voice lines resolve immediately without playing (e.g. host muted / player device). */
+  isMuted?: () => boolean;
+}
+
+export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
+  const isPlaying = sharedIsPlaying;
+  const currentFile = sharedCurrentFile;
+
+  /**
+   * Resolves once no voice line is playing. Bounded: never hangs longer than the
+   * current file's own duration + a small margin (see the stall guard in playVoice).
+   */
+  const whenIdle = (): Promise<void> => {
+    if (!activePlayback) return Promise.resolve();
+    // Loop: a new line may have been queued while we waited for the previous one.
+    return activePlayback.then(() => whenIdle());
+  };
 
   /**
    * Plays a voice track and returns a Promise that resolves when playback completes.
    * Ensures the caller can await audio completion before advancing phases!
-   * Applies +10% broadcast gain boost and 3% subtle studio room ambience.
+   * Applies broadcast gain boost and 3% subtle studio room ambience.
    */
   const playVoice = (
     filename: string,
@@ -76,7 +103,11 @@ export function useVoiceHost() {
       onDuck?: (ducking: boolean) => void;
     } = {}
   ): Promise<VoicePlaybackResult> => {
-    return new Promise((resolve) => {
+    if (hostOptions.isMuted?.()) {
+      return Promise.resolve({ file: filename, durationMs: 0 });
+    }
+
+    const playback = new Promise<VoicePlaybackResult>((resolve) => {
       // Stop any existing voice track
       if (activeAudio) {
         try {
@@ -94,9 +125,8 @@ export function useVoiceHost() {
       isPlaying.value = true;
       currentFile.value = filename;
 
-      // 10% louder volume boost (gain = 1.10)
       const baseVol = options.volume ?? 1.0;
-      const targetVol = baseVol * 1.10;
+      const targetVol = baseVol * VOICE_GAIN;
 
       // Wire 3% room ambience via Web Audio API if available
       const ctx = getVoiceAudioContext();
@@ -136,11 +166,18 @@ export function useVoiceHost() {
       options.onDuck?.(true);
 
       let resolved = false;
+      let stallTimer: ReturnType<typeof setTimeout> | null = null;
       const finish = () => {
         if (resolved) return;
         resolved = true;
-        isPlaying.value = false;
-        currentFile.value = null;
+        if (stallTimer) clearTimeout(stallTimer);
+        // Only clear shared state if we are still the active line
+        // (a newer line may have already replaced us).
+        if (activeAudio === audio) {
+          activeAudio = null;
+          isPlaying.value = false;
+          currentFile.value = null;
+        }
         options.onDuck?.(false);
         const duration = Math.round((audio.duration || 0) * 1000);
         resolve({ file: filename, durationMs: duration });
@@ -151,18 +188,34 @@ export function useVoiceHost() {
         console.warn(`[useVoiceHost] Failed to play voice ${cleanName}:`, e);
         finish();
       }, { once: true });
+      // If we were interrupted by a newer line (pause + reset), resolve so awaiting callers continue.
+      audio.addEventListener('pause', () => {
+        if (activeAudio !== audio && !audio.ended) finish();
+      });
 
-      // Safety timeout in case audio stalls
-      const maxSafetyTimeout = 60000;
-      setTimeout(() => {
+      // Stall guard: never hang the game flow longer than the file itself (+3s margin).
+      stallTimer = setTimeout(() => {
         if (!resolved) finish();
-      }, maxSafetyTimeout);
+      }, VOICE_STALL_FALLBACK_MS);
+      audio.addEventListener('loadedmetadata', () => {
+        if (resolved || !Number.isFinite(audio.duration)) return;
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          if (!resolved) finish();
+        }, Math.round(audio.duration * 1000) + 3000);
+      }, { once: true });
 
       audio.play().catch((err) => {
         console.warn(`[useVoiceHost] Audio play blocked/failed for ${cleanName}:`, err);
         finish();
       });
     });
+
+    activePlayback = playback;
+    void playback.then(() => {
+      if (activePlayback === playback) activePlayback = null;
+    });
+    return playback;
   };
 
   const stopVoice = (onDuck?: (ducking: boolean) => void) => {
@@ -194,10 +247,14 @@ export function useVoiceHost() {
     return playVoice(file, { onDuck });
   };
 
+  /**
+   * @param roundIndex zero-based round index (0 → round1_intro, 1 → round2_intro, 2 → round3_intro).
+   * Callers previously passed a 1-based number which shifted every round by one file.
+   */
   const playRoundIntro = (roundIndex: number, onDuck?: (d: boolean) => void) => {
     const files = ['round1_intro.mp3', 'round2_intro.mp3', 'round3_intro.mp3'];
-    const file = files[roundIndex] || 'round1_intro.mp3';
-    return playVoice(file, { onDuck });
+    const safeIndex = Math.min(files.length - 1, Math.max(0, Math.floor(roundIndex)));
+    return playVoice(files[safeIndex], { onDuck });
   };
 
   const playQuestionStart = (roundType?: string, onDuck?: (d: boolean) => void) => {
@@ -321,6 +378,7 @@ export function useVoiceHost() {
   return {
     isPlaying,
     currentFile,
+    whenIdle,
     playVoice,
     stopVoice,
     playStartGame,
