@@ -1,4 +1,7 @@
 import { ref } from 'vue';
+import { loadVoiceCues, voicePool } from '~/utils/voiceCues';
+
+if (import.meta.client) void loadVoiceCues();
 
 export interface VoicePlaybackResult {
   file: string;
@@ -148,12 +151,12 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
   // ==========================================
 
   const playStartGame = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['start_game_1.mp3', 'start_game_2.mp3']);
+    const file = pickRandom(voicePool('start_game', ['start_game_1.mp3', 'start_game_2.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playCountdownGo = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['countdown_go_1.mp3', 'countdown_go_2.mp3']);
+    const file = pickRandom(voicePool('countdown_go', ['countdown_go_1.mp3', 'countdown_go_2.mp3']));
     return playVoice(file, { onDuck });
   };
 
@@ -162,47 +165,51 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
    * Callers previously passed a 1-based number which shifted every round by one file.
    */
   const playRoundIntro = (roundIndex: number, onDuck?: (d: boolean) => void) => {
-    const files = ['round1_intro.mp3', 'round2_intro.mp3', 'round3_intro.mp3'];
-    const safeIndex = Math.min(files.length - 1, Math.max(0, Math.floor(roundIndex)));
-    return playVoice(files[safeIndex] ?? 'round1_intro.mp3', { onDuck });
+    const pools = [
+      voicePool('round1_intro', ['round1_intro.mp3']),
+      voicePool('round2_intro', ['round2_intro.mp3']),
+      voicePool('round3_intro', ['round3_intro.mp3']),
+    ];
+    const safeIndex = Math.min(pools.length - 1, Math.max(0, Math.floor(roundIndex)));
+    return playVoice(pickRandom(pools[safeIndex] ?? pools[0]), { onDuck });
   };
 
   const playQuestionStart = (roundType?: string, onDuck?: (d: boolean) => void) => {
     if (roundType === 'slider') {
-      return playVoice(pickRandom(['question_start_slider.mp3', 'question_start_1.mp3', 'question_start4.mp3']), { onDuck });
+      return playVoice(pickRandom(voicePool('question_slider', ['question_start_slider.mp3', 'question_start_1.mp3', 'question_start4.mp3'])), { onDuck });
     }
     if (roundType === 'higher_lower') {
-      return playVoice(pickRandom(['question_start_choice.mp3', 'question_start2.mp3', 'question_start5.mp3']), { onDuck });
+      return playVoice(pickRandom(voicePool('question_choice', ['question_start_choice.mp3', 'question_start2.mp3', 'question_start5.mp3'])), { onDuck });
     }
     if (roundType === 'ordering') {
-      return playVoice(pickRandom(['question_start_ordering.mp3', 'question_start_3.mp3', 'question_start_6.mp3']), { onDuck });
+      return playVoice(pickRandom(voicePool('question_ordering', ['question_start_ordering.mp3', 'question_start_3.mp3', 'question_start_6.mp3'])), { onDuck });
     }
-    return playVoice(pickRandom(['question_start_1.mp3', 'question_start4.mp3', 'question_start5.mp3']), { onDuck });
+    return playVoice(pickRandom(voicePool('question_general', ['question_start_1.mp3', 'question_start4.mp3', 'question_start5.mp3'])), { onDuck });
   };
 
   const playTimerHurry = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['timer_hurry_1.mp3', 'timer_hurry_2.mp3', 'timer_hurry_3.mp3', 'timer_hurry_4.mp3']);
+    const file = pickRandom(voicePool('timer_hurry', ['timer_hurry_1.mp3', 'timer_hurry_2.mp3', 'timer_hurry_3.mp3', 'timer_hurry_4.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playAllIn = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['all_in_1.mp3', 'all_in_2.mp3', 'all_in_3.mp3']);
+    const file = pickRandom(voicePool('all_in', ['all_in_1.mp3', 'all_in_2.mp3', 'all_in_3.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playTimesUp = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['times_up_1.mp3', 'times_up_2.mp3', 'times_up_3.mp3']);
+    const file = pickRandom(voicePool('times_up', ['times_up_1.mp3', 'times_up_2.mp3', 'times_up_3.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playRevealSuspense = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom([
+    const file = pickRandom(voicePool('reveal_suspense', [
       'reveal_suspense_1.mp3',
       'reveal_suspense_2.mp3',
       'reveal_suspense_3.mp3',
       'reveal_suspense_4.mp3',
       'reveal_suspense_5.mp3',
-    ]);
+    ]));
     return playVoice(file, { onDuck });
   };
 
@@ -213,76 +220,75 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
     let pool: string[];
     switch (type) {
       case 'bullseye':
-        pool = ['reaction_bullseye_1.mp3', 'reaction_bullseye_2.mp3', 'reaction_bullseye_3.mp3'];
+        pool = voicePool('reaction_bullseye', ['reaction_bullseye_1.mp3', 'reaction_bullseye_2.mp3', 'reaction_bullseye_3.mp3']);
         break;
       case 'close':
-        pool = ['reaction_close_1.mp3', 'reaction_close_2.mp3'];
+        pool = voicePool('reaction_close', ['reaction_close_1.mp3', 'reaction_close_2.mp3']);
         break;
       case 'miss':
-        pool = ['reaction_miss_1.mp3', 'reaction_miss_2.mp3', 'reaction_miss_3.mp3', 'reaction_miss_4.mp3'];
+        pool = voicePool('reaction_miss', ['reaction_miss_1.mp3', 'reaction_miss_2.mp3', 'reaction_miss_3.mp3', 'reaction_miss_4.mp3']);
         break;
       case 'spread':
-        pool = ['reaction_spread_1.mp3', 'reaction_spread_2.mp3'];
+        pool = voicePool('reaction_spread', ['reaction_spread_1.mp3', 'reaction_spread_2.mp3']);
         break;
       case 'general':
       default:
-        pool = ['reaction_general_1.mp3', 'reaction_general_2.mp3', 'reaction_general_3.mp3'];
+        pool = voicePool('reaction_general', ['reaction_general_1.mp3', 'reaction_general_2.mp3', 'reaction_general_3.mp3']);
         break;
     }
     return playVoice(pickRandom(pool), { onDuck });
   };
 
   const playLeaderboardEnter = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['leaderboard_enter_1.mp3', 'leaderboard_enter_2.mp3', 'leaderboard_enter_3.mp3']);
+    const file = pickRandom(voicePool('leaderboard_enter', ['leaderboard_enter_1.mp3', 'leaderboard_enter_2.mp3', 'leaderboard_enter_3.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playLeaderboardComment = (leaderChanged: boolean, onDuck?: (d: boolean) => void) => {
     if (leaderChanged) {
-      return playVoice(pickRandom(['leaderboard_new_leader_1.mp3', 'leaderboard_new_leader_2.mp3']), { onDuck });
+      return playVoice(pickRandom(voicePool('leaderboard_new_leader', ['leaderboard_new_leader_1.mp3', 'leaderboard_new_leader_2.mp3'])), { onDuck });
     }
-    const pool = [
+    return playVoice(pickRandom(voicePool('leaderboard_standing', [
       'leaderboard_leader_1.mp3',
       'leaderboard_leader_2.mp3',
       'leaderboard_trailing_1.mp3',
       'leaderboard_trailing_2.mp3',
-    ];
-    return playVoice(pickRandom(pool), { onDuck });
+    ])), { onDuck });
   };
 
   const playLeaderboardNextRound = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['leaderboard_next_round_1.mp3', 'leaderboard_next_round_2.mp3']);
+    const file = pickRandom(voicePool('leaderboard_next_round', ['leaderboard_next_round_1.mp3', 'leaderboard_next_round_2.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playSurveyIntro = (onDuck?: (d: boolean) => void) => {
-    return playVoice('survey_intro_1.mp3', { onDuck });
+    return playVoice(pickRandom(voicePool('survey_intro', ['survey_intro_1.mp3'])), { onDuck });
   };
 
   const playSurveyWaiting = (onDuck?: (d: boolean) => void) => {
-    return playVoice('survey_waiting_1.mp3', { onDuck });
+    return playVoice(pickRandom(voicePool('survey_waiting', ['survey_waiting_1.mp3'])), { onDuck });
   };
 
   const playSurveyDone = (onDuck?: (d: boolean) => void) => {
-    return playVoice('survey_done_1.mp3', { onDuck });
+    return playVoice(pickRandom(voicePool('survey_done', ['survey_done_1.mp3'])), { onDuck });
   };
 
   const playWinnerSuspense = (onDuck?: (d: boolean) => void) => {
-    return playVoice('winner_suspense_1.mp3', { onDuck });
+    return playVoice(pickRandom(voicePool('winner_suspense', ['winner_suspense_1.mp3'])), { onDuck });
   };
 
   const playWinnerShout = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['winner_shout_1.mp3', 'winner_shout_2.mp3', 'winner_shout_3.mp3']);
+    const file = pickRandom(voicePool('winner_shout', ['winner_shout_1.mp3', 'winner_shout_2.mp3', 'winner_shout_3.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playWinnerToScoreboard = (onDuck?: (d: boolean) => void) => {
-    const file = pickRandom(['winner_to_scoreboard_1.mp3', 'winner_to_scoreboard_2.mp3']);
+    const file = pickRandom(voicePool('winner_to_scoreboard', ['winner_to_scoreboard_1.mp3', 'winner_to_scoreboard_2.mp3']));
     return playVoice(file, { onDuck });
   };
 
   const playGameGoodbye = (onDuck?: (d: boolean) => void) => {
-    return playVoice('game_goodbye_1.mp3', { onDuck });
+    return playVoice(pickRandom(voicePool('game_goodbye', ['game_goodbye_1.mp3'])), { onDuck });
   };
 
   return {

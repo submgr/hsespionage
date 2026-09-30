@@ -304,11 +304,11 @@ onMounted(() => {
                 ← В главное меню
               </NuxtLink>
               <NuxtLink 
-                to="/get"
+                to="/admin"
                 class="text-yellow-300 hover:text-yellow-200 font-bold flex items-center gap-1 transition-colors"
               >
                 <span>📥</span>
-                <span>Архив данных (/get)</span>
+                <span>Админка данных (/admin)</span>
               </NuxtLink>
             </div>
           </div>

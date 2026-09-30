@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, ListObjectsV2Command, GetObjectCommand } from '@aws-sdk/client-s3';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -155,12 +155,30 @@ export interface ResearchFileInfo {
   facilitator?: string;
   irb_protocol?: string;
   started_at?: string;
+  finished_at?: string;
   total_players?: number;
   completed_surveys_count?: number;
   cta_clicks_count?: number;
+  actions_count?: number;
   size_bytes: number;
   source: 'local' | 's3' | 'both';
   updated_at: string;
+  s3_key?: string;
+}
+
+export interface ParsedSession {
+  filename: string;
+  source: 'local' | 's3' | 'both';
+  size_bytes: number;
+  updated_at: string;
+  s3_key?: string;
+  start?: SessionMetadata;
+  end?: SessionEndRecord;
+  actions: TelemetryAction[];
+  surveys: PlayerSurveyData[];
+  parse_errors: number;
+  records: Array<Record<string, unknown>>;
+  raw: string;
 }
 
 /**
@@ -177,7 +195,6 @@ export async function listResearchFiles(): Promise<ResearchFileInfo[]> {
       const fullPath = path.join(localDir, f);
       const stat = fs.statSync(fullPath);
       let meta: Partial<SessionMetadata> = {};
-      let endMeta: Partial<SessionEndRecord> = {};
 
       try {
         const firstLine = fs.readFileSync(fullPath, 'utf-8').split('\n')[0];
@@ -201,39 +218,174 @@ export async function listResearchFiles(): Promise<ResearchFileInfo[]> {
     }
   }
 
-  // 2. Query S3
+  // 2. Query S3 (paginated)
   try {
-    const { ListObjectsV2Command } = await import('@aws-sdk/client-s3');
-    const s3Res = await s3Client.send(new ListObjectsV2Command({
-      Bucket: S3_BUCKET,
-      Prefix: 'sessions/',
-    }));
+    let token: string | undefined;
+    do {
+      const s3Res = await s3Client.send(new ListObjectsV2Command({
+        Bucket: S3_BUCKET,
+        Prefix: 'sessions/',
+        ContinuationToken: token,
+      }));
 
-    if (s3Res.Contents) {
-      for (const obj of s3Res.Contents) {
-        if (!obj.Key || !obj.Key.endsWith('.jsonl')) continue;
-        const filename = path.basename(obj.Key);
-        const existing = fileMap.get(filename);
+      if (s3Res.Contents) {
+        for (const obj of s3Res.Contents) {
+          if (!obj.Key || !obj.Key.endsWith('.jsonl')) continue;
+          const filename = path.basename(obj.Key);
+          const existing = fileMap.get(filename);
 
-        if (existing) {
-          existing.source = 'both';
-        } else {
-          fileMap.set(filename, {
-            filename,
-            room_code: filename.split('_')[1] || '',
-            condition: filename.includes('control') ? 'control' : 'treatment',
-            size_bytes: obj.Size || 0,
-            source: 's3',
-            updated_at: obj.LastModified?.toISOString() || new Date().toISOString(),
-          });
+          if (existing) {
+            existing.source = 'both';
+            existing.s3_key = obj.Key;
+            existing.size_bytes = Math.max(existing.size_bytes, obj.Size || 0);
+          } else {
+            fileMap.set(filename, {
+              filename,
+              room_code: filename.split('_')[1] || '',
+              condition: filename.includes('control') ? 'control' : 'treatment',
+              size_bytes: obj.Size || 0,
+              source: 's3',
+              updated_at: obj.LastModified?.toISOString() || new Date().toISOString(),
+              s3_key: obj.Key,
+            });
+          }
         }
       }
-    }
+      token = s3Res.IsTruncated ? s3Res.NextContinuationToken : undefined;
+    } while (token);
   } catch (s3Err) {
     console.warn('[S3Service] Could not list S3 bucket:', s3Err);
   }
 
   return Array.from(fileMap.values()).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+}
+
+export function parseJsonlSession(
+  filename: string,
+  raw: string,
+  meta: Pick<ParsedSession, 'source' | 'size_bytes' | 'updated_at' | 's3_key'>,
+  includeRaw = true,
+): ParsedSession {
+  const records: Array<Record<string, unknown>> = [];
+  const actions: TelemetryAction[] = [];
+  const surveys: PlayerSurveyData[] = [];
+  let start: SessionMetadata | undefined;
+  let end: SessionEndRecord | undefined;
+  let parse_errors = 0;
+
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const rec = JSON.parse(trimmed) as Record<string, unknown>;
+      records.push(rec);
+      if (rec.type === 'session_start') start = rec as unknown as SessionMetadata;
+      else if (rec.type === 'session_end') end = rec as unknown as SessionEndRecord;
+      else if (rec.type === 'game_action') actions.push(rec as unknown as TelemetryAction);
+      else if (rec.type === 'survey_response') surveys.push(rec as unknown as PlayerSurveyData);
+    } catch {
+      parse_errors += 1;
+    }
+  }
+
+  return {
+    filename,
+    ...meta,
+    start,
+    end,
+    actions,
+    surveys,
+    parse_errors,
+    records,
+    raw: includeRaw ? raw : '',
+  };
+}
+
+async function fetchS3Body(key: string): Promise<string | null> {
+  try {
+    const s3Res = await s3Client.send(new GetObjectCommand({
+      Bucket: S3_BUCKET,
+      Key: key,
+    }));
+    if (!s3Res.Body) return null;
+    return await s3Res.Body.transformToString();
+  } catch (err) {
+    console.error(`[S3Service] Failed to fetch ${key} from S3:`, err);
+    return null;
+  }
+}
+
+let sessionCache: { at: number; sessions: ParsedSession[] } | null = null;
+const SESSION_CACHE_MS = 20_000;
+
+export async function getAllParsedSessions(force = false): Promise<ParsedSession[]> {
+  if (!force && sessionCache && Date.now() - sessionCache.at < SESSION_CACHE_MS) {
+    return sessionCache.sessions;
+  }
+
+  const listed = await listResearchFiles();
+  const sessions: ParsedSession[] = await Promise.all(listed.map(async (file) => {
+    const content = await getResearchFileContent(file.filename);
+    if (!content) {
+      return {
+        filename: file.filename,
+        source: file.source,
+        size_bytes: file.size_bytes,
+        updated_at: file.updated_at,
+        s3_key: file.s3_key,
+        actions: [],
+        surveys: [],
+        parse_errors: 1,
+        records: [],
+        raw: '',
+      };
+    }
+    return parseJsonlSession(file.filename, content.content.toString('utf-8'), {
+      source: file.source,
+      size_bytes: file.size_bytes,
+      updated_at: file.updated_at,
+      s3_key: file.s3_key,
+    }, false);
+  }));
+
+  sessionCache = { at: Date.now(), sessions };
+  return sessions;
+}
+
+export function fileInfoFromSession(session: ParsedSession): ResearchFileInfo {
+  return {
+    filename: session.filename,
+    room_code: session.start?.room_code || session.filename.split('_')[1] || '',
+    condition: session.start?.condition || (session.filename.includes('control') ? 'control' : 'treatment'),
+    group_name: session.start?.group_name,
+    group_type: session.start?.group_type,
+    facilitator: session.start?.facilitator,
+    irb_protocol: session.start?.irb_protocol,
+    started_at: session.start?.started_at,
+    finished_at: session.end?.finished_at,
+    total_players: session.start?.total_players,
+    completed_surveys_count: session.end?.completed_surveys_count ?? session.surveys.length,
+    cta_clicks_count: session.end?.cta_clicks_count ?? session.surveys.filter(s => s.cta_clicked).length,
+    actions_count: session.actions.length,
+    size_bytes: session.size_bytes,
+    source: session.source,
+    updated_at: session.updated_at,
+    s3_key: session.s3_key,
+  };
+}
+
+export async function getParsedResearchFile(filename: string): Promise<ParsedSession | null> {
+  const safe = path.basename(filename);
+  const listed = await listResearchFiles();
+  const info = listed.find(f => f.filename === safe);
+  const content = await getResearchFileContent(safe);
+  if (!content) return null;
+  return parseJsonlSession(safe, content.content.toString('utf-8'), {
+    source: info?.source || 'local',
+    size_bytes: info?.size_bytes || content.content.length,
+    updated_at: info?.updated_at || new Date().toISOString(),
+    s3_key: info?.s3_key,
+  });
 }
 
 /**
@@ -250,23 +402,12 @@ export async function getResearchFileContent(filename: string): Promise<{ conten
     };
   }
 
-  // Fallback to S3
-  try {
-    const { GetObjectCommand } = await import('@aws-sdk/client-s3');
-    const s3Res = await s3Client.send(new GetObjectCommand({
-      Bucket: S3_BUCKET,
-      Key: `sessions/${safeFilename}`,
-    }));
-
-    if (s3Res.Body) {
-      const byteArray = await s3Res.Body.transformToByteArray();
-      return {
-        content: Buffer.from(byteArray),
-        contentType: 'application/x-ndjson',
-      };
-    }
-  } catch (err) {
-    console.error(`[S3Service] Failed to fetch ${safeFilename} from S3:`, err);
+  const s3Body = await fetchS3Body(`sessions/${safeFilename}`);
+  if (s3Body !== null) {
+    return {
+      content: Buffer.from(s3Body, 'utf-8'),
+      contentType: 'application/x-ndjson',
+    };
   }
 
   return null;

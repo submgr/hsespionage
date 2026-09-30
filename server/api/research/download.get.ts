@@ -1,16 +1,10 @@
+import { assertResearchAccess } from '../../utils/researchAuth';
 import { getResearchFileContent } from '../../utils/s3Service';
 
 export default defineEventHandler(async (event) => {
+  assertResearchAccess(event);
   const query = getQuery(event);
-  const password = query.password || getHeader(event, 'x-research-password');
   const filename = String(query.file || '');
-
-  if (password !== 'hse225') {
-    throw createError({
-      statusCode: 401,
-      statusMessage: 'Неверный пароль доступа',
-    });
-  }
 
   if (!filename) {
     throw createError({

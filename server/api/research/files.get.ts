@@ -1,17 +1,18 @@
-import { listResearchFiles } from '../../utils/s3Service';
+import { assertResearchAccess } from '../../utils/researchAuth';
+import { fileInfoFromSession, getAllParsedSessions, listResearchFiles } from '../../utils/s3Service';
 
 export default defineEventHandler(async (event) => {
+  assertResearchAccess(event);
   const query = getQuery(event);
-  const password = query.password || getHeader(event, 'x-research-password');
+  const hydrate = String(query.hydrate || '0') === '1';
 
-  if (password !== 'hse225') {
-    throw createError({
-      statusCode: 401,
-      statusMessage: 'Неверный пароль доступа',
-    });
+  if (!hydrate) {
+    const files = await listResearchFiles();
+    return { success: true, count: files.length, files };
   }
 
-  const files = await listResearchFiles();
+  const sessions = await getAllParsedSessions();
+  const files = sessions.map(fileInfoFromSession);
   return {
     success: true,
     count: files.length,

@@ -1,0 +1,9 @@
+{
+  "scenarios": {
+    "lobby_onjoin": {
+      "active": [],
+      "archived": [],
+      "disabledLegacy": []
+    }
+  }
+}

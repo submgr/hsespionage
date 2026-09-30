@@ -1,0 +1,397 @@
+{
+  "cueMs": 650,
+  "noiseSec": 0.35,
+  "headSec": 0.5,
+  "slots": [
+    {
+      "id": "lobby_onjoin",
+      "group": "Лобби",
+      "title": "Игрок зашёл",
+      "hint": "Короткая реплика ведущего, когда кто-то входит в комнату.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "/audio/voice/lobby/LOBBY_ONJOIN1.mp3", "label": "Вход 1" },
+        { "src": "/audio/voice/lobby/LOBBY_ONJOIN2.mp3", "label": "Вход 2" },
+        { "src": "/audio/voice/lobby/LOBBY_ONJOIN3.mp3", "label": "Вход 3" }
+      ]
+    },
+    {
+      "id": "lobby_random",
+      "group": "Лобби",
+      "title": "Болтовня в лобби",
+      "hint": "Случайные фразы, пока игроки собираются.",
+      "maxSeconds": 25,
+      "legacy": [
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM.mp3", "label": "1" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM2.mp3", "label": "2" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM3.mp3", "label": "3" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM4.mp3", "label": "4" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM5.mp3", "label": "5" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM6.mp3", "label": "6" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM7.mp3", "label": "7" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM8.mp3", "label": "8" },
+        { "src": "/audio/voice/lobby/LOBBY_RANDOM9.mp3", "label": "9" }
+      ]
+    },
+    {
+      "id": "intro_abstract",
+      "group": "Интро",
+      "title": "Интро: о чём игра",
+      "hint": "Первая часть представления. Игра выбирает один вариант из всех включённых.",
+      "maxSeconds": 75,
+      "legacy": [
+        { "src": "/audio/voice/intro/Intro_GameAbstract_p1.mp3", "label": "Сейчас в игре" }
+      ]
+    },
+    {
+      "id": "intro_howto",
+      "group": "Интро",
+      "title": "Интро: как играть",
+      "hint": "Вторая часть. В текущем демо эта реплика на экране есть, но вслух пока не запускается — запись сохранится на потом.",
+      "maxSeconds": 75,
+      "legacy": [
+        { "src": "/audio/voice/intro/Intro_HowToPlay_p2.mp3", "label": "Как играть" }
+      ]
+    },
+    {
+      "id": "intro_letsstart",
+      "group": "Интро",
+      "title": "Интро: поехали",
+      "hint": "Третья часть. В демо вслух не играет, запись сохранится на потом.",
+      "maxSeconds": 40,
+      "legacy": [
+        { "src": "/audio/voice/intro/Intro_LetsStart_p3.mp3", "label": "Поехали" }
+      ]
+    },
+    {
+      "id": "start_game",
+      "group": "Старт",
+      "title": "Игра начинается",
+      "hint": "Ведущий объявляет старт партии.",
+      "maxSeconds": 25,
+      "legacy": [
+        { "src": "start_game_1.mp3", "label": "1" },
+        { "src": "start_game_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "countdown_go",
+      "group": "Старт",
+      "title": "Обратный отсчёт",
+      "hint": "Фраза на 3…2…1 перед вопросами.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "countdown_go_1.mp3", "label": "1" },
+        { "src": "countdown_go_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "round1_intro",
+      "group": "Раунды",
+      "title": "Раунд 1",
+      "hint": "Объяснение первого раунда. Можно записать несколько вариантов — игра возьмёт любой.",
+      "maxSeconds": 90,
+      "legacy": [
+        { "src": "round1_intro.mp3", "label": "Основной" }
+      ]
+    },
+    {
+      "id": "round2_intro",
+      "group": "Раунды",
+      "title": "Раунд 2",
+      "hint": "Объяснение второго раунда.",
+      "maxSeconds": 90,
+      "legacy": [
+        { "src": "round2_intro.mp3", "label": "Основной" }
+      ]
+    },
+    {
+      "id": "round3_intro",
+      "group": "Раунды",
+      "title": "Раунд 3",
+      "hint": "Объяснение третьего раунда.",
+      "maxSeconds": 90,
+      "legacy": [
+        { "src": "round3_intro.mp3", "label": "Основной" }
+      ]
+    },
+    {
+      "id": "question_slider",
+      "group": "Вопрос",
+      "title": "Вопрос: шкала",
+      "hint": "Ведущий зачитывает вопрос со слайдером.",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "question_start_slider.mp3", "label": "Шкала" },
+        { "src": "question_start_1.mp3", "label": "Общий 1" },
+        { "src": "question_start4.mp3", "label": "Общий 4" }
+      ]
+    },
+    {
+      "id": "question_choice",
+      "group": "Вопрос",
+      "title": "Вопрос: выбор",
+      "hint": "Ведущий зачитывает вопрос «выше / ниже».",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "question_start_choice.mp3", "label": "Выбор" },
+        { "src": "question_start2.mp3", "label": "Общий 2" },
+        { "src": "question_start5.mp3", "label": "Общий 5" }
+      ]
+    },
+    {
+      "id": "question_ordering",
+      "group": "Вопрос",
+      "title": "Вопрос: порядок",
+      "hint": "Ведущий зачитывает вопрос на расстановку.",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "question_start_ordering.mp3", "label": "Порядок" },
+        { "src": "question_start_3.mp3", "label": "Общий 3" },
+        { "src": "question_start_6.mp3", "label": "Общий 6" }
+      ]
+    },
+    {
+      "id": "question_general",
+      "group": "Вопрос",
+      "title": "Вопрос: общий",
+      "hint": "Если тип раунда не распознан.",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "question_start_1.mp3", "label": "1" },
+        { "src": "question_start4.mp3", "label": "4" },
+        { "src": "question_start5.mp3", "label": "5" }
+      ]
+    },
+    {
+      "id": "timer_hurry",
+      "group": "Таймер",
+      "title": "Время уходит",
+      "hint": "Поторапливает, когда таймер почти на нуле.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "timer_hurry_1.mp3", "label": "1" },
+        { "src": "timer_hurry_2.mp3", "label": "2" },
+        { "src": "timer_hurry_3.mp3", "label": "3" },
+        { "src": "timer_hurry_4.mp3", "label": "4" }
+      ]
+    },
+    {
+      "id": "all_in",
+      "group": "Таймер",
+      "title": "Все ответили",
+      "hint": "Когда последний игрок успел ответить.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "all_in_1.mp3", "label": "1" },
+        { "src": "all_in_2.mp3", "label": "2" },
+        { "src": "all_in_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "times_up",
+      "group": "Таймер",
+      "title": "Время вышло",
+      "hint": "Фраза на конец таймера.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "times_up_1.mp3", "label": "1" },
+        { "src": "times_up_2.mp3", "label": "2" },
+        { "src": "times_up_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "reveal_suspense",
+      "group": "Ответ",
+      "title": "Перед ответом",
+      "hint": "Нагнетает перед показом правильного ответа.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "reveal_suspense_1.mp3", "label": "1" },
+        { "src": "reveal_suspense_2.mp3", "label": "2" },
+        { "src": "reveal_suspense_3.mp3", "label": "3" },
+        { "src": "reveal_suspense_4.mp3", "label": "4" },
+        { "src": "reveal_suspense_5.mp3", "label": "5" }
+      ]
+    },
+    {
+      "id": "reaction_bullseye",
+      "group": "Ответ",
+      "title": "Реакция: в точку",
+      "hint": "Когда ответ почти идеальный.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "reaction_bullseye_1.mp3", "label": "1" },
+        { "src": "reaction_bullseye_2.mp3", "label": "2" },
+        { "src": "reaction_bullseye_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "reaction_close",
+      "group": "Ответ",
+      "title": "Реакция: близко",
+      "hint": "Когда попали рядом.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "reaction_close_1.mp3", "label": "1" },
+        { "src": "reaction_close_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "reaction_miss",
+      "group": "Ответ",
+      "title": "Реакция: мимо",
+      "hint": "Когда ответ далеко.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "reaction_miss_1.mp3", "label": "1" },
+        { "src": "reaction_miss_2.mp3", "label": "2" },
+        { "src": "reaction_miss_3.mp3", "label": "3" },
+        { "src": "reaction_miss_4.mp3", "label": "4" }
+      ]
+    },
+    {
+      "id": "reaction_spread",
+      "group": "Ответ",
+      "title": "Реакция: разброс",
+      "hint": "Когда ответы игроков сильно разошлись.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "reaction_spread_1.mp3", "label": "1" },
+        { "src": "reaction_spread_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "reaction_general",
+      "group": "Ответ",
+      "title": "Реакция: общая",
+      "hint": "Нейтральный комментарий к результату.",
+      "maxSeconds": 15,
+      "legacy": [
+        { "src": "reaction_general_1.mp3", "label": "1" },
+        { "src": "reaction_general_2.mp3", "label": "2" },
+        { "src": "reaction_general_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "leaderboard_enter",
+      "group": "Таблица",
+      "title": "Выход таблицы",
+      "hint": "Ведущий представляет таблицу.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "leaderboard_enter_1.mp3", "label": "1" },
+        { "src": "leaderboard_enter_2.mp3", "label": "2" },
+        { "src": "leaderboard_enter_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "leaderboard_new_leader",
+      "group": "Таблица",
+      "title": "Новый лидер",
+      "hint": "Когда первое место сменилось.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "leaderboard_new_leader_1.mp3", "label": "1" },
+        { "src": "leaderboard_new_leader_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "leaderboard_standing",
+      "group": "Таблица",
+      "title": "Лидер на месте",
+      "hint": "Комментарий, если первое место не сменилось.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "leaderboard_leader_1.mp3", "label": "Лидер 1" },
+        { "src": "leaderboard_leader_2.mp3", "label": "Лидер 2" },
+        { "src": "leaderboard_trailing_1.mp3", "label": "Догоняют 1" },
+        { "src": "leaderboard_trailing_2.mp3", "label": "Догоняют 2" }
+      ]
+    },
+    {
+      "id": "leaderboard_next_round",
+      "group": "Таблица",
+      "title": "Следующий раунд",
+      "hint": "Переход с таблицы к следующему раунду.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "leaderboard_next_round_1.mp3", "label": "1" },
+        { "src": "leaderboard_next_round_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "survey_intro",
+      "group": "Финал",
+      "title": "Анкета: начало",
+      "hint": "Ведущий просит заполнить анкету.",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "survey_intro_1.mp3", "label": "1" }
+      ]
+    },
+    {
+      "id": "survey_waiting",
+      "group": "Финал",
+      "title": "Анкета: ждём",
+      "hint": "Пока не все отправили анкету.",
+      "maxSeconds": 25,
+      "legacy": [
+        { "src": "survey_waiting_1.mp3", "label": "1" }
+      ]
+    },
+    {
+      "id": "survey_done",
+      "group": "Финал",
+      "title": "Анкета: готово",
+      "hint": "Когда анкеты собраны.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "survey_done_1.mp3", "label": "1" }
+      ]
+    },
+    {
+      "id": "winner_suspense",
+      "group": "Финал",
+      "title": "Победитель: пауза",
+      "hint": "Нагнетает перед именем победителя.",
+      "maxSeconds": 25,
+      "legacy": [
+        { "src": "winner_suspense_1.mp3", "label": "1" }
+      ]
+    },
+    {
+      "id": "winner_shout",
+      "group": "Финал",
+      "title": "Победитель: крик",
+      "hint": "Объявление победителя.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "winner_shout_1.mp3", "label": "1" },
+        { "src": "winner_shout_2.mp3", "label": "2" },
+        { "src": "winner_shout_3.mp3", "label": "3" }
+      ]
+    },
+    {
+      "id": "winner_to_scoreboard",
+      "group": "Финал",
+      "title": "К финальной таблице",
+      "hint": "Переход от победителя к итоговым очкам.",
+      "maxSeconds": 20,
+      "legacy": [
+        { "src": "winner_to_scoreboard_1.mp3", "label": "1" },
+        { "src": "winner_to_scoreboard_2.mp3", "label": "2" }
+      ]
+    },
+    {
+      "id": "game_goodbye",
+      "group": "Финал",
+      "title": "Прощание",
+      "hint": "Ведущий закрывает игру.",
+      "maxSeconds": 30,
+      "legacy": [
+        { "src": "game_goodbye_1.mp3", "label": "1" }
+      ]
+    }
+  ]
+}

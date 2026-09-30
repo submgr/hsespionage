@@ -26,3 +26,7 @@ logs
 # Local research logs & sessions
 data/
 *.jsonl
+
+# Raw browser captures and the local studio worker. Kept mp3 variants stay.
+admin/library/slots/**/inbox/
+admin/library/engine.json

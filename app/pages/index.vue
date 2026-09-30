@@ -10,6 +10,7 @@ import HostLobby from '~/components/host/HostLobby.vue';
 import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/ResearchSurveyCard.vue';
 import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
+import { voicePool } from '~/utils/voiceCues';
 import {
   synthTap,
   synthChime,
@@ -501,7 +502,9 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   try {
     // PART 1 ONLY FOR DEMO (per request: "do that for first pt only for demo")
     gameIntroPart.value = 1;
-    await playIntroAudioPart('/audio/voice/intro/Intro_GameAbstract_p1.mp3', 33000, isCurrent);
+    const introPool = voicePool('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
+    const introSrc = introPool[Math.floor(Math.random() * introPool.length)] || introPool[0];
+    await playIntroAudioPart(introSrc, 33000, isCurrent);
     if (!isCurrent()) return;
   } finally {
     stopGameIntroAudio();
@@ -985,13 +988,11 @@ function duckMusic(duration: number = 2000) {
 function playSfx(name: string, volume: number = 0.7, duckDuration: number = 0) {
   // No audio for players when mainActivitiesOnlyOnHost is true
   if (isMuted.value || (!isHostMode.value && !audioEnabledForPlayers)) return;
-  
-  // Duck music if requested
+
   if (duckDuration > 0) {
     duckMusic(duckDuration);
   }
-  
-  // High-fidelity procedural Web Audio synthesis (zero latency, no crooked MP3 assets)
+
   playSynthesizedSfx(name, volume);
   return null;
 };
@@ -1131,7 +1132,7 @@ function triggerOnJoinVoice() {
   // Small natural delay so it plays right after the join chime
   if (onJoinDelayTimer) clearTimeout(onJoinDelayTimer);
   onJoinDelayTimer = setTimeout(() => {
-    const { track, updatedBag } = getNextVoiceTrack(LOBBY_ONJOIN_FILES, onJoinBag);
+    const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_onjoin', LOBBY_ONJOIN_FILES), onJoinBag);
     onJoinBag = updatedBag;
     void playHostVoice(track).then(() => {
       scheduleNextLobbyVoice();
@@ -1159,7 +1160,7 @@ function scheduleNextLobbyVoice() {
       return;
     }
 
-    const { track, updatedBag } = getNextVoiceTrack(LOBBY_RANDOM_FILES, randomLobbyBag);
+    const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_random', LOBBY_RANDOM_FILES), randomLobbyBag);
     randomLobbyBag = updatedBag;
     void playHostVoice(track).then(() => {
       scheduleNextLobbyVoice();
@@ -2021,9 +2022,43 @@ const openAvatarSelect = async () => {
 };
 
 const showQrScanner = ref(false);
+const cameraWarmup = shallowRef<Promise<MediaStream> | null>(null);
+let qrCloseGuard = false;
+
+const releaseCameraPromise = (pending: Promise<MediaStream> | null) => {
+  pending?.then((stream) => {
+    stream.getTracks().forEach((track) => track.stop());
+  }).catch(() => {});
+};
+
+const closeQrScanner = () => {
+  qrCloseGuard = true;
+  window.setTimeout(() => {
+    qrCloseGuard = false;
+  }, 500);
+  const pending = cameraWarmup.value;
+  showQrScanner.value = false;
+  cameraWarmup.value = null;
+  releaseCameraPromise(pending);
+};
+
+const openQrScanner = () => {
+  if (qrCloseGuard || showQrScanner.value) return;
+  const getUserMedia = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+  let pending: Promise<MediaStream> | null = null;
+  if (getUserMedia) {
+    pending = getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' } },
+    });
+    pending.catch(() => {});
+  }
+  cameraWarmup.value = pending;
+  showQrScanner.value = true;
+};
 
 const applyJoinScan = (payload: { room?: string; href?: string }) => {
-  showQrScanner.value = false;
+  closeQrScanner();
   if (payload.href) {
     try {
       const url = new URL(payload.href);
@@ -2618,7 +2653,7 @@ const formatPlayerAnswer = (playerId: string) => {
               <span>или</span>
             </div>
 
-            <button type="button" class="home-ghost" @click="showQrScanner = true">
+            <button type="button" class="home-ghost" @click="openQrScanner">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
                 <path d="M8 8h3v3H8V8Zm5 0h3v3h-3V8ZM8 13h3v3H8v-3Zm5 2h1v1h-1v-1Zm2-2h1v3h-1v-3Zm-2 0h1v1h-1v-1Z" fill="currentColor"/>
@@ -2648,8 +2683,8 @@ const formatPlayerAnswer = (playerId: string) => {
               <NuxtLink to="/create" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
                 <span>👑 Создать комнату</span>
               </NuxtLink>
-              <NuxtLink to="/get" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
-                <span>📊 Архив /get</span>
+              <NuxtLink to="/admin" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
+                <span>📊 Админка /admin</span>
               </NuxtLink>
             </div>
           </div>
@@ -2659,7 +2694,8 @@ const formatPlayerAnswer = (playerId: string) => {
       <ClientOnly>
         <QrJoinScanner
           v-if="showQrScanner && !game"
-          @close="showQrScanner = false"
+          :stream-promise="cameraWarmup"
+          @close="closeQrScanner"
           @found="applyJoinScan"
         />
       </ClientOnly>
