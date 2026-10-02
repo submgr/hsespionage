@@ -258,8 +258,8 @@ export class GameManager {
 
   reconnectPlayer(roomCode: string, playerName: string, newSocketId: string): Player | null {
     const game = this.games.get(roomCode);
-    if (!game) return null;
-    
+    if (!game || game.status === 'GAME_OVER') return null;
+
     const player = game.players.find(p => p.name.trim().toLowerCase() === playerName.trim().toLowerCase());
     if (player) {
       const oldId = player.id;

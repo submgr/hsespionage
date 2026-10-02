@@ -22,11 +22,21 @@ import {
   synthTypewriter,
   playSynthesizedSfx,
 } from '~/utils/soundSynthesizer';
+import logoAsset from '~/assets/images/logo.png';
+import logoHomeAsset from '~/assets/images/logo_home.png';
 
 const QrJoinScanner = defineAsyncComponent(() => import('~/components/player/QrJoinScanner.client.vue'));
 
 const { $socket } = useNuxtApp();
 const socket = $socket;
+const route = useRoute();
+
+const readRoomFromRoute = (): string => {
+  const raw = route.query.room ?? route.query.code;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !value.trim()) return '';
+  return value.trim().toUpperCase();
+};
 
 // Round definitions (matches server)
 const ROUND_INFO = [
@@ -37,7 +47,15 @@ const ROUND_INFO = [
 
 // State
 const name = ref('');
-const roomInput = ref('');
+const roomInput = ref(readRoomFromRoute());
+
+watch(
+  () => [route.query.room, route.query.code],
+  () => {
+    const code = readRoomFromRoute();
+    if (code) roomInput.value = code;
+  },
+);
 const errorMsg = ref('');
 const game = ref<GameState | null>(null);
 const currentPlayerId = ref<string>('');
@@ -117,6 +135,23 @@ const triggerManualReconnect = () => {
 const discardSavedSession = () => {
   clearSession();
   reconnectErrorMsg.value = '';
+};
+
+const nameInputRef = ref<HTMLInputElement | null>(null);
+const roomInputRef = ref<HTMLInputElement | null>(null);
+
+const focusRoomInput = () => {
+  roomInputRef.value?.focus();
+};
+
+const dismissStaleSession = (message?: string) => {
+  clearSession();
+  isReconnecting.value = false;
+  reconnectErrorMsg.value = '';
+  if (message) {
+    errorMsg.value = message;
+    setTimeout(() => { errorMsg.value = ''; }, 3500);
+  }
 };
 
 // Avatar selection - OFFLINE with DiceBear (traditional avataaars style)
@@ -1655,11 +1690,6 @@ onMounted(() => {
     exitPreview: exitDebugPreview,
   });
 
-  const route = useRoute();
-  const roomFromQuery = route.query.room || route.query.code;
-  if (typeof roomFromQuery === 'string' && roomFromQuery.trim()) {
-    roomInput.value = roomFromQuery.trim().toUpperCase();
-  }
   if (route.query.debug === '1' || route.query.debug === 'true') {
     unlock();
   }
@@ -1677,12 +1707,21 @@ onMounted(() => {
     currentHostDisplay.value = window.location.host;
   }
 
-  // Session recovery logic — works for both fresh connect and already-connected (page navigation)
-  savedSession.value = loadSession();
+  // Join link from QR (system camera) — don't block on stale session reconnect
+  if (readRoomFromRoute()) {
+    clearSession();
+  } else {
+    savedSession.value = loadSession();
+  }
 
   const trySessionRecovery = () => {
     if (previewActive.value) return;
-    
+    if (readRoomFromRoute()) {
+      currentPlayerId.value = socket.id || '';
+      isReconnecting.value = false;
+      return;
+    }
+
     const session = savedSession.value || loadSession();
     if (!session) {
       currentPlayerId.value = socket.id || '';
@@ -1731,6 +1770,10 @@ onMounted(() => {
   // Handle successful player reconnection
   socket.on('reconnect-success', ({ player, game: gameData }) => {
     if (previewActive.value) return;
+    if (gameData.status === 'GAME_OVER') {
+      dismissStaleSession('Прошлая игра уже завершена');
+      return;
+    }
     console.log('[Client] Player reconnected successfully!', player);
     isReconnecting.value = false;
     reconnectErrorMsg.value = '';
@@ -1772,6 +1815,10 @@ onMounted(() => {
 
   socket.on('reconnect-host-success', ({ game: gameData }) => {
     if (previewActive.value) return;
+    if (gameData.status === 'GAME_OVER') {
+      dismissStaleSession('Прошлая игра уже завершена');
+      return;
+    }
     console.log('[Client] Host reconnected successfully!', gameData.roomCode);
     isHostMode.value = true;
     isReconnecting.value = false;
@@ -1782,8 +1829,8 @@ onMounted(() => {
 
   socket.on('reconnect-failed', (msg) => {
     console.log('[Client] Reconnect failed:', msg);
-    isReconnecting.value = false;
-    reconnectErrorMsg.value = typeof msg === 'string' ? msg : 'Комната не найдена или игра завершена';
+    const text = typeof msg === 'string' ? msg : 'Комната не найдена или игра завершена';
+    dismissStaleSession(text);
   });
 
   // Handle host reconnect (via host-mode + update-game)
@@ -2059,6 +2106,7 @@ const openQrScanner = () => {
 
 const applyJoinScan = (payload: { room?: string; href?: string }) => {
   closeQrScanner();
+  let room = payload.room;
   if (payload.href) {
     try {
       const url = new URL(payload.href);
@@ -2066,12 +2114,16 @@ const applyJoinScan = (payload: { room?: string; href?: string }) => {
         window.location.assign(url.href);
         return;
       }
+      const fromUrl = url.searchParams.get('room') || url.searchParams.get('code');
+      if (fromUrl?.trim()) room = fromUrl.trim().toUpperCase();
     } catch {
       // keep local room code if present
     }
   }
-  if (payload.room) {
-    roomInput.value = payload.room;
+  if (room) {
+    clearSession();
+    roomInput.value = room;
+    void nextTick(() => focusRoomInput());
     return;
   }
   error('В QR нет кода комнаты');
@@ -2418,16 +2470,20 @@ const formatPlayerAnswer = (playerId: string) => {
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover"
         :class="isPlayerScreen ? 'object-top' : 'object-center scale-[1.06] blur-[2px]'"
       >
-      <div v-if="!isPlayerScreen && !isHostLobby" class="absolute inset-0 center-spotlight"></div>
+      <div v-if="!isPlayerScreen && !isHostLobby && game" class="absolute inset-0 center-spotlight"></div>
       <div
-        v-else-if="!isPlayerSliderQuestion && !isHostLobby"
+        v-else-if="!isPlayerSliderQuestion && !isHostLobby && (game || isPlayerScreen)"
         class="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-white/25"
       ></div>
-      <div v-if="!isPlayerScreen && !isHostLobby" class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
+      <div
+        v-if="!isPlayerScreen && !isHostLobby && !game"
+        class="absolute inset-0 home-desktop-landing-wash"
+      ></div>
+      <div v-if="!isPlayerScreen && !isHostLobby && game" class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
     </div>
     
     <!-- Animated light effects (host / TV) -->
-    <div v-if="!isPlayerScreen && !isHostLobby" class="fixed inset-0 overflow-hidden pointer-events-none z-1">
+    <div v-if="!isPlayerScreen && !isHostLobby && game" class="fixed inset-0 overflow-hidden pointer-events-none z-1">
       <div class="absolute -top-1/2 -left-1/2 w-full h-full bg-gradient-to-br from-pink-500/10 to-transparent rounded-full blur-3xl animate-pulse"></div>
       <div class="absolute -bottom-1/2 -right-1/2 w-full h-full bg-gradient-to-tl from-cyan-500/10 to-transparent rounded-full blur-3xl animate-pulse" style="animation-delay: 1s;"></div>
     </div>
@@ -2437,27 +2493,35 @@ const formatPlayerAnswer = (playerId: string) => {
       <header
         v-if="!isPlayerLiveBg"
         class="w-full flex justify-center items-center max-w-6xl relative"
-            :class="isPlayerScreen && (!game || game.status === 'LOBBY') ? (game ? 'pt-6 md:pt-8' : 'pt-[12vh] md:pt-8') : ''"
+            :class="isPlayerScreen && (!game || game.status === 'LOBBY') ? (game ? 'pt-6 md:pt-8' : 'pt-[6vh] md:pt-6') : ''"
       >
         <!-- Logo - centered and large like Jackbox -->
-        <div class="relative inline-flex items-center justify-center" v-if="!isHostLobby && (!game || isPlayerScreen || game.status === 'LOBBY')">
+        <div
+          class="relative inline-flex items-center justify-center"
+          :class="!game && 'home-logo-wrap'"
+          v-if="!isHostLobby && (!game || isPlayerScreen || game.status === 'LOBBY')"
+        >
           <span
+            v-if="game"
             class="pointer-events-none absolute left-1/2 top-[58%] z-0 h-[70%] w-[90%] -translate-x-1/2 -translate-y-1/2 rounded-[46%] bg-[#070418]/70 blur-2xl md:blur-3xl"
             aria-hidden="true"
           ></span>
-          <img 
-            src="~/assets/images/logo.png" 
-            alt="ВШЭшпионаж" 
-            width="673"
-            height="475"
-            class="relative z-10 w-auto object-contain drop-shadow-2xl hover:scale-105 transition-transform cursor-pointer"
-            :class="game && isPlayerScreen && game.status !== 'LOBBY'
-              ? 'h-16 max-w-[70vw] md:h-16'
-              : isPlayerScreen && game?.status === 'LOBBY'
-                ? 'h-24 max-w-[70vw] md:h-28'
-              : isPlayerScreen
-                ? 'h-44 max-w-[96vw] md:h-40'
-                : 'h-48 max-w-[94vw] md:h-56 lg:h-72 xl:h-80 2xl:h-96'"
+          <img
+            :src="game ? logoAsset : logoHomeAsset"
+            alt="ВШЭшпионаж"
+            :width="game ? 673 : 1024"
+            :height="game ? 475 : 512"
+            class="relative z-10 w-auto object-contain hover:scale-[1.02] transition-transform cursor-pointer"
+            :class="[
+              game ? 'drop-shadow-2xl' : 'home-logo-img',
+              game && isPlayerScreen && game.status !== 'LOBBY'
+                ? 'h-16 max-w-[70vw] md:h-16'
+                : isPlayerScreen && game?.status === 'LOBBY'
+                  ? 'h-24 max-w-[70vw] md:h-28'
+                : isPlayerScreen
+                  ? (!game ? 'home-logo-img' : 'h-44 max-w-[96vw] md:h-40')
+                  : (!game ? 'home-logo-img' : 'h-48 max-w-[94vw] md:h-56 lg:h-72 xl:h-80 2xl:h-96'),
+            ]"
             @click="tapLogo"
           >
         </div>
@@ -2546,68 +2610,46 @@ const formatPlayerAnswer = (playerId: string) => {
       <Transition name="fade">
         <div
           v-if="!game"
-          class="mt-auto w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          class="home-landing mt-auto w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
-          <!-- RECONNECT CARD IF SAVED SESSION EXISTS -->
-          <div
-            v-if="savedSession"
-            class="mb-3 p-4 rounded-3xl border-2 border-emerald-400/50 bg-slate-900/95 backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.6)] text-white text-left transition-all"
-          >
-            <div class="flex items-center justify-between gap-2 mb-2.5">
-              <div class="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-emerald-400">
-                <span class="relative flex h-2.5 w-2.5">
-                  <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                </span>
-                <span>Предыдущая сессия</span>
+          <div v-if="savedSession" class="home-reconnect-card">
+            <div class="home-reconnect-head">
+              <div class="home-reconnect-live">
+                <span class="home-reconnect-dot" aria-hidden="true"></span>
+                <span>Есть незавершённая сессия</span>
               </div>
-              <span class="text-[11px] px-2.5 py-0.5 rounded-full bg-white/10 font-bold text-purple-200 border border-white/10">
-                {{ savedSession.isHost ? '👑 Экран ведущего' : '👤 Игрок' }}
+              <span class="home-reconnect-role">
+                {{ savedSession.isHost ? 'Ведущий' : 'Игрок' }}
               </span>
             </div>
 
-            <div class="flex items-center justify-between mb-3 bg-white/5 rounded-2xl p-3 border border-white/10">
+            <div class="home-reconnect-meta">
               <div>
-                <div class="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Комната</div>
-                <div class="text-2xl font-black font-mono tracking-widest text-yellow-400 leading-tight">
-                  {{ savedSession.roomCode }}
-                </div>
+                <div class="home-reconnect-label">Комната</div>
+                <div class="home-reconnect-code">{{ savedSession.roomCode }}</div>
               </div>
-              <div v-if="savedSession.playerName" class="text-right">
-                <div class="text-[10px] text-purple-300 font-bold uppercase tracking-wider">Ваше имя</div>
-                <div class="text-base font-black text-white truncate max-w-[160px]">
-                  {{ savedSession.playerName }}
-                </div>
+              <div v-if="savedSession.playerName" class="text-right min-w-0">
+                <div class="home-reconnect-label">Имя</div>
+                <div class="home-reconnect-name">{{ savedSession.playerName }}</div>
               </div>
-            </div>
-
-            <div v-if="reconnectErrorMsg" class="mb-3 px-3 py-2 rounded-xl bg-red-500/20 border border-red-400/50 text-xs text-red-200 flex items-center gap-2">
-              <span class="text-sm">⚠️</span>
-              <span class="leading-tight">{{ reconnectErrorMsg }}</span>
             </div>
 
             <button
               type="button"
               :disabled="isReconnecting"
-              class="w-full py-3.5 px-4 bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-400 hover:to-teal-400 text-white font-black rounded-2xl shadow-[0_4px_16px_rgba(16,185,129,0.4)] flex items-center justify-center gap-2 text-base active:scale-98 transition-all disabled:opacity-50"
+              class="home-reconnect-go"
               @click="triggerManualReconnect"
             >
-              <svg v-if="isReconnecting" class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24">
+              <svg v-if="isReconnecting" class="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24" aria-hidden="true">
                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
               </svg>
-              <span v-else class="text-lg">⚡</span>
-              <span>{{ isReconnecting ? 'Подключение...' : 'Переподключиться' }}</span>
+              <span>{{ isReconnecting ? 'Подключение…' : 'Продолжить игру' }}</span>
             </button>
+          </div>
 
-            <button
-              type="button"
-              class="w-full mt-2.5 py-1.5 text-xs text-purple-300/80 hover:text-white transition-colors text-center flex items-center justify-center gap-1.5"
-              @click="discardSavedSession"
-            >
-              <span class="opacity-60">✕</span>
-              <span>Сменить комнату или имя</span>
-            </button>
+          <div v-if="savedSession" class="home-landing-split">
+            <span>или новая комната</span>
           </div>
 
           <div class="home-sheet">
@@ -2619,11 +2661,14 @@ const formatPlayerAnswer = (playerId: string) => {
                 <path d="M4 20c1.4-3.2 4.3-5 8-5s6.6 1.8 8 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
               </svg>
               <input
+                ref="nameInputRef"
                 v-model="name"
                 type="text"
                 class="home-input"
                 placeholder="Твоё имя"
                 autocomplete="nickname"
+                enterkeyhint="next"
+                @keydown.enter.prevent="focusRoomInput"
               >
             </label>
 
@@ -2635,13 +2680,19 @@ const formatPlayerAnswer = (playerId: string) => {
                 <circle cx="15" cy="13.5" r="1.1" fill="currentColor"/>
               </svg>
               <input
+                ref="roomInputRef"
                 v-model="roomInput"
                 type="text"
                 class="home-input tracking-[0.28em] uppercase"
                 placeholder="Введите код игры"
                 maxlength="4"
-                autocomplete="off"
+                inputmode="text"
+                autocapitalize="characters"
+                autocomplete="one-time-code"
+                enterkeyhint="go"
+                spellcheck="false"
                 @input="roomInput = roomInput.toUpperCase()"
+                @keydown.enter.prevent="joinGame"
               >
             </label>
 
@@ -4209,6 +4260,170 @@ body {
 .player-join-card {
   background: linear-gradient(180deg, rgba(59, 45, 107, 0.82) 0%, rgba(38, 26, 74, 0.88) 100%);
   backdrop-filter: blur(6px);
+}
+
+.home-desktop-landing-wash {
+  background: linear-gradient(
+    180deg,
+    rgba(185, 212, 234, 0.18) 0%,
+    rgba(246, 249, 252, 0.08) 45%,
+    rgba(22, 56, 92, 0.06) 100%
+  );
+}
+
+.home-reconnect-card {
+  background: rgba(246, 249, 252, 0.97);
+  backdrop-filter: blur(18px);
+  border-radius: 28px;
+  padding: 18px 18px 16px;
+  color: #16385c;
+  box-shadow: 0 10px 32px rgba(22, 56, 92, 0.12);
+  border: 2px solid rgba(16, 185, 129, 0.35);
+  margin-bottom: 0.75rem;
+}
+
+.home-reconnect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.home-reconnect-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #059669;
+}
+
+.home-reconnect-dot {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
+}
+
+.home-reconnect-role {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(22, 56, 92, 0.06);
+  color: #5b7390;
+}
+
+.home-reconnect-meta {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: #fff;
+  border: 1px solid rgba(22, 56, 92, 0.08);
+  margin-bottom: 12px;
+}
+
+.home-reconnect-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5b7390;
+  margin-bottom: 2px;
+}
+
+.home-reconnect-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.65rem;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  color: #16385c;
+  line-height: 1.1;
+}
+
+.home-reconnect-name {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #16385c;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-reconnect-go {
+  width: 100%;
+  border: 0;
+  border-radius: 18px;
+  min-height: 52px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 800;
+  color: #fff;
+  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+  box-shadow: 0 8px 20px rgba(5, 150, 105, 0.28);
+}
+
+.home-landing-split {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 0.75rem;
+  color: #5b7390;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.home-landing-split::before,
+.home-landing-split::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(22, 56, 92, 0.12);
+}
+
+.home-logo-wrap {
+  width: min(98vw, 900px);
+  margin-bottom: 0.25rem;
+}
+
+.home-logo-img {
+  width: min(98vw, 620px);
+  max-height: min(46vh, 320px);
+  height: auto;
+  filter: drop-shadow(0 10px 28px rgba(22, 56, 92, 0.22));
+}
+
+@media (min-width: 768px) {
+  .home-logo-img {
+    width: min(88vw, 780px);
+    max-height: min(40vh, 360px);
+  }
+
+  .home-landing {
+    margin-top: clamp(0.5rem, 2vh, 1.5rem);
+  }
+}
+
+@media (min-width: 1024px) {
+  .home-logo-img {
+    width: min(78vw, 880px);
+    max-height: min(36vh, 400px);
+  }
 }
 
 .home-sheet {

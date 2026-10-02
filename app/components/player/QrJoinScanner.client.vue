@@ -22,6 +22,7 @@ let scanner: QrScanner | null = null;
 let ownedStream: MediaStream | null = null;
 let cancelled = false;
 let startToken = 0;
+let found = false;
 
 const cameraConstraints: MediaStreamConstraints = {
   audio: false,
@@ -66,8 +67,10 @@ const stopScanner = () => {
 };
 
 const onDecoded = (text: string) => {
+  if (found) return;
   const parsed = parseJoinScan(text);
   if (!parsed.room && !parsed.href) return;
+  found = true;
   stopScanner();
   emit('found', parsed);
 };
@@ -119,7 +122,7 @@ const startCamera = async (pending: Promise<MediaStream> | null) => {
         returnDetailedScanResult: true,
         highlightScanRegion: true,
         highlightCodeOutline: true,
-        maxScansPerSecond: 8,
+        maxScansPerSecond: 12,
         preferredCamera: 'environment',
       },
     );

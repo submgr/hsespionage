@@ -266,6 +266,11 @@ export default defineNitroPlugin((nitroApp) => {
             // Reconnect a player who lost connection
             socket.on('reconnect-player', ({ roomCode, playerName }) => {
                 console.log(`[Socket.io] Reconnect attempt: ${playerName} to ${roomCode}`);
+                const existing = gameManager.getGame(roomCode);
+                if (existing?.status === 'GAME_OVER') {
+                    socket.emit('reconnect-failed', 'Игра уже завершена');
+                    return;
+                }
                 const player = gameManager.reconnectPlayer(roomCode, playerName, socket.id);
                 
                 if (player) {
@@ -284,6 +289,10 @@ export default defineNitroPlugin((nitroApp) => {
                 console.log(`[Socket.io] Host reconnect attempt to ${roomCode}`);
                 const game = gameManager.getGame(roomCode);
                 
+                if (game?.status === 'GAME_OVER') {
+                    socket.emit('reconnect-failed', 'Игра уже завершена');
+                    return;
+                }
                 if (game) {
                     // Update host ID to new socket
                     game.hostId = socket.id;
