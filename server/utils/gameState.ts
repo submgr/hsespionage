@@ -7,6 +7,7 @@ import {
   type SessionMetadata,
   type SessionEndRecord
 } from './s3Service';
+import { pickSillyName } from './sillyNames';
 
 export interface Player {
   id: string;
@@ -275,6 +276,16 @@ export class GameManager {
     const clean = String(avatar || '').slice(0, 120);
     if (!clean) return null;
     player.avatar = clean;
+    return game;
+  }
+
+  renamePlayer(roomCode: string, hostId: string, playerId: string): GameState | null {
+    const game = this.games.get(roomCode);
+    if (!game || game.status !== 'LOBBY' || game.hostId !== hostId) return null;
+    const player = game.players.find(p => p.id === playerId);
+    if (!player || player.isHost) return null;
+    this.touch(game);
+    player.name = pickSillyName(player.name, game.players.map(p => p.name));
     return game;
   }
 

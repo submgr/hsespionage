@@ -10,7 +10,21 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   start: [];
+  rename: [playerId: string];
 }>();
+
+const lastClickAt = new Map<string, number>();
+
+const onPlayerClick = (playerId: string) => {
+  const now = Date.now();
+  const previous = lastClickAt.get(playerId) || 0;
+  if (now - previous < 450) {
+    lastClickAt.delete(playerId);
+    emit('rename', playerId);
+    return;
+  }
+  lastClickAt.set(playerId, now);
+};
 
 const requestUrl = useRequestURL();
 const pageOrigin = ref(requestUrl.origin);
@@ -79,10 +93,13 @@ watch(joinUrl, async (url) => {
 
       <!-- Player Cards Row: Tall white squircle cards -->
       <div class="hl-players-row">
-        <div
+        <button
           v-for="player in players"
           :key="player.id"
+          type="button"
           class="hl-player-card"
+          :title="`Сменить имя: ${player.name}`"
+          @click="onPlayerClick(player.id)"
         >
           <div class="hl-player-avatar">
             <PlayerGameAvatar
@@ -91,8 +108,10 @@ watch(joinUrl, async (url) => {
               :size="64"
             />
           </div>
-          <span class="hl-player-name">{{ player.name }}</span>
-        </div>
+          <span class="hl-player-name">
+            <ScrollingName :name="player.name" />
+          </span>
+        </button>
 
       </div>
 
@@ -290,6 +309,7 @@ watch(joinUrl, async (url) => {
   min-width: 68px;
   height: 108px;
   background: #ffffff;
+  border: 0;
   border-radius: 16px 16px 22px 22px;
   padding: 8px 4px 7px;
   display: flex;
@@ -299,6 +319,18 @@ watch(joinUrl, async (url) => {
   gap: 4px;
   box-shadow: 0 8px 18px rgba(0, 8, 30, 0.28);
   box-sizing: border-box;
+  cursor: pointer;
+  user-select: none;
+  font: inherit;
+  color: inherit;
+}
+
+.hl-player-card:hover {
+  transform: translateY(-2px);
+}
+
+.hl-player-card:active {
+  transform: translateY(0) scale(0.98);
 }
 
 .hl-player-avatar {
@@ -312,6 +344,8 @@ watch(joinUrl, async (url) => {
 
 .hl-player-name {
   flex: none;
+  width: 100%;
+  min-width: 0;
   font-size: 12px;
   font-weight: 900;
   color: #0c234a;
@@ -319,9 +353,6 @@ watch(joinUrl, async (url) => {
   text-transform: uppercase;
   text-align: center;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 5. Bottom Action Bar: Hexagonal shape with pointed ends */

@@ -1880,6 +1880,15 @@ onMounted(() => {
     game.value = updatedGame;
     timer.value = updatedGame.timer;
 
+    if (!isHostMode.value) {
+      const me = updatedGame.players.find((p) => p.id === currentPlayerId.value || p.id === socket.id);
+      if (me?.name && me.name !== name.value) {
+        name.value = me.name;
+        const session = savedSession.value;
+        if (session && !session.isHost) saveSession({ ...session, playerName: me.name });
+      }
+    }
+
     if (!isHostMode.value && updatedGame.status === 'PLAYING') {
       const myGuess = updatedGame.answers[currentPlayerId.value];
       hasGuessed.value = myGuess !== undefined;
@@ -2209,6 +2218,11 @@ watch(kitSelection, (sel) => {
 
 const startGame = () => {
     socket.emit('start-game', game.value?.roomCode);
+};
+
+const renameLobbyPlayer = (playerId: string) => {
+    if (!game.value || !isHostMode.value) return;
+    socket.emit('rename-player', { roomCode: game.value.roomCode, playerId });
 };
 
 const submitGuess = () => {
@@ -2654,7 +2668,9 @@ const formatPlayerAnswer = (playerId: string) => {
               </div>
               <div v-if="savedSession.playerName" class="text-right min-w-0">
                 <div class="home-reconnect-label">Имя</div>
-                <div class="home-reconnect-name">{{ savedSession.playerName }}</div>
+                <div class="home-reconnect-name">
+                  <ScrollingName :name="savedSession.playerName" />
+                </div>
               </div>
             </div>
 
@@ -2833,6 +2849,7 @@ const formatPlayerAnswer = (playerId: string) => {
           :room-code="game.roomCode"
           :players="game.players"
           @start="startGame"
+          @rename="renameLobbyPlayer"
         />
 
         <!-- VIEW: GAME INTRO (Host Only) -->
@@ -3752,8 +3769,8 @@ const formatPlayerAnswer = (playerId: string) => {
                   </div>
                   <!-- Name tag -->
                   <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 z-20">
-                    <div class="bg-black/80 text-white/70 text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/10 whitespace-nowrap">
-                      {{ player.name }}
+                    <div class="bg-black/80 text-white/70 text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/10 w-[88px] max-w-[88px]">
+                      <ScrollingName :name="player.name" />
                     </div>
                   </div>
                   <!-- Thinking dots -->
@@ -3980,8 +3997,8 @@ const formatPlayerAnswer = (playerId: string) => {
 
                   <!-- Name + accuracy -->
                   <div class="flex-1 min-w-0 text-right">
-                    <div class="font-black truncate text-white leading-tight" :class="game.players.length <= 6 ? 'text-sm' : 'text-[11px]'">
-                      {{ player.name }}
+                    <div class="font-black text-white leading-tight min-w-0" :class="game.players.length <= 6 ? 'text-sm' : 'text-[11px]'">
+                      <ScrollingName :name="player.name" />
                     </div>
                     <div
                       v-if="game.players.length <= 6"
@@ -4123,7 +4140,9 @@ const formatPlayerAnswer = (playerId: string) => {
                       <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="36" />
                       <span v-if="game?.surveyReady?.[p.id]" class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-black">✓</span>
                     </div>
-                    <span class="text-[10px] font-bold truncate max-w-full text-white">{{ p.name }}</span>
+                    <span class="text-[10px] font-bold max-w-full w-full text-white">
+                      <ScrollingName :name="p.name" />
+                    </span>
                     <span class="text-[9px] font-bold" :class="game?.surveyReady?.[p.id] ? 'text-emerald-400' : 'text-purple-300/60'">
                       {{ game?.surveyReady?.[p.id] ? 'ГОТОВ' : 'Думает...' }}
                     </span>
@@ -4518,10 +4537,8 @@ body {
   font-size: 1rem;
   font-weight: 800;
   color: #16385c;
-  max-width: 10rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: 10rem;
+  max-width: 100%;
 }
 
 .home-reconnect-go {

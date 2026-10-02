@@ -221,6 +221,12 @@ export default defineNitroPlugin((nitroApp) => {
                 }
             });
 
+            socket.on('rename-player', ({ roomCode, playerId }) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.renamePlayer(roomCode, socket.id, playerId);
+                if (game) scheduleLobbyBroadcast(roomCode);
+            });
+
             socket.on('update-avatar', ({ roomCode, avatar }) => {
                 if (!gameManager.isHost(roomCode, socket.id)) {
                     const game = gameManager.updateAvatar(roomCode, socket.id, avatar);

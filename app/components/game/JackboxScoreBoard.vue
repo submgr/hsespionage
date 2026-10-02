@@ -253,7 +253,7 @@ onUnmounted(() => {
 
         <!-- Bold Comic Winner Name -->
         <h1 class="winner-title-name">
-          {{ ranked[0].name }}
+          <ScrollingName :name="ranked[0].name" />
         </h1>
 
         <!-- Solid Black Score Tape -->
@@ -322,8 +322,8 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="black-nameplate rank-1-plate">
-                <div class="nameplate-name truncate">
-                  {{ row1Players[0].name }}
+                <div class="nameplate-name">
+                  <ScrollingName :name="row1Players[0].name" />
                 </div>
                 <div class="nameplate-score rank-1-score">
                   {{ row1Players[0].score }}
@@ -354,8 +354,8 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="black-nameplate rank-2-plate">
-                <div class="nameplate-name truncate">
-                  {{ row1Players[1].name }}
+                <div class="nameplate-name">
+                  <ScrollingName :name="row1Players[1].name" />
                 </div>
                 <div class="nameplate-score rank-2-score">
                   {{ row1Players[1].score }}
@@ -386,8 +386,8 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="black-nameplate rank-3-plate">
-                <div class="nameplate-name truncate">
-                  {{ row1Players[2].name }}
+                <div class="nameplate-name">
+                  <ScrollingName :name="row1Players[2].name" />
                 </div>
                 <div class="nameplate-score rank-3-score">
                   {{ row1Players[2].score }}
@@ -427,8 +427,8 @@ onUnmounted(() => {
 
               <!-- Uniform Solid Black Tape Nameplate & Score -->
               <div class="black-nameplate rank-uniform-plate">
-                <div class="nameplate-name truncate">
-                  {{ player.name }}
+                <div class="nameplate-name">
+                  <ScrollingName :name="player.name" />
                 </div>
                 <div class="nameplate-score rank-uniform-score">
                   {{ player.score }}
@@ -454,7 +454,9 @@ onUnmounted(() => {
                 class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 text-xs whitespace-nowrap border border-white/15"
               >
                 <span class="font-mono font-bold text-white/50">#{{ rIdx + 9 }}</span>
-                <span class="font-black text-white max-w-[90px] truncate">{{ p.name }}</span>
+                <span class="font-black text-white inline-block w-[90px] shrink-0">
+                  <ScrollingName :name="p.name" />
+                </span>
                 <span class="font-mono font-black text-yellow-300">{{ p.score }}</span>
               </div>
             </div>
@@ -479,7 +481,9 @@ onUnmounted(() => {
             >
               <div class="flex items-center gap-2 min-w-0">
                 <span class="font-mono font-black text-white/50 text-[11px]">#{{ i + 1 }}</span>
-                <span class="font-bold text-white truncate">{{ p.name }}</span>
+                <span class="font-bold text-white min-w-0 flex-1">
+                  <ScrollingName :name="p.name" />
+                </span>
               </div>
               <span class="font-mono font-black text-yellow-300 ml-2">{{ p.score }}</span>
             </div>
@@ -674,6 +678,8 @@ onUnmounted(() => {
   color: #ffffff;
   margin: 0 0 16px 0;
   text-align: center;
+  width: min(92vw, 920px);
+  max-width: 100%;
   text-shadow: 
     2px 2px 0px #000,
     4px 4px 0px #1e3a8a,
@@ -1203,6 +1209,7 @@ onUnmounted(() => {
   color: #ffffff;
   line-height: 1.15;
   width: 100%;
+  min-width: 0;
   text-align: center;
 }
 
