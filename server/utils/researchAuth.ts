@@ -1,4 +1,4 @@
-export const RESEARCH_PASSWORD = process.env.RESEARCH_PASSWORD || 'hse225';
+export const RESEARCH_PASSWORD = process.env.RESEARCH_PASSWORD || '2147109437287';
 
 export function assertResearchAccess(event: Parameters<typeof getHeader>[0]) {
   const query = getQuery(event);

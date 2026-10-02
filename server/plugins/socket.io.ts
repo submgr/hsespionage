@@ -1,5 +1,35 @@
 import { Server as SocketServer } from 'socket.io';
-import { gameManager } from '../utils/gameState';
+import type { Socket } from 'socket.io';
+import { gameManager, MAX_ACTIVE_GAMES } from '../utils/gameState';
+import { RESEARCH_PASSWORD } from '../utils/researchAuth';
+
+const ROOM_CREATE_WINDOW_MS = 60_000;
+const ROOM_CREATE_MAX = 3;
+const roomCreateAttempts = new Map<string, number[]>();
+
+function clientIp(socket: Socket): string {
+  const remote = String(socket.handshake.address || '').replace(/^::ffff:/, '');
+  const behindProxy = remote === '127.0.0.1' || remote === '::1';
+  if (behindProxy) {
+    const forwarded = socket.handshake.headers['x-forwarded-for'];
+    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+    const ip = raw?.split(',')[0]?.trim();
+    if (ip) return ip;
+  }
+  return remote || 'unknown';
+}
+
+function allowRoomCreate(ip: string): boolean {
+  const now = Date.now();
+  const recent = (roomCreateAttempts.get(ip) || []).filter((ts) => now - ts < ROOM_CREATE_WINDOW_MS);
+  if (recent.length >= ROOM_CREATE_MAX) {
+    roomCreateAttempts.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  roomCreateAttempts.set(ip, recent);
+  return true;
+}
 
 let io: SocketServer;
 let gameLoopInterval: NodeJS.Timeout | null = null;
@@ -67,7 +97,15 @@ export default defineNitroPlugin((nitroApp) => {
 
         // Start game loop for autonomous game flow
         if (!gameLoopInterval) {
+            let cleanupTicks = 0;
             gameLoopInterval = setInterval(() => {
+                cleanupTicks += 1;
+                if (cleanupTicks >= 30) {
+                    cleanupTicks = 0;
+                    for (const roomCode of gameManager.cleanupOldGames()) {
+                        io.to(roomCode).emit('game-ended');
+                    }
+                }
                 const games = gameManager.getAllGames();
                 games.forEach((game, roomCode) => {
                     // tickTimer mutates this same object, so snapshot the phase before it runs
@@ -122,8 +160,25 @@ export default defineNitroPlugin((nitroApp) => {
             });
 
             socket.on('create-game', (options?: any) => {
+                const password = (options && typeof options === 'object' ? options.password : undefined)
+                  || socket.handshake.auth?.password;
+                if (password !== RESEARCH_PASSWORD) {
+                    socket.emit('error', 'Доступ запрещён: требуется пароль исследователя/ведущего');
+                    return;
+                }
+                if (gameManager.activeGameCount() >= MAX_ACTIVE_GAMES) {
+                    socket.emit('error', 'Сервер перегружен: слишком много активных комнат. Попробуйте позже.');
+                    return;
+                }
+                const ip = clientIp(socket);
+                if (!allowRoomCreate(ip)) {
+                    socket.emit('error', 'Превышен лимит создания комнат (не более 3 в минуту). Попробуйте позже.');
+                    return;
+                }
                 console.log(`[Socket.io] create-game event from ${socket.id} (spectator host)${options?.preset ? `, preset: ${options.preset}` : ''}${options?.condition ? `, condition: ${options.condition}` : ''}`);
-                const roomCode = gameManager.createGame(socket.id, options);
+                const gameOptions = { ...((options && typeof options === 'object') ? options : {}) };
+                delete gameOptions.password;
+                const roomCode = gameManager.createGame(socket.id, gameOptions);
                 socket.join(roomCode);
                 
                 const game = gameManager.getGame(roomCode);
@@ -298,6 +353,7 @@ export default defineNitroPlugin((nitroApp) => {
                     game.hostId = socket.id;
                     game.hostConnected = true;
                     game.hostDisconnectedAt = undefined;
+                    game.lastActivityAt = Date.now();
                     socket.join(roomCode);
                     socket.emit('host-mode', true);
                     socket.emit('reconnect-host-success', { game });

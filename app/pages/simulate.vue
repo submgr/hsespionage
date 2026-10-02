@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { io } from 'socket.io-client';
+import ResearchAuthWall from '~/components/ResearchAuthWall.vue';
 import type { Socket } from 'socket.io-client';
+
+const { isAuthenticated, restore } = useResearchAuth();
+const authReady = ref(false);
 
 // Simulator state
 const roomCode = ref('');
@@ -81,13 +85,23 @@ const disconnectAll = () => {
   joinedCount.value = 0;
 };
 
+onMounted(async () => {
+  await restore();
+  authReady.value = true;
+});
+
 onUnmounted(() => {
   disconnectAll();
 });
 </script>
 
 <template>
-  <div class="min-h-screen text-white font-sans bg-[#0a0515] flex flex-col items-center justify-center p-4">
+  <div v-if="!authReady" class="min-h-screen bg-[#0a0515]" />
+  <ResearchAuthWall
+    v-else-if="!isAuthenticated"
+    subtitle="Симулятор игроков доступен только исследователю."
+  />
+  <div v-else class="min-h-screen text-white font-sans bg-[#0a0515] flex flex-col items-center justify-center p-4">
     <div class="w-full max-w-md space-y-6">
       <div class="text-center">
         <h1 class="text-2xl font-black text-yellow-300 uppercase tracking-wider">

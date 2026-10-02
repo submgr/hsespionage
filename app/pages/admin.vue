@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
+import ResearchAuthWall from '~/components/ResearchAuthWall.vue';
 
 definePageMeta({
   layout: false,
@@ -28,9 +29,8 @@ interface ResearchFile {
 type Tab = 'files' | 'analytics';
 
 const studioLocal = ref(false);
-const passwordInput = ref('');
-const savedPassword = ref('');
-const isAuthenticated = ref(false);
+const authReady = ref(false);
+const { isAuthenticated, savedPassword, logout: clearResearchAuth, restore } = useResearchAuth();
 const errorMsg = ref('');
 const isLoading = ref(false);
 const analyticsLoading = ref(false);
@@ -95,13 +95,9 @@ const fetchFiles = async (pwd: string) => {
       query: { password: pwd },
     });
     files.value = res.files || [];
-    isAuthenticated.value = true;
-    savedPassword.value = pwd;
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem('hse_research_pwd', pwd);
-    }
   } catch (err: any) {
-    isAuthenticated.value = false;
+    const status = err?.statusCode || err?.status;
+    if (status === 401) clearResearchAuth();
     errorMsg.value = err?.data?.statusMessage || 'Неверный пароль доступа';
   } finally {
     isLoading.value = false;
@@ -140,20 +136,11 @@ const openPreview = async (filename: string) => {
   }
 };
 
-const submitPassword = () => {
-  if (!passwordInput.value) return;
-  fetchFiles(passwordInput.value);
-};
-
 const logout = () => {
-  isAuthenticated.value = false;
-  savedPassword.value = '';
+  clearResearchAuth();
   files.value = [];
   analytics.value = null;
   preview.value = null;
-  if (typeof sessionStorage !== 'undefined') {
-    sessionStorage.removeItem('hse_research_pwd');
-  }
 };
 
 const switchTab = (next: Tab) => {
@@ -204,15 +191,11 @@ const histMax = (h: Record<string, number> | undefined) => {
   return Math.max(1, ...Object.values(h));
 };
 
-onMounted(() => {
+onMounted(async () => {
   studioLocal.value = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
-  if (typeof sessionStorage !== 'undefined') {
-    const cached = sessionStorage.getItem('hse_research_pwd');
-    if (cached) {
-      passwordInput.value = cached;
-      fetchFiles(cached);
-    }
-  }
+  await restore();
+  authReady.value = true;
+  if (isAuthenticated.value) fetchFiles(savedPassword.value);
 });
 </script>
 
@@ -244,26 +227,14 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="!isAuthenticated" class="max-w-md mx-auto my-16">
-        <div class="game-card p-6 sm:p-8 text-center border-2 border-purple-500/40">
-          <div class="w-16 h-16 rounded-2xl bg-yellow-400/20 border-2 border-yellow-400/50 flex items-center justify-center text-3xl mx-auto mb-4">🔒</div>
-          <h2 class="text-2xl font-black mb-2">Вход исследователя</h2>
-          <p class="text-sm text-purple-200 mb-6">Архив сессий, S3 и аналитика RCT закрыты паролем.</p>
-          <form @submit.prevent="submitPassword" class="space-y-4">
-            <input
-              v-model="passwordInput"
-              type="password"
-              placeholder="Пароль доступа"
-              class="w-full px-4 py-3 rounded-xl bg-black/40 border-2 border-white/20 text-white font-mono text-center text-lg focus:border-yellow-400 focus:outline-none"
-              autofocus
-            />
-            <div v-if="errorMsg" class="text-sm font-bold text-red-400 bg-red-500/15 py-2 px-3 rounded-lg">{{ errorMsg }}</div>
-            <button type="submit" :disabled="isLoading" class="btn-jackbox btn-yellow w-full py-3 text-base font-black">
-              {{ isLoading ? 'Проверка...' : 'Открыть админку' }}
-            </button>
-          </form>
-        </div>
-      </div>
+      <div v-if="!authReady" class="py-16 text-center text-purple-300 font-bold">Проверка доступа...</div>
+      <ResearchAuthWall
+        v-else-if="!isAuthenticated"
+        embedded
+        class="my-10"
+        subtitle="Архив сессий, S3 и аналитика RCT закрыты общим паролем исследователя."
+        @success="fetchFiles(savedPassword)"
+      />
 
       <div v-else class="space-y-6">
         <div class="flex flex-wrap items-center gap-2">

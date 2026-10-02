@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import ResearchAuthWall from '~/components/ResearchAuthWall.vue'
+
 const { $socket } = useNuxtApp();
 const socket = $socket;
 const router = useRouter();
+const { isAuthenticated, savedPassword, restore } = useResearchAuth();
+const authReady = ref(false);
 
 // Experiment Condition & Preset state
 const condition = ref<'treatment' | 'control'>('treatment');
@@ -57,6 +61,7 @@ const createGame = () => {
     facilitator: facilitator.value.trim() || undefined,
     notes: notes.value.trim() || undefined,
     irbProtocol: irbProtocol.value || 'HSE-IRB-2026-RCT-01',
+    password: savedPassword.value,
   };
   
   socket.emit('create-game', options);
@@ -85,7 +90,9 @@ const createGame = () => {
 };
 
 // Ensure socket is connected
-onMounted(() => {
+onMounted(async () => {
+  await restore();
+  authReady.value = true;
   if (!socket.connected) {
     socket.connect();
   }
@@ -93,7 +100,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen text-white font-sans overflow-x-hidden relative bg-[#0a0515] pb-12">
+  <div v-if="!authReady" class="min-h-screen bg-[#0a0515]" />
+  <ResearchAuthWall
+    v-else-if="!isAuthenticated"
+    subtitle="Создание исследовательской комнаты доступно только ведущему."
+  />
+  <div v-else class="min-h-screen text-white font-sans overflow-x-hidden relative bg-[#0a0515] pb-12">
     <!-- Background Image -->
     <div class="fixed inset-0 z-0 min-h-screen min-w-full pointer-events-none">
       <img 

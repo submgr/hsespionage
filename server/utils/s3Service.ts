@@ -4,19 +4,26 @@ import path from 'node:path';
 
 const S3_ENDPOINT = process.env.S3_ENDPOINT || 'https://s3.twcstorage.ru';
 const S3_REGION = process.env.S3_REGION || 'ru-1';
-const S3_ACCESS_KEY = process.env.S3_ACCESS_KEY_ID || 'K06OYWWEVB8FLY4K5228';
-const S3_SECRET_KEY = process.env.S3_SECRET_ACCESS_KEY || 'NZhqjGSYHPNDlZ71qXFZEURbwGZBK3PWXmfqrCSs';
+const S3_ACCESS_KEY = process.env.S3_ACCESS_KEY_ID || '';
+const S3_SECRET_KEY = process.env.S3_SECRET_ACCESS_KEY || '';
 const S3_BUCKET = process.env.S3_BUCKET || 'hsespionage-data';
+const s3Configured = Boolean(S3_ACCESS_KEY && S3_SECRET_KEY);
 
-const s3Client = new S3Client({
-  endpoint: S3_ENDPOINT,
-  region: S3_REGION,
-  credentials: {
-    accessKeyId: S3_ACCESS_KEY,
-    secretAccessKey: S3_SECRET_KEY,
-  },
-  forcePathStyle: true,
-});
+if (!s3Configured) {
+  console.warn('[S3Service] S3 credentials are not set (S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY). Session logs will be stored locally only.');
+}
+
+const s3Client = s3Configured
+  ? new S3Client({
+      endpoint: S3_ENDPOINT,
+      region: S3_REGION,
+      credentials: {
+        accessKeyId: S3_ACCESS_KEY,
+        secretAccessKey: S3_SECRET_KEY,
+      },
+      forcePathStyle: true,
+    })
+  : null;
 
 export interface TelemetryAction {
   type: 'game_action';
@@ -123,6 +130,13 @@ export async function uploadSessionLogToS3(
     }
 
     // 2. Upload to S3
+    if (!s3Client) {
+      return {
+        success: true,
+        localPath: path.join(localDir, filename),
+      };
+    }
+
     const command = new PutObjectCommand({
       Bucket: S3_BUCKET,
       Key: s3Key,
@@ -220,6 +234,10 @@ export async function listResearchFiles(): Promise<ResearchFileInfo[]> {
   }
 
   // 2. Query S3 (paginated)
+  if (!s3Client) {
+    return Array.from(fileMap.values()).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }
+
   try {
     let token: string | undefined;
     do {
@@ -303,6 +321,7 @@ export function parseJsonlSession(
 }
 
 async function fetchS3Body(key: string): Promise<string | null> {
+  if (!s3Client) return null;
   try {
     const s3Res = await s3Client.send(new GetObjectCommand({
       Bucket: S3_BUCKET,

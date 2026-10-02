@@ -149,7 +149,15 @@ export interface GameState {
   nextPlayerJoinOrder: number;
   surveyReady: Record<string, boolean>;
   ctaClicks: Record<string, string>;
+  createdAt: number;
+  lastActivityAt: number;
+  gameOverAt?: number;
 }
+
+const GAME_OVER_TTL_MS = 10 * 60 * 1000;
+const EMPTY_LOBBY_TTL_MS = 30 * 60 * 1000;
+const STALE_ACTIVITY_TTL_MS = 60 * 60 * 1000;
+export const MAX_ACTIVE_GAMES = 50;
 
 export class GameManager {
   private games: Map<string, GameState> = new Map();
@@ -193,13 +201,20 @@ export class GameManager {
       surveyReady: {},
       ctaClicks: {},
       nextPlayerJoinOrder: 1,
+      createdAt: Date.now(),
+      lastActivityAt: Date.now(),
     });
     return roomCode;
+  }
+
+  private touch(game: GameState) {
+    game.lastActivityAt = Date.now();
   }
 
   joinGame(roomCode: string, player: Player): boolean {
     const game = this.games.get(roomCode);
     if (!game) return false;
+    this.touch(game);
     
     if (player.id === game.hostId) {
       game.hostConnected = true;
@@ -256,6 +271,7 @@ export class GameManager {
     if (!game || game.status !== 'LOBBY') return null;
     const player = game.players.find(p => p.id === playerId);
     if (!player) return null;
+    this.touch(game);
     const clean = String(avatar || '').slice(0, 120);
     if (!clean) return null;
     player.avatar = clean;
@@ -268,6 +284,7 @@ export class GameManager {
 
     const player = game.players.find(p => p.name.trim().toLowerCase() === playerName.trim().toLowerCase());
     if (player) {
+      this.touch(game);
       const oldId = player.id;
       player.id = newSocketId;
       player.connected = true;
@@ -353,6 +370,7 @@ export class GameManager {
   startGame(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    this.touch(game);
     
     const { sliderQuestions, pairs, triplet } = this.prepareGameQuestions(game.preset);
     
@@ -382,6 +400,7 @@ export class GameManager {
   startRoundQuestions(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    this.touch(game);
     if (game.status === 'PLAYING') return game;
     
     const round = ROUNDS[game.currentRound];
@@ -424,6 +443,7 @@ export class GameManager {
     const game = this.games.get(roomCode);
     if (!game || game.status !== 'PLAYING') return false;
     if (playerId === game.hostId) return false;
+    this.touch(game);
     
     game.answers[playerId] = guess;
     game.answerTimestamps[playerId] = Date.now();
@@ -450,6 +470,7 @@ export class GameManager {
   endRound(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game || game.status !== 'PLAYING') return null;
+    this.touch(game);
 
     // Store previous scores before calculating new ones
     game.previousScores = {};
@@ -621,6 +642,7 @@ export class GameManager {
   nextQuestion(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    this.touch(game);
 
     const round = ROUNDS[game.currentRound];
     game.currentQuestionInRound++;
@@ -651,6 +673,7 @@ export class GameManager {
   nextRound(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    this.touch(game);
 
     game.currentRound++;
     
@@ -673,6 +696,7 @@ export class GameManager {
   submitSurvey(roomCode: string, playerId: string, survey: Partial<PlayerSurveyData>): boolean {
     const game = this.games.get(roomCode);
     if (!game) return false;
+    this.touch(game);
 
     const existing = game.surveyResponses[playerId] || {
       type: 'survey_response',
@@ -693,6 +717,7 @@ export class GameManager {
   trackCtaClick(roomCode: string, playerId: string): boolean {
     const game = this.games.get(roomCode);
     if (!game) return false;
+    this.touch(game);
     game.ctaClicks[playerId] = new Date().toISOString();
     if (game.surveyResponses[playerId]) {
       game.surveyResponses[playerId].cta_clicked = true;
@@ -707,6 +732,8 @@ export class GameManager {
 
     game.status = 'GAME_OVER';
     game.timer = 0;
+    game.gameOverAt = Date.now();
+    this.touch(game);
 
     // Trigger async S3 and local export
     void this.exportSessionToS3(game);
@@ -846,6 +873,33 @@ export class GameManager {
 
   getAllGames(): Map<string, GameState> {
     return this.games;
+  }
+
+  activeGameCount(): number {
+    return this.games.size;
+  }
+
+  cleanupOldGames(): string[] {
+    const now = Date.now();
+    const removed: string[] = [];
+
+    for (const [roomCode, game] of this.games) {
+      const endedAt = game.gameOverAt || game.lastActivityAt;
+      const finished = game.status === 'GAME_OVER' && now - endedAt >= GAME_OVER_TTL_MS;
+      const emptyLobby = game.status === 'LOBBY'
+        && game.players.length === 0
+        && !game.hostConnected
+        && now - game.createdAt >= EMPTY_LOBBY_TTL_MS;
+      const stalled = game.status !== 'GAME_OVER' && now - game.lastActivityAt >= STALE_ACTIVITY_TTL_MS;
+
+      if (finished || emptyLobby || stalled) {
+        this.games.delete(roomCode);
+        removed.push(roomCode);
+        console.log(`[GameManager] Removed room ${roomCode} (${finished ? 'finished' : emptyLobby ? 'empty lobby' : 'stale'})`);
+      }
+    }
+
+    return removed;
   }
 
   private generateRoomCode(): string {

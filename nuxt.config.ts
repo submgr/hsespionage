@@ -1,8 +1,16 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
+import { SECURITY_HEADERS } from './server/utils/securityHeaders'
+
 export default defineNuxtConfig({
   compatibilityDate: '2024-11-01',
   devtools: { enabled: true },
   modules: ['@nuxtjs/tailwindcss'],
+
+  routeRules: {
+    '/**': {
+      headers: SECURITY_HEADERS,
+    },
+  },
   
   app: {
     head: {
