@@ -390,14 +390,6 @@ const iosDescriptions = [
               >
                 Девушка
               </button>
-              <button
-                type="button"
-                class="chip-btn"
-                :class="{ 'is-active': answers.gender === 'dont_know' }"
-                @click="answers.gender = 'dont_know'"
-              >
-                Не знаю
-              </button>
             </div>
           </div>
 

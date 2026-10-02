@@ -141,6 +141,7 @@ export function createMockGame(roundType: DebugRoundType = 'slider', count = 4):
     questionStartTime: 0,
     telemetry: [],
     surveyResponses: {},
+    nextPlayerJoinOrder: 1,
     surveyReady: {
       p1: true,
       p2: true,

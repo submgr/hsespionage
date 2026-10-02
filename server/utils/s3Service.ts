@@ -46,7 +46,7 @@ export interface PlayerSurveyData {
   ios_overlap?: number;          // 1-7
   intent_to_apply?: number;      // 1-10
   age_category?: string;         // "<15", "15", "16", "17", "18+"
-  gender?: string;               // "male", "female", "other", "prefer_not"
+  gender?: string;               // "male", "female"
   cta_clicked?: boolean;
   cta_timestamp?: string;
 }
@@ -66,6 +66,7 @@ export interface SessionMetadata {
   players: Array<{
     id: string;
     name: string;
+    join_order: number;
     avatar: string;
     final_score: number;
   }>;

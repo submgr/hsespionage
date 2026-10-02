@@ -11,6 +11,8 @@ import {
 export interface Player {
   id: string;
   name: string;
+  /** 1-based order of first join in this room (for anonymized exports). */
+  joinOrder?: number;
   isHost: boolean;
   score: number;
   currentGuess?: number | string | number[]; // number for slider, string for higher/lower, number[] for ordering
@@ -144,6 +146,7 @@ export interface GameState {
   startedAt?: string;
   telemetry: TelemetryAction[];
   surveyResponses: Record<string, PlayerSurveyData>;
+  nextPlayerJoinOrder: number;
   surveyReady: Record<string, boolean>;
   ctaClicks: Record<string, string>;
 }
@@ -188,7 +191,8 @@ export class GameManager {
       telemetry: [],
       surveyResponses: {},
       surveyReady: {},
-      ctaClicks: {}
+      ctaClicks: {},
+      nextPlayerJoinOrder: 1,
     });
     return roomCode;
   }
@@ -237,6 +241,8 @@ export class GameManager {
       const existing = game.players.find(p => p.id === player.id);
       if (!existing) {
         player.connected = true;
+        player.joinOrder = game.nextPlayerJoinOrder;
+        game.nextPlayerJoinOrder += 1;
         game.players.push(player);
       }
       return true;
@@ -708,8 +714,19 @@ export class GameManager {
     return game;
   }
 
+  private buildAnonPlayerMap(game: GameState): Map<string, string> {
+    const map = new Map<string, string>();
+    game.players.forEach((player, index) => {
+      const order = player.joinOrder ?? index + 1;
+      map.set(player.id, `Anon_${order}`);
+    });
+    return map;
+  }
+
   async exportSessionToS3(game: GameState): Promise<void> {
     try {
+      const anonBySocketId = this.buildAnonPlayerMap(game);
+
       const sessionStart: SessionMetadata = {
         type: 'session_start',
         room_code: game.roomCode,
@@ -722,12 +739,17 @@ export class GameManager {
         irb_protocol: game.researchConfig?.irbProtocol || 'HSE-IRB-2026-RCT-01',
         started_at: game.startedAt || new Date().toISOString(),
         total_players: game.players.length,
-        players: game.players.map(p => ({
-          id: p.id,
-          name: p.name,
-          avatar: p.avatar,
-          final_score: p.score
-        }))
+        players: game.players.map((player, index) => {
+          const joinOrder = player.joinOrder ?? index + 1;
+          const anonId = anonBySocketId.get(player.id) || `Anon_${joinOrder}`;
+          return {
+            id: anonId,
+            name: anonId,
+            join_order: joinOrder,
+            avatar: player.avatar,
+            final_score: player.score,
+          };
+        }),
       };
 
       const sessionEnd: SessionEndRecord = {
@@ -738,11 +760,21 @@ export class GameManager {
         cta_clicks_count: Object.keys(game.ctaClicks).length
       };
 
+      const anonTelemetry = game.telemetry.map((action) => ({
+        ...action,
+        player_id: anonBySocketId.get(action.player_id) || action.player_id,
+      }));
+
+      const anonSurveys = Object.values(game.surveyResponses).map((survey) => ({
+        ...survey,
+        player_id: anonBySocketId.get(survey.player_id) || survey.player_id,
+      }));
+
       await uploadSessionLogToS3(
         game.roomCode,
         sessionStart,
-        game.telemetry,
-        Object.values(game.surveyResponses),
+        anonTelemetry,
+        anonSurveys,
         sessionEnd
       );
     } catch (err) {

@@ -31,6 +31,15 @@ const { $socket } = useNuxtApp();
 const socket = $socket;
 const route = useRoute();
 
+useHead({
+  link: [
+    {
+      rel: 'stylesheet',
+      href: 'https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&display=swap',
+    },
+  ],
+});
+
 const readRoomFromRoute = (): string => {
   const raw = route.query.room ?? route.query.code;
   const value = Array.isArray(raw) ? raw[0] : raw;
@@ -185,6 +194,18 @@ const randomizeKit = async () => {
     ? selectionFromPreset(manifest, preset)
     : emptySelection(manifest);
 };
+
+const HOME_NOTE_PRESET_IDS = ['cap-pink', 'shades-blue', 'headphones-lilac'] as const;
+
+const homeNoteAvatars = computed(() => {
+  const manifest = avatarManifest.value;
+  if (!manifest) return [] as string[];
+  return HOME_NOTE_PRESET_IDS.flatMap((id) => {
+    const preset = manifest.presets.find(item => item.id === id);
+    if (!preset) return [];
+    return [encodeAvatarSelection(selectionFromPreset(manifest, preset))];
+  });
+});
 
 // Avatar customization options (avataaars style)
 const avatarOptions = ref({
@@ -2610,7 +2631,10 @@ const formatPlayerAnswer = (playerId: string) => {
       <Transition name="fade">
         <div
           v-if="!game"
-          class="home-landing mt-auto w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          class="home-landing-shell"
+        >
+        <div
+          class="home-landing w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0"
         >
           <div v-if="savedSession" class="home-reconnect-card">
             <div class="home-reconnect-head">
@@ -2665,7 +2689,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 v-model="name"
                 type="text"
                 class="home-input"
-                placeholder="Твоё имя"
+                placeholder="Как вас звать?"
                 autocomplete="nickname"
                 enterkeyhint="next"
                 @keydown.enter.prevent="focusRoomInput"
@@ -2683,8 +2707,8 @@ const formatPlayerAnswer = (playerId: string) => {
                 ref="roomInputRef"
                 v-model="roomInput"
                 type="text"
-                class="home-input tracking-[0.28em] uppercase"
-                placeholder="Введите код игры"
+                class="home-input home-input-room"
+                placeholder="Код игры"
                 maxlength="4"
                 inputmode="text"
                 autocapitalize="characters"
@@ -2697,7 +2721,7 @@ const formatPlayerAnswer = (playerId: string) => {
             </label>
 
             <button type="button" class="home-go" @click="joinGame">
-              Присоединиться
+              Начать
             </button>
 
             <div class="home-or">
@@ -2722,10 +2746,15 @@ const formatPlayerAnswer = (playerId: string) => {
                 </svg>
                 <span>Играйте с друзьями<br>в одной аудитории</span>
               </div>
-              <div class="home-note-birds">
-                <img :src="generateAvatarSvg({ seed: 'rosa', backgroundColor: 'e84393', eyes: 'hearts', mouth: 'smile' })" alt="">
-                <img :src="generateAvatarSvg({ seed: 'sasha', backgroundColor: '48dbfb', eyes: 'happy', mouth: 'twinkle' })" alt="">
-                <img :src="generateAvatarSvg({ seed: 'tim', backgroundColor: 'fdcb6e', eyes: 'wink', mouth: 'smile' })" alt="">
+              <div v-if="homeNoteAvatars.length" class="home-note-birds" aria-hidden="true">
+                <div
+                  v-for="(avatar, index) in homeNoteAvatars"
+                  :key="avatar"
+                  class="home-note-avatar"
+                  :style="{ zIndex: homeNoteAvatars.length - index }"
+                >
+                  <PlayerGameAvatar :avatar="avatar" alt="" :size="36" />
+                </div>
               </div>
             </div>
 
@@ -2739,6 +2768,34 @@ const formatPlayerAnswer = (playerId: string) => {
               </NuxtLink>
             </div>
           </div>
+        </div>
+
+        <aside class="home-about-card" aria-labelledby="home-about-title">
+          <h2 id="home-about-title" class="home-about-title">
+            Думаете, вы знаете студентов ВШЭ?
+          </h2>
+          <p class="home-about-lead">
+            Не переживайте&nbsp;— шпионить ни&nbsp;за&nbsp;кем не&nbsp;придётся.
+          </p>
+          <p class="home-about-lead">
+            Просто угадывайте факты, спорьте с&nbsp;друзьями и&nbsp;старайтесь оказаться ближе всех к&nbsp;правде.
+          </p>
+          <p class="home-about-tagline">Код комнаты&nbsp;— и&nbsp;в&nbsp;игру.</p>
+
+          <div class="home-about-privacy">
+            <svg class="home-about-privacy-icon" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="5" y="11" width="14" height="10" rx="2.2" stroke="currentColor" stroke-width="1.75"/>
+              <path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+            </svg>
+            <p class="home-about-privacy-text">
+              Эта игра&nbsp;— часть анонимного научного исследования опыта абитуриентов.
+            </p>
+            <p class="home-about-privacy-text">
+              Мы не&nbsp;собираем никакие личные данные. Нажимая «Начать», вы&nbsp;соглашаетесь
+              на&nbsp;использование ваших ответов в&nbsp;научных целях.
+            </p>
+          </div>
+        </aside>
         </div>
       </Transition>
 
@@ -4271,6 +4328,114 @@ body {
   );
 }
 
+.home-landing-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin-top: auto;
+  padding: 0 4px max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.home-about-card {
+  width: 100%;
+  max-width: 400px;
+  margin-top: 0.75rem;
+  padding: 18px 18px 16px;
+  border-radius: 24px;
+  color: #16385c;
+  background: rgba(246, 249, 252, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 32px rgba(22, 56, 92, 0.1);
+}
+
+.home-about-title {
+  margin: 0 0 12px;
+  font-family: 'Caveat', 'Segoe Script', cursive;
+  font-size: 1.65rem;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #2f6fd0;
+}
+
+.home-about-lead {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.48;
+  font-weight: 600;
+  color: #3d5673;
+}
+
+.home-about-lead:last-of-type {
+  margin-bottom: 12px;
+}
+
+.home-about-tagline {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 800;
+  color: #16385c;
+}
+
+.home-about-privacy {
+  padding-top: 14px;
+  border-top: 1px solid rgba(22, 56, 92, 0.1);
+}
+
+.home-about-privacy-icon {
+  display: block;
+  margin-bottom: 8px;
+  color: #007aff;
+}
+
+.home-about-privacy-text {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: #6b7280;
+}
+
+@media (min-width: 1024px) {
+  .home-landing-shell {
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  }
+
+  .home-landing {
+    width: min(400px, 100%);
+    max-width: 400px;
+    margin-inline: auto;
+  }
+
+  .home-about-card {
+    position: absolute;
+    left: calc(50% + 220px);
+    bottom: max(1.25rem, env(safe-area-inset-bottom));
+    width: 320px;
+    max-width: 320px;
+    margin: 0;
+    padding: 20px 20px 18px;
+  }
+
+  .home-about-title {
+    font-size: 1.85rem;
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1180px) {
+  .home-about-card {
+    position: static;
+    width: 100%;
+    max-width: 400px;
+    margin-top: 0.75rem;
+  }
+}
+
 .home-reconnect-card {
   background: rgba(246, 249, 252, 0.97);
   backdrop-filter: blur(18px);
@@ -4529,6 +4694,17 @@ body {
   color: #9aadc2;
   font-weight: 500;
   letter-spacing: 0;
+  text-transform: none;
+}
+
+.home-input-room {
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+}
+
+.home-input-room::placeholder {
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .home-go {
@@ -4608,17 +4784,27 @@ body {
   align-items: center;
 }
 
-.home-note-birds img {
+.home-note-avatar {
   width: 36px;
   height: 36px;
+  flex: none;
   border-radius: 50%;
   border: 2px solid #fff;
   margin-left: -8px;
   background: #fff;
+  overflow: hidden;
+  box-shadow: 0 2px 6px rgba(22, 56, 92, 0.12);
 }
 
-.home-note-birds img:first-child {
+.home-note-avatar:first-child {
   margin-left: 0;
+}
+
+.home-note-avatar :deep(canvas),
+.home-note-avatar :deep(img) {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
 }
 
 /* Game Input - chunky text input */
