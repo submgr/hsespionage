@@ -1,1 +1,198 @@
-{}
+{
+  "lobby_onjoin": {
+    "extra": [
+      "/audio/voice/studio/lobby_onjoin/v_mur3rfz9.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3owph.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3mg7i.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3k39w.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3ip66.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3fjja.mp3",
+      "/audio/voice/studio/lobby_onjoin/v_mur3efls.mp3"
+    ],
+    "disabledLegacy": [
+      "/audio/voice/lobby/LOBBY_ONJOIN1.mp3",
+      "/audio/voice/lobby/LOBBY_ONJOIN2.mp3",
+      "/audio/voice/lobby/LOBBY_ONJOIN3.mp3"
+    ]
+  },
+  "lobby_random": {
+    "extra": [
+      "/audio/voice/studio/lobby_random/v_mur4k10m.mp3",
+      "/audio/voice/studio/lobby_random/v_mur4b93q.mp3",
+      "/audio/voice/studio/lobby_random/v_mur48pi5.mp3",
+      "/audio/voice/studio/lobby_random/v_mur485h8.mp3",
+      "/audio/voice/studio/lobby_random/v_mur47gvg.mp3",
+      "/audio/voice/studio/lobby_random/v_mur46xxk.mp3",
+      "/audio/voice/studio/lobby_random/v_mur45o8z.mp3",
+      "/audio/voice/studio/lobby_random/v_mur4121v.mp3",
+      "/audio/voice/studio/lobby_random/v_mur3vdpq.mp3",
+      "/audio/voice/studio/lobby_random/v_mur3uwb5.mp3",
+      "/audio/voice/studio/lobby_random/v_mur3s9ed.mp3"
+    ],
+    "disabledLegacy": [
+      "/audio/voice/lobby/LOBBY_RANDOM.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM2.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM3.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM4.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM5.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM6.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM7.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM8.mp3",
+      "/audio/voice/lobby/LOBBY_RANDOM9.mp3"
+    ]
+  },
+  "intro_abstract": {
+    "extra": [
+      "/audio/voice/studio/intro_abstract/v_mur55b3v.mp3"
+    ],
+    "disabledLegacy": [
+      "/audio/voice/intro/Intro_GameAbstract_p1.mp3"
+    ]
+  },
+  "intro_howto": {
+    "extra": [
+      "/audio/voice/studio/intro_howto/v_mur59d0h.mp3"
+    ],
+    "disabledLegacy": [
+      "/audio/voice/intro/Intro_HowToPlay_p2.mp3"
+    ]
+  },
+  "intro_letsstart": {
+    "extra": [
+      "/audio/voice/studio/intro_letsstart/v_mur4v7gn.mp3",
+      "/audio/voice/studio/intro_letsstart/v_mur4tktk.mp3",
+      "/audio/voice/studio/intro_letsstart/v_mur4t0cs.mp3",
+      "/audio/voice/studio/intro_letsstart/v_mur4sjn5.mp3",
+      "/audio/voice/studio/intro_letsstart/v_mur4lfvg.mp3"
+    ],
+    "disabledLegacy": [
+      "/audio/voice/intro/Intro_LetsStart_p3.mp3"
+    ]
+  },
+  "countdown_go": {
+    "extra": [
+      "/audio/voice/studio/countdown_go/v_mur5g180.mp3",
+      "/audio/voice/studio/countdown_go/v_mur5ey31.mp3"
+    ],
+    "disabledLegacy": [
+      "countdown_go_1.mp3",
+      "countdown_go_2.mp3"
+    ]
+  },
+  "round1_intro": {
+    "extra": [
+      "/audio/voice/studio/round1_intro/v_mur5owrl.mp3",
+      "/audio/voice/studio/round1_intro/v_mur5mlnl.mp3"
+    ],
+    "disabledLegacy": [
+      "round1_intro.mp3"
+    ]
+  },
+  "round2_intro": {
+    "extra": [
+      "/audio/voice/studio/round2_intro/v_mur5umes.mp3",
+      "/audio/voice/studio/round2_intro/v_mur5rd9w.mp3"
+    ],
+    "disabledLegacy": [
+      "round2_intro.mp3"
+    ]
+  },
+  "round3_intro": {
+    "extra": [
+      "/audio/voice/studio/round3_intro/v_mur62i3g.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "question_slider": {
+    "extra": [
+      "/audio/voice/studio/question_slider/v_mur69uf3.mp3",
+      "/audio/voice/studio/question_slider/v_mur69d6a.mp3",
+      "/audio/voice/studio/question_slider/v_mur68qt8.mp3",
+      "/audio/voice/studio/question_slider/v_mur68exo.mp3",
+      "/audio/voice/studio/question_slider/v_mur65rek.mp3",
+      "/audio/voice/studio/question_slider/v_mur65c9r.mp3",
+      "/audio/voice/studio/question_slider/v_mur64kih.mp3",
+      "/audio/voice/studio/question_slider/v_mur63w1k.mp3"
+    ],
+    "disabledLegacy": [
+      "question_start_slider.mp3",
+      "question_start_1.mp3",
+      "question_start4.mp3"
+    ]
+  },
+  "question_choice": {
+    "extra": [
+      "/audio/voice/studio/question_choice/v_mur6irzw.mp3",
+      "/audio/voice/studio/question_choice/v_mur6hzfe.mp3",
+      "/audio/voice/studio/question_choice/v_mur6hull.mp3",
+      "/audio/voice/studio/question_choice/v_mur6hner.mp3",
+      "/audio/voice/studio/question_choice/v_mur6gu0q.mp3",
+      "/audio/voice/studio/question_choice/v_mur6g625.mp3",
+      "/audio/voice/studio/question_choice/v_mur6eyk3.mp3",
+      "/audio/voice/studio/question_choice/v_mur6c0rr.mp3",
+      "/audio/voice/studio/question_choice/v_mur6be9m.mp3"
+    ],
+    "disabledLegacy": [
+      "question_start_choice.mp3",
+      "question_start2.mp3",
+      "question_start5.mp3"
+    ]
+  },
+  "question_ordering": {
+    "extra": [
+      "/audio/voice/studio/question_ordering/v_mur6n6zv.mp3",
+      "/audio/voice/studio/question_ordering/v_mur6llgi.mp3",
+      "/audio/voice/studio/question_ordering/v_mur6lg51.mp3",
+      "/audio/voice/studio/question_ordering/v_mur6k81b.mp3",
+      "/audio/voice/studio/question_ordering/v_mur6jvoa.mp3",
+      "/audio/voice/studio/question_ordering/v_mur6jln5.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "question_general": {
+    "extra": [
+      "/audio/voice/studio/question_general/v_mur6s8wo.mp3",
+      "/audio/voice/studio/question_general/v_mur6r7bv.mp3",
+      "/audio/voice/studio/question_general/v_mur6qaod.mp3",
+      "/audio/voice/studio/question_general/v_mur6pw2t.mp3",
+      "/audio/voice/studio/question_general/v_mur6pg17.mp3",
+      "/audio/voice/studio/question_general/v_mur6p8wx.mp3",
+      "/audio/voice/studio/question_general/v_mur6o2xu.mp3"
+    ],
+    "disabledLegacy": [
+      "question_start_1.mp3",
+      "question_start4.mp3",
+      "question_start5.mp3"
+    ]
+  },
+  "timer_hurry": {
+    "extra": [
+      "/audio/voice/studio/timer_hurry/v_mur6uxny.mp3",
+      "/audio/voice/studio/timer_hurry/v_mur6uadz.mp3",
+      "/audio/voice/studio/timer_hurry/v_mur6tq5p.mp3",
+      "/audio/voice/studio/timer_hurry/v_mur6tdak.mp3",
+      "/audio/voice/studio/timer_hurry/v_mur6t0fm.mp3"
+    ],
+    "disabledLegacy": [
+      "timer_hurry_1.mp3",
+      "timer_hurry_2.mp3",
+      "timer_hurry_3.mp3",
+      "timer_hurry_4.mp3"
+    ]
+  },
+  "all_in": {
+    "extra": [
+      "/audio/voice/studio/all_in/v_mur70bc9.mp3",
+      "/audio/voice/studio/all_in/v_mur6y1wd.mp3",
+      "/audio/voice/studio/all_in/v_mur6xkga.mp3",
+      "/audio/voice/studio/all_in/v_mur6vk6d.mp3",
+      "/audio/voice/studio/all_in/v_mur6vdfz.mp3",
+      "/audio/voice/studio/all_in/v_mur6v8qj.mp3"
+    ],
+    "disabledLegacy": [
+      "all_in_1.mp3",
+      "all_in_2.mp3",
+      "all_in_3.mp3"
+    ]
+  }
+}

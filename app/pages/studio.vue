@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { synthCountBeep } from '~/utils/soundSynthesizer'
+import { DEMO_PHRASE, getSlotSuggestions } from '~/utils/studioSuggestions'
 
 definePageMeta({ layout: false, middleware: ['studio-local'] })
 
@@ -27,7 +28,7 @@ interface SoundSlot {
   archived: VariationEntry[]
 }
 
-type Phase = 'idle' | 'countdown' | 'quiet' | 'recording' | 'uploading' | 'review'
+type Phase = 'idle' | 'countdown' | 'quiet' | 'recording' | 'uploading' | 'synthesizing' | 'review'
 
 const passwordInput = ref('')
 const savedPassword = ref('')
@@ -49,6 +50,8 @@ const quietProgress = ref(0)
 const elapsedMs = ref(0)
 const takeId = ref('')
 const takeSlot = ref('')
+const takeSource = ref<'mic' | 'elevenlabs'>('elevenlabs')
+const lastSynthesizedText = ref('')
 const warnings = ref<string[]>([])
 const cleanMs = ref(0)
 const bust = ref(0)
@@ -64,6 +67,18 @@ let reprocessAgain = false
 const rawCanvas = ref<HTMLCanvasElement | null>(null)
 const cleanCanvas = ref<HTMLCanvasElement | null>(null)
 const cleanAudio = ref<HTMLAudioElement | null>(null)
+
+// ElevenLabs state
+const studioMode = ref<'elevenlabs' | 'mic'>('elevenlabs')
+const ttsText = ref('')
+const ttsVoiceId = ref('I6zym0oQZuboXWV5eRp6')
+const ttsModelId = ref('eleven_v4')
+const ttsLanguage = ref('ru')
+const ttsApiKey = ref('')
+const ttsStability = ref(0.5)
+const ttsSimilarity = ref(0.75)
+const hasEnvApiKey = ref(false)
+const showTtsSettings = ref(false)
 
 const options = reactive({
   denoise: true,
@@ -104,7 +119,25 @@ const grouped = computed(() => {
   return order.map((group) => ({ group, items: map.get(group)! }))
 })
 
-const locked = computed(() => phase.value === 'countdown' || phase.value === 'quiet' || phase.value === 'recording' || phase.value === 'uploading')
+const locked = computed(() => phase.value === 'countdown' || phase.value === 'quiet' || phase.value === 'recording' || phase.value === 'uploading' || phase.value === 'synthesizing')
+const currentSuggestions = computed(() => (selected.value ? getSlotSuggestions(selected.value.id) : []))
+
+function applySuggestion(text: string) {
+  ttsText.value = text
+  notice.value = ''
+}
+
+function insertDemo() {
+  ttsText.value = DEMO_PHRASE
+  notice.value = ''
+}
+
+function resetReview() {
+  phase.value = 'idle'
+  takeId.value = ''
+  takeSlot.value = ''
+  warnings.value = []
+}
 const rawSeconds = computed(() => (rawMs.value > 0 ? rawMs.value / 1000 : 0))
 const cropLeftPct = computed(() => (rawSeconds.value > 0 ? (cropStart.value / rawSeconds.value) * 100 : 0))
 const cropRightPct = computed(() => (rawSeconds.value > 0 ? (cropEnd.value / rawSeconds.value) * 100 : 100))
@@ -221,13 +254,35 @@ async function fetchSlots() {
   isLoading.value = true
   errorMsg.value = ''
   try {
-    const res = await $fetch<{ success: boolean; cueMs: number; slots: SoundSlot[] }>('/api/studio/slots', {
+    const res = await $fetch<{
+      success: boolean
+      cueMs: number
+      slots: SoundSlot[]
+      elevenlabs?: {
+        hasKey: boolean
+        defaultVoiceId: string
+        defaultModelId: string
+        defaultLanguage: string
+      }
+    }>('/api/studio/slots', {
       headers: authHeaders(),
     })
     slots.value = res.slots || []
     cueMs.value = res.cueMs || 650
+    if (res.elevenlabs) {
+      hasEnvApiKey.value = Boolean(res.elevenlabs.hasKey)
+      if (res.elevenlabs.defaultVoiceId) ttsVoiceId.value = res.elevenlabs.defaultVoiceId
+      if (res.elevenlabs.defaultModelId) ttsModelId.value = res.elevenlabs.defaultModelId
+      if (res.elevenlabs.defaultLanguage) ttsLanguage.value = res.elevenlabs.defaultLanguage
+    }
     if (!selectedId.value || !slots.value.some((slot) => slot.id === selectedId.value)) {
       selectedId.value = slots.value[0]?.id || ''
+    }
+    if (selectedId.value && !ttsText.value) {
+      const suggestions = getSlotSuggestions(selectedId.value)
+      if (suggestions.length > 0) {
+        ttsText.value = suggestions[0]
+      }
     }
     isAuthenticated.value = true
   } catch (error) {
@@ -265,6 +320,10 @@ function selectSlot(id: string) {
   selectedId.value = id
   notice.value = ''
   errorMsg.value = ''
+  const suggestions = getSlotSuggestions(id)
+  if (suggestions.length > 0) {
+    ttsText.value = suggestions[0]
+  }
 }
 
 function silencePlayers() {
@@ -464,6 +523,7 @@ function stopRecording() {
 async function uploadTake(blob: Blob) {
   if (!selected.value) return
   phase.value = 'uploading'
+  takeSource.value = 'mic'
   try {
     const form = new FormData()
     form.set('slot', selected.value.id)
@@ -484,6 +544,52 @@ async function uploadTake(blob: Blob) {
     cropEnd.value = rawMs.value > 0 ? rawMs.value / 1000 : 0
     bust.value += 1
     phase.value = 'review'
+  } catch (error) {
+    phase.value = 'idle'
+    errorMsg.value = explain(error)
+  }
+}
+
+async function synthesizeTake() {
+  if (!selected.value || !ttsText.value.trim() || locked.value) return
+  errorMsg.value = ''
+  notice.value = ''
+  silencePlayers()
+  phase.value = 'synthesizing'
+  takeSource.value = 'elevenlabs'
+  try {
+    const result = await $fetch<{
+      success: boolean
+      takeId: string
+      durationMs: number
+      rawDurationMs?: number
+      warnings?: string[]
+      text?: string
+    }>('/api/studio/synthesize', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: {
+        slot: selected.value.id,
+        text: ttsText.value.trim(),
+        voiceId: ttsVoiceId.value || undefined,
+        modelId: ttsModelId.value || undefined,
+        languageCode: ttsLanguage.value || undefined,
+        apiKey: ttsApiKey.value || undefined,
+        stability: ttsStability.value,
+        similarityBoost: ttsSimilarity.value,
+      },
+    })
+    takeId.value = result.takeId
+    takeSlot.value = selected.value.id
+    warnings.value = result.warnings || []
+    cleanMs.value = result.durationMs
+    rawMs.value = result.rawDurationMs || result.durationMs || 0
+    cropStart.value = 0
+    cropEnd.value = rawMs.value > 0 ? rawMs.value / 1000 : 0
+    lastSynthesizedText.value = ttsText.value.trim()
+    bust.value += 1
+    phase.value = 'review'
+    notice.value = 'Фраза успешно озвучена через Eleven v4! Послушай качество ниже и добавь в игру.'
   } catch (error) {
     phase.value = 'idle'
     errorMsg.value = explain(error)
@@ -868,103 +974,315 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="game-card border border-white/10 p-4 sm:p-5 space-y-4">
-            <div>
-              <h3 class="text-lg font-black">Запись</h3>
-              <p class="text-sm text-purple-200 mt-1">
-                Таймер 3…2…1, потом короткая тишина (с неё снимается шум комнаты), потом красная надпись — и можно звук. Браузерный шумодав выключен, чистим здесь.
-              </p>
-            </div>
-
-            <div class="flex flex-col sm:flex-row gap-3">
-              <button type="button" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-sm font-bold" :disabled="locked" @click="openMic(micId)">
-                {{ micReady ? 'Обновить микрофон' : 'Включить микрофон' }}
-              </button>
-              <select
-                v-model="micId"
-                class="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-sm disabled:opacity-50"
-                :disabled="!mics.length || locked"
-                @change="openMic(micId)"
-              >
-                <option v-if="!mics.length" value="">Сначала разреши доступ</option>
-                <option v-for="(mic, index) in mics" :key="mic.deviceId" :value="mic.deviceId">
-                  {{ mic.label || `Микрофон ${index + 1}` }}
-                </option>
-              </select>
-            </div>
-            <p v-if="micError" class="text-sm font-bold text-red-300">{{ micError }}</p>
-
-            <div class="h-3 rounded-full bg-black/40 overflow-hidden border border-white/10">
-              <div class="h-full bg-emerald-400 transition-[width] duration-75" :style="{ width: `${Math.round(level * 100)}%` }" />
-            </div>
-
-            <div class="grid sm:grid-cols-2 gap-2 text-sm">
-              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
-                <input v-model="options.denoise" type="checkbox" class="accent-yellow-400" :disabled="locked" />
-                Убрать фоновый шум
-              </label>
-              <label class="flex items-center gap-3 px-3 py-2 rounded-xl bg-black/30">
-                <span class="text-white/70 shrink-0">Сила</span>
-                <input v-model.number="options.denoiseDb" type="range" min="4" max="24" step="1" class="w-full accent-yellow-400" :disabled="locked || !options.denoise" />
-                <span class="w-8 text-right font-mono text-xs">{{ options.denoiseDb }}</span>
-              </label>
-              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
-                <input v-model="options.highpass" type="checkbox" class="accent-yellow-400" :disabled="locked" />
-                Срезать гул снизу
-              </label>
-              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
-                <input v-model="options.presence" type="checkbox" class="accent-yellow-400" :disabled="locked" />
-                Сделать яснее
-              </label>
-              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
-                <input v-model="options.compress" type="checkbox" class="accent-yellow-400" :disabled="locked" />
-                Выровнять удары
-              </label>
-              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
-                <input v-model="options.trim" type="checkbox" class="accent-yellow-400" :disabled="locked" />
-                Срезать тишину только в начале и в конце
-              </label>
-              <p class="sm:col-span-2 text-xs text-white/50 px-1">Громкость выравнивается сама, к одному уровню речи.</p>
-            </div>
-
-            <div v-if="phase === 'countdown'" class="py-6 text-center">
-              <div class="text-8xl font-black text-yellow-300 leading-none">{{ count }}</div>
-              <button type="button" class="mt-4 text-sm font-bold text-white/60" @click="abortTake()">Отмена</button>
-            </div>
-
-            <div v-else-if="phase === 'quiet'" class="py-4">
-              <div class="text-2xl font-black text-sky-200">Тишина</div>
-              <p class="text-sm text-white/60 mt-1">Не издавай звук — снимаю шум комнаты.</p>
-              <div class="mt-3 h-2 rounded-full bg-white/10 overflow-hidden">
-                <div class="h-full bg-sky-300" :style="{ width: `${quietProgress}%` }" />
+            <!-- Mode Switcher Tabs -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+              <div class="flex gap-2 p-1 bg-black/40 rounded-xl border border-white/10">
+                <button
+                  type="button"
+                  class="px-4 py-2 rounded-lg text-xs sm:text-sm font-black transition-colors flex items-center gap-2"
+                  :class="studioMode === 'elevenlabs' ? 'bg-yellow-400 text-black' : 'text-white/70 hover:text-white'"
+                  :disabled="locked"
+                  @click="studioMode = 'elevenlabs'"
+                >
+                  <span>⚡</span> Озвучка ElevenLabs (v4)
+                </button>
+                <button
+                  type="button"
+                  class="px-4 py-2 rounded-lg text-xs sm:text-sm font-black transition-colors flex items-center gap-2"
+                  :class="studioMode === 'mic' ? 'bg-yellow-400 text-black' : 'text-white/70 hover:text-white'"
+                  :disabled="locked"
+                  @click="studioMode = 'mic'"
+                >
+                  <span>🎙️</span> Запись с микрофона
+                </button>
               </div>
-              <button type="button" class="mt-3 text-sm font-bold text-white/60" @click="abortTake()">Отмена</button>
-            </div>
 
-            <div v-else-if="phase === 'recording'" class="py-4">
-              <div class="flex items-center gap-3">
-                <span class="rec-dot w-3 h-3 rounded-full bg-red-500" />
-                <div class="text-3xl font-black text-red-300">Запись</div>
-              </div>
-              <p class="text-sm text-white/60 mt-1">{{ (elapsedMs / 1000).toFixed(1) }} / {{ selected.maxSeconds }} с · пробел останавливает</p>
-              <div class="mt-4 flex gap-2">
-                <button type="button" class="px-5 py-3 rounded-xl bg-red-500 text-white font-black" @click="stopRecording">Стоп</button>
-                <button type="button" class="px-4 py-3 rounded-xl bg-white/10 font-bold" @click="abortTake()">Отменить</button>
+              <div v-if="studioMode === 'elevenlabs'" class="flex items-center gap-2">
+                <span class="text-xs px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-bold border border-emerald-500/30 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  Eleven v4 · RU
+                </span>
+                <button
+                  type="button"
+                  class="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white/80"
+                  @click="showTtsSettings = !showTtsSettings"
+                >
+                  ⚙️ {{ showTtsSettings ? 'Скрыть параметры' : 'Параметры голоса' }}
+                </button>
               </div>
             </div>
 
-            <div v-else-if="phase === 'uploading'" class="py-6 text-lg font-black text-yellow-200">Обрабатываю…</div>
+            <!-- ElevenLabs Mode -->
+            <div v-if="studioMode === 'elevenlabs'" class="space-y-4">
+              <div>
+                <h3 class="text-lg font-black flex items-center gap-2">
+                  <span>⚡</span> Генерация реплики
+                </h3>
+                <p class="text-sm text-purple-200 mt-0.5">
+                  Введи фразу или выбери готовый вариант. Генерируй по одной записи — слушай качество, если нравится — добавляй в игру.
+                </p>
+              </div>
 
-            <div v-else class="flex flex-wrap gap-2">
-              <button type="button" class="px-5 py-3 rounded-xl bg-red-500 hover:bg-red-400 text-white font-black disabled:opacity-40" :disabled="!micReady" @click="beginCountdown">
-                Запись · 3 2 1
-              </button>
+              <!-- Suggested Phrases Chips -->
+              <div v-if="currentSuggestions.length" class="space-y-1.5">
+                <div class="text-xs font-bold uppercase tracking-wider text-white/50 flex items-center justify-between">
+                  <span>Подсказки для слота «{{ selected.title }}»:</span>
+                  <button
+                    type="button"
+                    class="text-yellow-300 hover:underline text-[11px] font-bold"
+                    @click="insertDemo"
+                  >
+                    + демо-фраза
+                  </button>
+                </div>
+                <div class="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                  <button
+                    v-for="(suggestion, sIdx) in currentSuggestions"
+                    :key="sIdx"
+                    type="button"
+                    class="text-left text-xs px-3 py-1.5 rounded-lg bg-white/5 hover:bg-yellow-400/20 hover:border-yellow-400/40 border border-white/10 text-white/90 transition-colors"
+                    :disabled="locked"
+                    @click="applySuggestion(suggestion)"
+                  >
+                    «{{ suggestion }}»
+                  </button>
+                </div>
+              </div>
+
+              <!-- Textarea -->
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-xs text-white/50 px-1">
+                  <label for="tts-input" class="font-bold text-white/80">Текст реплики ведущего:</label>
+                  <span>{{ ttsText.length }} симв.</span>
+                </div>
+                <textarea
+                  id="tts-input"
+                  v-model="ttsText"
+                  rows="3"
+                  placeholder="Введи текст фразы ведущего..."
+                  class="w-full px-4 py-3 rounded-xl bg-black/40 border-2 border-white/20 text-white text-base focus:border-yellow-400 focus:outline-none resize-y placeholder-white/30"
+                  :disabled="locked"
+                />
+              </div>
+
+              <!-- Advanced Settings Drawer -->
+              <div v-if="showTtsSettings" class="p-3.5 rounded-xl bg-black/40 border border-white/15 space-y-3 text-xs">
+                <div class="font-bold text-white/80 uppercase tracking-wider text-[11px]">Параметры ElevenLabs</div>
+                <div class="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-white/60 mb-1 font-bold">Voice ID</label>
+                    <input
+                      v-model="ttsVoiceId"
+                      type="text"
+                      placeholder="I6zym0oQZuboXWV5eRp6"
+                      class="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/20 font-mono text-white text-xs"
+                      :disabled="locked"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-white/60 mb-1 font-bold">Модель</label>
+                    <select
+                      v-model="ttsModelId"
+                      class="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/20 text-white text-xs"
+                      :disabled="locked"
+                    >
+                      <option value="eleven_v4">Eleven v4 (быстрая и живая, рекомендуется)</option>
+                      <option value="eleven_multilingual_v2">Eleven Multilingual v2</option>
+                      <option value="eleven_turbo_v2_5">Eleven Turbo v2.5</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-white/60 mb-1 font-bold">Язык</label>
+                    <input
+                      v-model="ttsLanguage"
+                      type="text"
+                      placeholder="ru"
+                      class="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/20 font-mono text-white text-xs"
+                      :disabled="locked"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-white/60 mb-1 font-bold">API Key (из .env по умолчанию)</label>
+                    <input
+                      v-model="ttsApiKey"
+                      type="password"
+                      :placeholder="hasEnvApiKey ? 'Используется ключ из .env' : 'sk_...'"
+                      class="w-full px-3 py-2 rounded-lg bg-black/50 border border-white/20 font-mono text-white text-xs"
+                      :disabled="locked"
+                    />
+                  </div>
+                </div>
+                <div class="grid sm:grid-cols-2 gap-3 pt-1">
+                  <label class="flex items-center gap-3 bg-black/30 px-3 py-2 rounded-lg">
+                    <span class="text-white/70 shrink-0 font-bold">Stability:</span>
+                    <input v-model.number="ttsStability" type="range" min="0" max="1" step="0.05" class="w-full accent-yellow-400" :disabled="locked" />
+                    <span class="font-mono w-10 text-right">{{ ttsStability }}</span>
+                  </label>
+                  <label class="flex items-center gap-3 bg-black/30 px-3 py-2 rounded-lg">
+                    <span class="text-white/70 shrink-0 font-bold">Similarity:</span>
+                    <input v-model.number="ttsSimilarity" type="range" min="0" max="1" step="0.05" class="w-full accent-yellow-400" :disabled="locked" />
+                    <span class="font-mono w-10 text-right">{{ ttsSimilarity }}</span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Generating Indicator -->
+              <div v-if="phase === 'synthesizing'" class="py-4 text-center space-y-2">
+                <div class="inline-flex items-center gap-3 px-5 py-3 rounded-2xl bg-yellow-400/20 border border-yellow-400/50 text-yellow-300 font-bold">
+                  <span class="w-4 h-4 rounded-full border-2 border-yellow-400 border-t-transparent animate-spin" />
+                  Генерирую озвучку через Eleven v4...
+                </div>
+              </div>
+
+              <!-- Main Action Buttons -->
+              <div v-else class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  class="px-5 py-3 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black font-black disabled:opacity-40 flex items-center gap-2 transition-all shadow-lg shadow-yellow-400/20"
+                  :disabled="!ttsText.trim() || locked || busy"
+                  @click="synthesizeTake"
+                >
+                  <span>⚡</span>
+                  Озвучить фразу (Eleven v4)
+                </button>
+
+                <button
+                  type="button"
+                  class="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-sm text-white/80"
+                  :disabled="locked"
+                  @click="insertDemo"
+                >
+                  ✨ Вставить демо-фразу
+                </button>
+
+                <button
+                  v-if="ttsText"
+                  type="button"
+                  class="px-3 py-3 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-white/50 hover:text-white"
+                  :disabled="locked"
+                  @click="ttsText = ''"
+                >
+                  Очистить
+                </button>
+              </div>
             </div>
 
-            <div v-if="phase === 'review'" class="space-y-3 pt-2 border-t border-white/10">
+            <!-- Mic Mode Content -->
+            <div v-else-if="studioMode === 'mic'" class="space-y-4">
+              <div>
+                <h3 class="text-lg font-black">Запись с микрофона</h3>
+                <p class="text-sm text-purple-200 mt-1">
+                  Таймер 3…2…1, потом короткая тишина (с неё снимается шум комнаты), потом красная надпись — и можно звук.
+                </p>
+              </div>
+
+              <div class="flex flex-col sm:flex-row gap-3">
+                <button type="button" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-sm font-bold" :disabled="locked" @click="openMic(micId)">
+                  {{ micReady ? 'Обновить микрофон' : 'Включить микрофон' }}
+                </button>
+                <select
+                  v-model="micId"
+                  class="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-sm disabled:opacity-50"
+                  :disabled="!mics.length || locked"
+                  @change="openMic(micId)"
+                >
+                  <option v-if="!mics.length" value="">Сначала разреши доступ</option>
+                  <option v-for="(mic, index) in mics" :key="mic.deviceId" :value="mic.deviceId">
+                    {{ mic.label || `Микрофон ${index + 1}` }}
+                  </option>
+                </select>
+              </div>
+              <p v-if="micError" class="text-sm font-bold text-red-300">{{ micError }}</p>
+
+              <div class="h-3 rounded-full bg-black/40 overflow-hidden border border-white/10">
+                <div class="h-full bg-emerald-400 transition-[width] duration-75" :style="{ width: `${Math.round(level * 100)}%` }" />
+              </div>
+
+              <div class="grid sm:grid-cols-2 gap-2 text-sm">
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
+                  <input v-model="options.denoise" type="checkbox" class="accent-yellow-400" :disabled="locked" />
+                  Убрать фоновый шум
+                </label>
+                <label class="flex items-center gap-3 px-3 py-2 rounded-xl bg-black/30">
+                  <span class="text-white/70 shrink-0">Сила</span>
+                  <input v-model.number="options.denoiseDb" type="range" min="4" max="24" step="1" class="w-full accent-yellow-400" :disabled="locked || !options.denoise" />
+                  <span class="w-8 text-right font-mono text-xs">{{ options.denoiseDb }}</span>
+                </label>
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
+                  <input v-model="options.highpass" type="checkbox" class="accent-yellow-400" :disabled="locked" />
+                  Срезать гул снизу
+                </label>
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
+                  <input v-model="options.presence" type="checkbox" class="accent-yellow-400" :disabled="locked" />
+                  Сделать яснее
+                </label>
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
+                  <input v-model="options.compress" type="checkbox" class="accent-yellow-400" :disabled="locked" />
+                  Выровнять удары
+                </label>
+                <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/30">
+                  <input v-model="options.trim" type="checkbox" class="accent-yellow-400" :disabled="locked" />
+                  Срезать тишину только в начале и в конце
+                </label>
+                <p class="sm:col-span-2 text-xs text-white/50 px-1">Громкость выравнивается сама, к одному уровню речи.</p>
+              </div>
+
+              <div v-if="phase === 'countdown'" class="py-6 text-center">
+                <div class="text-8xl font-black text-yellow-300 leading-none">{{ count }}</div>
+                <button type="button" class="mt-4 text-sm font-bold text-white/60" @click="abortTake()">Отмена</button>
+              </div>
+
+              <div v-else-if="phase === 'quiet'" class="py-4">
+                <div class="text-2xl font-black text-sky-200">Тишина</div>
+                <p class="text-sm text-white/60 mt-1">Не издавай звук — снимаю шум комнаты.</p>
+                <div class="mt-3 h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div class="h-full bg-sky-300" :style="{ width: `${quietProgress}%` }" />
+                </div>
+                <button type="button" class="mt-3 text-sm font-bold text-white/60" @click="abortTake()">Отмена</button>
+              </div>
+
+              <div v-else-if="phase === 'recording'" class="py-4">
+                <div class="flex items-center gap-3">
+                  <span class="rec-dot w-3 h-3 rounded-full bg-red-500" />
+                  <div class="text-3xl font-black text-red-300">Запись</div>
+                </div>
+                <p class="text-sm text-white/60 mt-1">{{ (elapsedMs / 1000).toFixed(1) }} / {{ selected.maxSeconds }} с · пробел останавливает</p>
+                <div class="mt-4 flex gap-2">
+                  <button type="button" class="px-5 py-3 rounded-xl bg-red-500 text-white font-black" @click="stopRecording">Стоп</button>
+                  <button type="button" class="px-4 py-3 rounded-xl bg-white/10 font-bold" @click="abortTake()">Отменить</button>
+                </div>
+              </div>
+
+              <div v-else-if="phase === 'uploading'" class="py-6 text-lg font-black text-yellow-200">Обрабатываю…</div>
+
+              <div v-else class="flex flex-wrap gap-2">
+                <button type="button" class="px-5 py-3 rounded-xl bg-red-500 hover:bg-red-400 text-white font-black disabled:opacity-40" :disabled="!micReady" @click="beginCountdown">
+                  Запись · 3 2 1
+                </button>
+              </div>
+            </div>
+
+            <!-- Review Section (common to both ElevenLabs and Mic) -->
+            <div v-if="phase === 'review'" class="space-y-3 pt-3 border-t border-white/10">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-black uppercase tracking-wider text-yellow-300 flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-yellow-400" />
+                  {{ takeSource === 'elevenlabs' ? 'Проверка сгенерированного дубля' : 'Проверка записи' }}
+                </span>
+                <span class="text-xs font-bold text-white/60">
+                  {{ formatMs(cleanMs) }}
+                </span>
+              </div>
+
+              <div v-if="takeSource === 'elevenlabs' && lastSynthesizedText" class="p-3 rounded-xl bg-black/40 border border-yellow-400/30 text-xs space-y-1">
+                <div class="text-[10px] uppercase font-bold text-yellow-400/70 tracking-wider">Озвученный текст:</div>
+                <div class="text-white text-sm font-medium">«{{ lastSynthesizedText }}»</div>
+              </div>
+
               <div class="grid md:grid-cols-2 gap-3">
                 <div class="p-3 rounded-xl bg-black/30">
                   <div class="flex items-center justify-between gap-2 mb-2">
-                    <div class="text-xs font-black uppercase text-white/50">Как записалось</div>
+                    <div class="text-xs font-black uppercase text-white/50">Исходная волна</div>
                     <div class="flex items-center gap-2">
                       <button v-if="cropCustom" type="button" class="text-[11px] font-bold text-white/50 hover:text-white" :disabled="busy" @click="resetEdges">На всю</button>
                       <div class="text-[11px] font-bold text-yellow-200/80">{{ cropLabel }}</div>
@@ -987,22 +1305,62 @@ onBeforeUnmount(() => {
                     <div class="trim-handle" :style="{ left: `${cropLeftPct}%` }" />
                     <div class="trim-handle" :style="{ left: `${cropRightPct}%` }" />
                   </div>
-                  <p class="text-[11px] text-white/45 mb-2">Потяни жёлтые края. Пауза посередине больше не вырезает всё, что после неё.</p>
+                  <p class="text-[11px] text-white/45 mb-2">Потяни жёлтые края, чтобы укоротить или подрезать паузу.</p>
                   <audio ref="rawAudio" :key="`raw-${takeId}-${bust}`" :src="audioUrl('take', takeId, 'raw')" controls class="w-full" />
                 </div>
+
                 <div class="p-3 rounded-xl bg-black/30 border border-yellow-400/30">
-                  <div class="text-xs font-black uppercase text-yellow-200/80 mb-2">После обработки · {{ formatMs(cleanMs) }}</div>
+                  <div class="text-xs font-black uppercase text-yellow-200/80 mb-2">Слушать результат · {{ formatMs(cleanMs) }}</div>
                   <canvas ref="cleanCanvas" class="w-full h-16 mb-2" />
                   <audio ref="cleanAudio" :key="`clean-${takeId}-${bust}`" :src="audioUrl('take', takeId, 'clean')" controls class="w-full" />
                 </div>
               </div>
+
               <p v-for="warning in warnings" :key="warning" class="text-xs text-amber-200">{{ warning }}</p>
-              <div class="flex flex-wrap gap-2">
-                <button type="button" class="px-4 py-2.5 rounded-xl bg-white/10 font-bold disabled:opacity-50" :disabled="busy" @click="reprocess">Применить обработку</button>
-                <button type="button" class="px-4 py-2.5 rounded-xl bg-yellow-400 text-black font-black disabled:opacity-50" :disabled="busy" @click="saveCurrent">Добавить вариант в игру</button>
-                <button type="button" class="px-4 py-2.5 rounded-xl bg-red-500/80 font-black disabled:opacity-50" :disabled="busy || !micReady" @click="beginCountdown">Ещё раз · 3 2 1</button>
+
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  class="px-5 py-3 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black font-black disabled:opacity-50 transition-all shadow-lg shadow-yellow-400/20"
+                  :disabled="busy"
+                  @click="saveCurrent"
+                >
+                  ✓ Добавить вариант в игру
+                </button>
+
+                <button
+                  v-if="cropCustom"
+                  type="button"
+                  class="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 font-bold disabled:opacity-50"
+                  :disabled="busy"
+                  @click="reprocess"
+                >
+                  Применить обрезку
+                </button>
+
+                <button
+                  v-if="takeSource === 'elevenlabs'"
+                  type="button"
+                  class="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 font-bold disabled:opacity-50 text-white/90"
+                  :disabled="busy"
+                  @click="resetReview"
+                >
+                  Изменить текст / сгенерировать заново
+                </button>
+
+                <button
+                  v-else
+                  type="button"
+                  class="px-4 py-3 rounded-xl bg-red-500/80 font-black disabled:opacity-50"
+                  :disabled="busy || !micReady"
+                  @click="beginCountdown"
+                >
+                  Ещё раз · 3 2 1
+                </button>
               </div>
-              <p class="text-xs text-white/45">Вариант встанет рядом с остальными. Запиши ещё — игра будет чередовать все включённые.</p>
+              <p class="text-xs text-white/45">
+                Каждый добавленный вариант становится равноправным в пуле этой реплики. Ведущий в игре будет случайно выбирать между ними.
+              </p>
             </div>
 
             <div v-if="errorMsg" class="text-sm font-bold text-red-300 bg-red-500/15 py-2 px-3 rounded-lg">{{ errorMsg }}</div>

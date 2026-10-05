@@ -372,11 +372,44 @@ export async function reprocessTake(slot: string, takeId: string, options: Proce
   const sourceName = files.find((file) => file.startsWith(`${takeId}.source`))
   if (!sourceName) fail(404, 'Дубль уже не лежит в студии. Запиши ещё раз.')
   const clean = join(dir, `${takeId}.clean.mp3`)
-  const timing = await captureTiming()
+  const isSynthesized = existsSync(join(dir, `${takeId}.meta.json`))
+  const timing = isSynthesized ? { noiseSec: 0, headSec: 0 } : await captureTiming()
+  const effectiveOptions = isSynthesized ? { ...options, denoise: false, denoiseDb: 0 } : options
   try {
-    return await runPython(pythonArgs(join(dir, sourceName), clean, options, timing, false))
+    return await runPython(pythonArgs(join(dir, sourceName), clean, effectiveOptions, timing, false))
   } catch (error) {
     fail(400, error instanceof Error ? error.message : 'Не удалось обработать запись')
+  }
+}
+
+export async function storeSynthesizedTake(
+  slot: string,
+  bytes: Buffer,
+  meta?: { text?: string; voiceId?: string; modelId?: string },
+): Promise<{ takeId: string; durationMs: number; rawDurationMs: number; warnings: string[] }> {
+  await knownSlot(slot)
+  if (!bytes.byteLength) fail(400, 'Пустая запись')
+  if (bytes.byteLength > MAX_UPLOAD) fail(400, 'Запись больше 32 МБ')
+  const takeId = `t_${Date.now().toString(36)}`
+  const dir = inboxDir(slot)
+  await mkdir(dir, { recursive: true })
+  await clearInbox(slot)
+  const source = join(dir, `${takeId}.source.mp3`)
+  const raw = join(dir, `${takeId}.raw.mp3`)
+  const clean = join(dir, `${takeId}.clean.mp3`)
+  const metaFile = join(dir, `${takeId}.meta.json`)
+  await writeFile(source, bytes)
+  await writeFile(raw, bytes)
+  await writeFile(clean, bytes)
+  if (meta) {
+    await writeFile(metaFile, JSON.stringify({ ...meta, createdAt: new Date().toISOString() }, null, 2), 'utf8')
+  }
+  const durationMs = await probeMs(clean)
+  return {
+    takeId,
+    durationMs,
+    rawDurationMs: durationMs,
+    warnings: [],
   }
 }
 
