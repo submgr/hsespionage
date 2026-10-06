@@ -48,6 +48,11 @@
     "lobby_random": {
       "active": [
         {
+          "id": "v_muvdf28s",
+          "createdAt": "2026-10-05T14:54:29.406Z",
+          "durationMs": 4880
+        },
+        {
           "id": "v_mur4k10m",
           "createdAt": "2026-10-02T15:35:19.849Z",
           "durationMs": 16800
@@ -244,7 +249,9 @@
         }
       ],
       "archived": [],
-      "disabledLegacy": []
+      "disabledLegacy": [
+        "round3_intro.mp3"
+      ]
     },
     "question_slider": {
       "active": [
@@ -385,7 +392,11 @@
         }
       ],
       "archived": [],
-      "disabledLegacy": []
+      "disabledLegacy": [
+        "question_start_3.mp3",
+        "question_start_6.mp3",
+        "question_start_ordering.mp3"
+      ]
     },
     "question_general": {
       "active": [
@@ -506,6 +517,173 @@
         "all_in_1.mp3",
         "all_in_2.mp3",
         "all_in_3.mp3"
+      ]
+    },
+    "game_goodbye": {
+      "active": [
+        {
+          "id": "v_muvdrwty",
+          "createdAt": "2026-10-05T15:04:28.926Z",
+          "durationMs": 17120
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "game_goodbye_1.mp3"
+      ]
+    },
+    "winner_to_scoreboard": {
+      "active": [
+        {
+          "id": "v_muvdwbl2",
+          "createdAt": "2026-10-05T15:07:54.664Z",
+          "durationMs": 8080
+        },
+        {
+          "id": "v_muvdtwqg",
+          "createdAt": "2026-10-05T15:06:02.106Z",
+          "durationMs": 8400
+        },
+        {
+          "id": "v_muvdswz4",
+          "createdAt": "2026-10-05T15:05:15.762Z",
+          "durationMs": 3920
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "winner_to_scoreboard_2.mp3",
+        "winner_to_scoreboard_1.mp3"
+      ]
+    },
+    "winner_shout": {
+      "active": [
+        {
+          "id": "v_muvos5o9",
+          "createdAt": "2026-10-05T20:12:36.155Z",
+          "durationMs": 9840
+        },
+        {
+          "id": "v_muvoprb1",
+          "createdAt": "2026-10-05T20:10:44.224Z",
+          "durationMs": 16640
+        },
+        {
+          "id": "v_muvolrgb",
+          "createdAt": "2026-10-05T20:07:37.790Z",
+          "durationMs": 6720
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "winner_shout_1.mp3",
+        "winner_shout_2.mp3",
+        "winner_shout_3.mp3"
+      ]
+    },
+    "winner_suspense": {
+      "active": [
+        {
+          "id": "v_muvp0kru",
+          "createdAt": "2026-10-05T20:19:08.973Z",
+          "durationMs": 20320
+        },
+        {
+          "id": "v_muvovf9a",
+          "createdAt": "2026-10-05T20:15:08.549Z",
+          "durationMs": 12080
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "winner_suspense_1.mp3"
+      ]
+    },
+    "survey_done": {
+      "active": [
+        {
+          "id": "v_muvp8zh4",
+          "createdAt": "2026-10-05T20:25:41.275Z",
+          "durationMs": 22400
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "survey_done_1.mp3"
+      ]
+    },
+    "survey_intro": {
+      "active": [
+        {
+          "id": "v_muvpldve",
+          "createdAt": "2026-10-05T20:35:19.806Z",
+          "durationMs": 32080
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "survey_waiting": {
+      "active": [
+        {
+          "id": "v_muvppuya",
+          "createdAt": "2026-10-05T20:38:48.564Z",
+          "durationMs": 3280
+        },
+        {
+          "id": "v_muvpp4ep",
+          "createdAt": "2026-10-05T20:38:14.164Z",
+          "durationMs": 6160
+        },
+        {
+          "id": "v_muvpoeqm",
+          "createdAt": "2026-10-05T20:37:40.896Z",
+          "durationMs": 4960
+        },
+        {
+          "id": "v_muvpo1iq",
+          "createdAt": "2026-10-05T20:37:23.764Z",
+          "durationMs": 4720
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "survey_waiting_1.mp3"
+      ]
+    },
+    "times_up": {
+      "active": [
+        {
+          "id": "v_muvpzp39",
+          "createdAt": "2026-10-05T20:46:27.527Z",
+          "durationMs": 4800
+        },
+        {
+          "id": "v_muvpxk2l",
+          "createdAt": "2026-10-05T20:44:47.711Z",
+          "durationMs": 7840
+        },
+        {
+          "id": "v_muvpw38d",
+          "createdAt": "2026-10-05T20:43:39.231Z",
+          "durationMs": 7040
+        },
+        {
+          "id": "v_muvputbb",
+          "createdAt": "2026-10-05T20:42:39.721Z",
+          "durationMs": 7120
+        },
+        {
+          "id": "v_muvpugl0",
+          "createdAt": "2026-10-05T20:42:23.222Z",
+          "durationMs": 4800
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": [
+        "times_up_1.mp3",
+        "times_up_2.mp3",
+        "times_up_3.mp3"
       ]
     }
   }

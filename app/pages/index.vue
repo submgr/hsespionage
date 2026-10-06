@@ -9,6 +9,7 @@ import { gameHasQuestion, useGameFlow } from '~/composables/useGameFlow';
 import HostLobby from '~/components/host/HostLobby.vue';
 import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/ResearchSurveyCard.vue';
 import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
+import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
 import { voicePool } from '~/utils/voiceCues';
 import {

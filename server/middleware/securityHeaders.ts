@@ -1,7 +1,5 @@
-import { SECURITY_HEADERS } from '../utils/securityHeaders'
+import { applySecurityHeaders } from '../utils/securityHeaders'
 
 export default defineEventHandler((event) => {
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-    setHeader(event, name, value)
-  }
+  applySecurityHeaders(event)
 })

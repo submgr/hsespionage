@@ -90,7 +90,12 @@ export default defineEventHandler(async (event) => {
     } catch {
       // Keep default detail
     }
-    throw createError({ statusCode: response.status, statusMessage: detail, data: { message: detail } })
+    // Never forward EL 401/403 as research-password failure — studio UI logs out on 401.
+    const statusCode = response.status === 401 || response.status === 403 ? 502 : response.status
+    if (response.status === 401 || response.status === 403) {
+      detail = `ElevenLabs отклонил API-ключ или доступ (${response.status}): ${detail}`
+    }
+    throw createError({ statusCode, statusMessage: detail, data: { message: detail } })
   }
 
   const arrayBuffer = await response.arrayBuffer()

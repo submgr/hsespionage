@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1134.0",
-    "@dicebear/collection": "^9.2.4",
-    "@dicebear/core": "^9.2.4",
-    "nuxt": "^4.3.1",
+    "@dicebear/collection": "^9.4.3",
+    "@dicebear/core": "^9.4.3",
+    "nuxt": "^4.5.1",
     "qr-scanner": "^1.4.2",
     "qrcode": "^1.5.4",
     "socket.io": "^4.8.3",

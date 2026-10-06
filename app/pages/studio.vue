@@ -166,11 +166,15 @@ const formatDate = (iso: string) => {
 
 function explain(error: unknown): string {
   const err = error as { data?: { message?: string }; statusCode?: number; statusMessage?: string; message?: string }
-  if (err?.statusCode === 401) {
+  const message = err?.data?.message || err?.statusMessage || err?.message || 'Что-то пошло не так'
+  // Only kick to login on our research-auth 401, not on upstream API failures.
+  const looksLikePasswordFail =
+    err?.statusCode === 401 && /парол|password|доступ/i.test(String(message))
+  if (looksLikePasswordFail) {
     isAuthenticated.value = false
     return 'Неверный пароль'
   }
-  return err?.data?.message || err?.statusMessage || err?.message || 'Что-то пошло не так'
+  return message
 }
 
 const poolCount = (slot: SoundSlot) => slot.legacy.filter((line) => line.enabled).length + slot.variations.length

@@ -1,19 +1,12 @@
-import { SECURITY_HEADERS } from '../utils/securityHeaders'
-
-function applySecurityHeaders(event: Parameters<typeof setHeader>[0]) {
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-    setHeader(event, name, value)
-  }
-}
+import { applySecurityHeaders } from '../utils/securityHeaders'
 
 export default defineNitroPlugin((nitroApp) => {
-  nitroApp.hooks.hook('beforeResponse', (event) => {
+  // Early path for normal API/pages; routeRules also set the same headers.
+  nitroApp.hooks.hook('request', (event) => {
     applySecurityHeaders(event)
   })
+  // Cover Nuxt SSR render path where headers may be finalized later.
   nitroApp.hooks.hook('render:response', (_response, { event }) => {
     applySecurityHeaders(event)
-  })
-  nitroApp.hooks.hook('error', (_error, { event }) => {
-    if (event) applySecurityHeaders(event)
   })
 })

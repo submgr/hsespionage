@@ -17,6 +17,7 @@
   },
   "lobby_random": {
     "extra": [
+      "/audio/voice/studio/lobby_random/v_muvdf28s.mp3",
       "/audio/voice/studio/lobby_random/v_mur4k10m.mp3",
       "/audio/voice/studio/lobby_random/v_mur4b93q.mp3",
       "/audio/voice/studio/lobby_random/v_mur48pi5.mp3",
@@ -101,7 +102,9 @@
     "extra": [
       "/audio/voice/studio/round3_intro/v_mur62i3g.mp3"
     ],
-    "disabledLegacy": []
+    "disabledLegacy": [
+      "round3_intro.mp3"
+    ]
   },
   "question_slider": {
     "extra": [
@@ -147,7 +150,11 @@
       "/audio/voice/studio/question_ordering/v_mur6jvoa.mp3",
       "/audio/voice/studio/question_ordering/v_mur6jln5.mp3"
     ],
-    "disabledLegacy": []
+    "disabledLegacy": [
+      "question_start_3.mp3",
+      "question_start_6.mp3",
+      "question_start_ordering.mp3"
+    ]
   },
   "question_general": {
     "extra": [
@@ -193,6 +200,85 @@
       "all_in_1.mp3",
       "all_in_2.mp3",
       "all_in_3.mp3"
+    ]
+  },
+  "times_up": {
+    "extra": [
+      "/audio/voice/studio/times_up/v_muvpzp39.mp3",
+      "/audio/voice/studio/times_up/v_muvpxk2l.mp3",
+      "/audio/voice/studio/times_up/v_muvpw38d.mp3",
+      "/audio/voice/studio/times_up/v_muvputbb.mp3",
+      "/audio/voice/studio/times_up/v_muvpugl0.mp3"
+    ],
+    "disabledLegacy": [
+      "times_up_1.mp3",
+      "times_up_2.mp3",
+      "times_up_3.mp3"
+    ]
+  },
+  "survey_intro": {
+    "extra": [
+      "/audio/voice/studio/survey_intro/v_muvpldve.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "survey_waiting": {
+    "extra": [
+      "/audio/voice/studio/survey_waiting/v_muvppuya.mp3",
+      "/audio/voice/studio/survey_waiting/v_muvpp4ep.mp3",
+      "/audio/voice/studio/survey_waiting/v_muvpoeqm.mp3",
+      "/audio/voice/studio/survey_waiting/v_muvpo1iq.mp3"
+    ],
+    "disabledLegacy": [
+      "survey_waiting_1.mp3"
+    ]
+  },
+  "survey_done": {
+    "extra": [
+      "/audio/voice/studio/survey_done/v_muvp8zh4.mp3"
+    ],
+    "disabledLegacy": [
+      "survey_done_1.mp3"
+    ]
+  },
+  "winner_suspense": {
+    "extra": [
+      "/audio/voice/studio/winner_suspense/v_muvp0kru.mp3",
+      "/audio/voice/studio/winner_suspense/v_muvovf9a.mp3"
+    ],
+    "disabledLegacy": [
+      "winner_suspense_1.mp3"
+    ]
+  },
+  "winner_shout": {
+    "extra": [
+      "/audio/voice/studio/winner_shout/v_muvos5o9.mp3",
+      "/audio/voice/studio/winner_shout/v_muvoprb1.mp3",
+      "/audio/voice/studio/winner_shout/v_muvolrgb.mp3"
+    ],
+    "disabledLegacy": [
+      "winner_shout_1.mp3",
+      "winner_shout_2.mp3",
+      "winner_shout_3.mp3"
+    ]
+  },
+  "winner_to_scoreboard": {
+    "extra": [
+      "/audio/voice/studio/winner_to_scoreboard/v_muvdwbl2.mp3",
+      "/audio/voice/studio/winner_to_scoreboard/v_muvdtwqg.mp3",
+      "/audio/voice/studio/winner_to_scoreboard/v_muvdswz4.mp3"
+    ],
+    "disabledLegacy": [
+      "winner_to_scoreboard_2.mp3",
+      "winner_to_scoreboard_1.mp3"
+    ]
+  },
+  "game_goodbye": {
+    "extra": [
+      "/audio/voice/studio/game_goodbye/v_muvdrwty.mp3"
+    ],
+    "disabledLegacy": [
+      "game_goodbye_1.mp3"
     ]
   }
 }

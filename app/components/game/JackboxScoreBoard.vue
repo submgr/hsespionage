@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import type { Player } from '~/server/utils/gameState';
 import PlayerGameAvatar from '~/components/player/GameAvatar.vue';
+import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
 import { synthFanfare, synthChime } from '~/utils/soundSynthesizer';
 

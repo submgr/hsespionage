@@ -2,6 +2,7 @@
 import QRCode from 'qrcode';
 import type { Player } from '~~/server/utils/gameState';
 import { joinHostLabel, joinPageUrl } from '~/utils/joinLink';
+import ScrollingName from '~/components/player/ScrollingName.vue';
 
 const props = defineProps<{
   roomCode: string;
