@@ -315,7 +315,7 @@ watch(joinUrl, async (url) => {
   padding: 8px 4px 7px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   justify-content: flex-end;
   gap: 4px;
   box-shadow: 0 8px 18px rgba(0, 8, 30, 0.28);
@@ -323,7 +323,8 @@ watch(joinUrl, async (url) => {
   cursor: pointer;
   user-select: none;
   font: inherit;
-  color: inherit;
+  color: #0c234a;
+  overflow: hidden;
 }
 
 .hl-player-card:hover {
@@ -336,6 +337,7 @@ watch(joinUrl, async (url) => {
 
 .hl-player-avatar {
   flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -343,17 +345,34 @@ watch(joinUrl, async (url) => {
   overflow: hidden;
 }
 
+.hl-player-avatar :deep(canvas),
+.hl-player-avatar :deep(img) {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
 .hl-player-name {
-  flex: none;
+  display: block;
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 1;
   width: 100%;
   min-width: 0;
+  min-height: 1.15em;
   font-size: 12px;
   font-weight: 900;
+  line-height: 1.15;
   color: #0c234a;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   text-align: center;
   max-width: 100%;
+}
+
+.hl-player-name :deep(.scrolling-name),
+.hl-player-name :deep(.scrolling-name-track) {
+  color: #0c234a;
 }
 
 /* 5. Bottom Action Bar: Hexagonal shape with pointed ends */
