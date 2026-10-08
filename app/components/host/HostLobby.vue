@@ -344,13 +344,15 @@ watch(joinUrl, async (url) => {
   pointer-events: none;
 }
 
-.hl-player-avatar :deep(.avatar-frame),
+.hl-player-avatar :deep(.avatar-frame) {
+  max-width: 100%;
+  max-height: 100%;
+}
+
 .hl-player-avatar :deep(canvas),
 .hl-player-avatar :deep(img) {
   max-width: 100%;
   max-height: 100%;
-  width: auto !important;
-  height: auto !important;
   object-fit: contain;
 }
 

@@ -124,6 +124,8 @@ onMounted(() => { void paint(); });
   flex: none;
   overflow: hidden;
   line-height: 0;
+  /* Keep the bitmap out of flex min-content sizing without collapsing the box. */
+  contain: layout paint;
 }
 
 .avatar-composer {
