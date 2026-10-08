@@ -23,8 +23,8 @@ logs
 .env.*
 !.env.example
 
-# Local research logs & sessions
-data/
+# Local research logs & sessions (repo root only — do not ignore server/data/)
+/data/
 *.jsonl
 
 # Raw browser captures and the local studio worker. Kept mp3 variants stay.
