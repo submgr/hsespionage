@@ -13,7 +13,7 @@ export function loadVoiceCues(force = false): Promise<void> {
     manifest = null
   }
   if (!loading) {
-    loading = fetch('/audio/voice/studio/manifest.json', { cache: 'no-store' })
+    loading = fetch(`/audio/voice/studio/manifest.json?t=${Date.now()}`, { cache: 'no-store' })
       .then((response) => (response.ok ? response.json() : {}))
       .then((data) => {
         manifest = data && typeof data === 'object' && !Array.isArray(data) ? data : {}
@@ -25,12 +25,11 @@ export function loadVoiceCues(force = false): Promise<void> {
   return loading
 }
 
-/**
- * Studio takes that are still on, plus legacy lines that were not switched off.
- * Never falls back to a disabled legacy-only pool — if everything is off, return [].
- */
-export function voicePool(scenario: string, legacy: string[]): string[] {
-  const entry = manifest?.[scenario]
+function buildPool(scenario: string, legacy: string[]): string[] {
+  // Manifest still loading — never leak disabled legacy into the live pool.
+  if (manifest === null) return []
+  const entry = manifest[scenario]
+  // Slot unknown to studio → keep hardcoded legacy as a last-resort fallback.
   if (!entry) return legacy
   const disabled = new Set(entry.disabledLegacy || [])
   const base = legacy.filter((file) => !disabled.has(file))
@@ -38,4 +37,19 @@ export function voicePool(scenario: string, legacy: string[]): string[] {
     ? entry.extra.filter((file) => typeof file === 'string' && file.startsWith('/audio/voice/studio/'))
     : []
   return [...base, ...extra]
+}
+
+/**
+ * Sync snapshot. Prefer `voicePoolAsync` before playback so disabled legacy
+ * cannot win the race against the studio manifest fetch.
+ */
+export function voicePool(scenario: string, legacy: string[]): string[] {
+  if (manifest === null) void loadVoiceCues()
+  return buildPool(scenario, legacy)
+}
+
+/** Wait for the studio manifest, then return the filtered pool. */
+export async function voicePoolAsync(scenario: string, legacy: string[]): Promise<string[]> {
+  await loadVoiceCues()
+  return buildPool(scenario, legacy)
 }

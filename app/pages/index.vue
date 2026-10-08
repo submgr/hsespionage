@@ -11,7 +11,7 @@ import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/Rese
 import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
-import { voicePool } from '~/utils/voiceCues';
+import { voicePoolAsync } from '~/utils/voiceCues';
 import {
   synthTap,
   synthChime,
@@ -559,8 +559,9 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   try {
     // PART 1 ONLY FOR DEMO (per request: "do that for first pt only for demo")
     gameIntroPart.value = 1;
-    const introPool = voicePool('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
+    const introPool = await voicePoolAsync('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
     const introSrc = introPool[Math.floor(Math.random() * introPool.length)] || introPool[0];
+    if (!introSrc) return;
     await playIntroAudioPart(introSrc, 33000, isCurrent);
     if (!isCurrent()) return;
   } finally {
@@ -1188,15 +1189,16 @@ function triggerOnJoinVoice() {
   // Small natural delay so it plays right after the join chime
   if (onJoinDelayTimer) clearTimeout(onJoinDelayTimer);
   onJoinDelayTimer = setTimeout(() => {
-    const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_onjoin', LOBBY_ONJOIN_FILES), onJoinBag);
-    onJoinBag = updatedBag;
-    if (!track) {
+    void (async () => {
+      const { track, updatedBag } = getNextVoiceTrack(await voicePoolAsync('lobby_onjoin', LOBBY_ONJOIN_FILES), onJoinBag);
+      onJoinBag = updatedBag;
+      if (!track) {
+        scheduleNextLobbyVoice();
+        return;
+      }
+      await playHostVoice(track);
       scheduleNextLobbyVoice();
-      return;
-    }
-    void playHostVoice(track).then(() => {
-      scheduleNextLobbyVoice();
-    });
+    })();
   }, 450);
 }
 
@@ -1220,15 +1222,16 @@ function scheduleNextLobbyVoice() {
       return;
     }
 
-    const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_random', LOBBY_RANDOM_FILES), randomLobbyBag);
-    randomLobbyBag = updatedBag;
-    if (!track) {
+    void (async () => {
+      const { track, updatedBag } = getNextVoiceTrack(await voicePoolAsync('lobby_random', LOBBY_RANDOM_FILES), randomLobbyBag);
+      randomLobbyBag = updatedBag;
+      if (!track) {
+        scheduleNextLobbyVoice();
+        return;
+      }
+      await playHostVoice(track);
       scheduleNextLobbyVoice();
-      return;
-    }
-    void playHostVoice(track).then(() => {
-      scheduleNextLobbyVoice();
-    });
+    })();
   }, delayMs);
 }
 
