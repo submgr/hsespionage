@@ -23,7 +23,8 @@ const VOICE_STALL_FALLBACK_MS = 90000;
 const sharedIsPlaying = ref(false);
 const sharedCurrentFile = ref<string | null>(null);
 
-const pickRandom = <T>(arr: T[]): T => {
+const pickRandom = <T>(arr: T[]): T | undefined => {
+  if (!arr.length) return undefined;
   return arr[Math.floor(Math.random() * arr.length)];
 };
 
@@ -53,14 +54,14 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
    * alive and the next line — round 1 intro, right after countdown_go — played silently.
    */
   const playVoice = (
-    filename: string,
+    filename: string | undefined,
     options: {
       volume?: number;
       onDuck?: (ducking: boolean) => void;
     } = {}
   ): Promise<VoicePlaybackResult> => {
-    if (hostOptions.isMuted?.()) {
-      return Promise.resolve({ file: filename, durationMs: 0 });
+    if (!filename || hostOptions.isMuted?.()) {
+      return Promise.resolve({ file: filename || '', durationMs: 0 });
     }
 
     const playback = new Promise<VoicePlaybackResult>((resolve) => {

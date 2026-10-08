@@ -1105,12 +1105,11 @@ let onJoinDelayTimer: ReturnType<typeof setTimeout> | null = null;
 let onJoinBag: string[] = [];
 let randomLobbyBag: string[] = [];
 
-function getNextVoiceTrack(pool: string[], bag: string[]): { track: string; updatedBag: string[] } {
-  if (bag.length === 0) {
-    bag = [...pool].sort(() => Math.random() - 0.5);
-  }
-  const track = bag.pop() || pool[0];
-  return { track, updatedBag: bag };
+function getNextVoiceTrack(pool: string[], bag: string[]): { track: string | null; updatedBag: string[] } {
+  if (!pool.length) return { track: null, updatedBag: [] };
+  const nextBag = bag.length ? bag : [...pool].sort(() => Math.random() - 0.5);
+  const track = nextBag.pop() || pool[0] || null;
+  return { track, updatedBag: nextBag };
 }
 
 function stopHostVoice() {
@@ -1191,6 +1190,10 @@ function triggerOnJoinVoice() {
   onJoinDelayTimer = setTimeout(() => {
     const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_onjoin', LOBBY_ONJOIN_FILES), onJoinBag);
     onJoinBag = updatedBag;
+    if (!track) {
+      scheduleNextLobbyVoice();
+      return;
+    }
     void playHostVoice(track).then(() => {
       scheduleNextLobbyVoice();
     });
@@ -1219,6 +1222,10 @@ function scheduleNextLobbyVoice() {
 
     const { track, updatedBag } = getNextVoiceTrack(voicePool('lobby_random', LOBBY_RANDOM_FILES), randomLobbyBag);
     randomLobbyBag = updatedBag;
+    if (!track) {
+      scheduleNextLobbyVoice();
+      return;
+    }
     void playHostVoice(track).then(() => {
       scheduleNextLobbyVoice();
     });

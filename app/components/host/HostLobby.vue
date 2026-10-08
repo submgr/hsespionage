@@ -2,7 +2,6 @@
 import QRCode from 'qrcode';
 import type { Player } from '~~/server/utils/gameState';
 import { joinHostLabel, joinPageUrl } from '~/utils/joinLink';
-import ScrollingName from '~/components/player/ScrollingName.vue';
 
 const props = defineProps<{
   roomCode: string;
@@ -99,19 +98,17 @@ watch(joinUrl, async (url) => {
           :key="player.id"
           type="button"
           class="hl-player-card"
-          :title="`Сменить имя: ${player.name}`"
+          :title="`Сменить имя: ${player.name || 'Агент'}`"
           @click="onPlayerClick(player.id)"
         >
-          <div class="hl-player-avatar">
+          <div class="hl-player-avatar" aria-hidden="true">
             <PlayerGameAvatar
               :avatar="player.avatar"
-              :alt="player.name"
+              :alt="player.name || 'Агент'"
               :size="64"
             />
           </div>
-          <span class="hl-player-name">
-            <ScrollingName :name="player.name" />
-          </span>
+          <span class="hl-player-name">{{ player.name || 'Агент' }}</span>
         </button>
 
       </div>
@@ -306,18 +303,15 @@ watch(joinUrl, async (url) => {
 }
 
 .hl-player-card {
+  --hl-name-h: 18px;
+  position: relative;
   flex: 0 0 calc((100% - 32px) / 5);
   min-width: 68px;
   height: 108px;
   background: #ffffff;
   border: 0;
   border-radius: 16px 16px 22px 22px;
-  padding: 8px 4px 7px;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-end;
-  gap: 4px;
+  padding: 0;
   box-shadow: 0 8px 18px rgba(0, 8, 30, 0.28);
   box-sizing: border-box;
   cursor: pointer;
@@ -325,6 +319,8 @@ watch(joinUrl, async (url) => {
   font: inherit;
   color: #0c234a;
   overflow: hidden;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 .hl-player-card:hover {
@@ -336,43 +332,48 @@ watch(joinUrl, async (url) => {
 }
 
 .hl-player-avatar {
-  flex: 1 1 auto;
-  min-height: 0;
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 6px;
+  bottom: calc(var(--hl-name-h) + 8px);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
   overflow: hidden;
+  pointer-events: none;
 }
 
+.hl-player-avatar :deep(.avatar-frame),
 .hl-player-avatar :deep(canvas),
 .hl-player-avatar :deep(img) {
   max-width: 100%;
   max-height: 100%;
+  width: auto !important;
+  height: auto !important;
   object-fit: contain;
 }
 
 .hl-player-name {
-  display: block;
-  flex: 0 0 auto;
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  min-width: 0;
-  min-height: 1.15em;
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 6px;
+  z-index: 2;
+  height: var(--hl-name-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   font-weight: 900;
-  line-height: 1.15;
+  line-height: 1;
   color: #0c234a;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   text-align: center;
-  max-width: 100%;
-}
-
-.hl-player-name :deep(.scrolling-name),
-.hl-player-name :deep(.scrolling-name-track) {
-  color: #0c234a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 5. Bottom Action Bar: Hexagonal shape with pointed ends */

@@ -104,18 +104,34 @@ onMounted(() => { void paint(); });
 </script>
 
 <template>
-  <canvas
-    ref="canvasRef"
-    class="avatar-composer"
-    :width="manifest.canvas.width"
-    :height="manifest.canvas.height"
+  <div
+    class="avatar-frame"
     :style="{ width: `${size}px`, height: `${size}px` }"
-  />
+  >
+    <canvas
+      ref="canvasRef"
+      class="avatar-composer"
+      :width="manifest.canvas.width"
+      :height="manifest.canvas.height"
+    />
+  </div>
 </template>
 
 <style scoped>
-.avatar-composer {
+.avatar-frame {
+  position: relative;
   display: block;
+  flex: none;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.avatar-composer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   image-rendering: auto;
 }
 </style>
