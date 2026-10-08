@@ -120,31 +120,68 @@ const clearSession = () => {
   }
 };
 
+const prefillFromSession = (session: { roomCode: string; playerName?: string; avatar?: string; isHost: boolean } | null) => {
+  if (!session) return;
+  if (session.roomCode) roomInput.value = session.roomCode;
+  if (session.playerName) name.value = session.playerName;
+};
+
+let reconnectWatchdog: ReturnType<typeof setTimeout> | null = null;
+const clearReconnectWatchdog = () => {
+  if (reconnectWatchdog) {
+    clearTimeout(reconnectWatchdog);
+    reconnectWatchdog = null;
+  }
+};
+const armReconnectWatchdog = () => {
+  clearReconnectWatchdog();
+  reconnectWatchdog = setTimeout(() => {
+    if (!isReconnecting.value || game.value) return;
+    isReconnecting.value = false;
+    reconnectErrorMsg.value = 'Не удалось переподключиться — нажми вкладку ещё раз';
+  }, 8000);
+};
+
+const emitSessionReconnect = (session: { roomCode: string; playerName?: string; isHost: boolean }) => {
+  if (session.isHost) {
+    socket.emit('reconnect-host', { roomCode: session.roomCode });
+    armReconnectWatchdog();
+    return;
+  }
+  if (!session.playerName) {
+    isReconnecting.value = false;
+    clearReconnectWatchdog();
+    reconnectErrorMsg.value = 'Нет сохранённого имени — введи его и нажми «Начать»';
+    prefillFromSession(session);
+    return;
+  }
+  socket.emit('reconnect-player', {
+    roomCode: session.roomCode,
+    playerName: session.playerName,
+  });
+  armReconnectWatchdog();
+};
+
 const triggerManualReconnect = () => {
   if (!savedSession.value) return;
   reconnectErrorMsg.value = '';
   isReconnecting.value = true;
-  
+  prefillFromSession(savedSession.value);
+
   if (!socket.connected) {
     socket.connect();
   }
-  
+
   const session = savedSession.value;
   console.log('[Client] Manual reconnect requested:', session);
-  
-  if (session.isHost) {
-    socket.emit('reconnect-host', { roomCode: session.roomCode });
-  } else {
-    socket.emit('reconnect-player', { 
-      roomCode: session.roomCode, 
-      playerName: session.playerName 
-    });
-  }
+  emitSessionReconnect(session);
 };
 
 const discardSavedSession = () => {
+  clearReconnectWatchdog();
   clearSession();
   reconnectErrorMsg.value = '';
+  isReconnecting.value = false;
 };
 
 const nameInputRef = ref<HTMLInputElement | null>(null);
@@ -155,6 +192,7 @@ const focusRoomInput = () => {
 };
 
 const dismissStaleSession = (message?: string) => {
+  clearReconnectWatchdog();
   clearSession();
   isReconnecting.value = false;
   reconnectErrorMsg.value = '';
@@ -552,18 +590,37 @@ const playIntroAudioPart = (src: string, maxDurationMs: number, isCurrent: () =>
   });
 };
 
+const pickIntroSrc = async (scenario: string, legacy: string[]) => {
+  const pool = await voicePoolAsync(scenario, legacy);
+  if (!pool.length) return undefined;
+  return pool[Math.floor(Math.random() * pool.length)] || pool[0];
+};
+
 const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   stopHostVoice();
   gameIntroPart.value = 1;
 
   try {
-    // PART 1 ONLY FOR DEMO (per request: "do that for first pt only for demo")
     gameIntroPart.value = 1;
-    const introPool = await voicePoolAsync('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
-    const introSrc = introPool[Math.floor(Math.random() * introPool.length)] || introPool[0];
-    if (!introSrc) return;
-    await playIntroAudioPart(introSrc, 33000, isCurrent);
-    if (!isCurrent()) return;
+    const abstractSrc = await pickIntroSrc('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
+    if (abstractSrc) {
+      await playIntroAudioPart(abstractSrc, 33000, isCurrent);
+      if (!isCurrent()) return;
+    }
+
+    gameIntroPart.value = 2;
+    const howtoSrc = await pickIntroSrc('intro_howto', ['/audio/voice/intro/Intro_HowToPlay_p2.mp3']);
+    if (howtoSrc) {
+      await playIntroAudioPart(howtoSrc, 45000, isCurrent);
+      if (!isCurrent()) return;
+    }
+
+    gameIntroPart.value = 3;
+    const letsSrc = await pickIntroSrc('intro_letsstart', ['/audio/voice/intro/Intro_LetsStart_p3.mp3']);
+    if (letsSrc) {
+      await playIntroAudioPart(letsSrc, 20000, isCurrent);
+      if (!isCurrent()) return;
+    }
   } finally {
     stopGameIntroAudio();
     gameIntroResolve = null;
@@ -1782,7 +1839,28 @@ onMounted(() => {
     clearSession();
   } else {
     savedSession.value = loadSession();
+    prefillFromSession(savedSession.value);
   }
+
+  const applyReconnectGame = (gameData: GameState, playerId?: string) => {
+    game.value = gameData;
+    timer.value = gameData.timer;
+    flow.syncFromServer(gameData);
+
+    if (gameData.status === 'PLAYING') {
+      timerVisible.value = true;
+      if (playerId) {
+        hasGuessed.value = gameData.answers[playerId] !== undefined;
+      }
+    } else if (gameData.status === 'ROUND_RESULTS') {
+      resultsRevealReady.value = true;
+      hlRevealPhase.value = 'winner';
+      orderRevealIndex.value = 2;
+    } else if (gameData.status === 'ROUND_INTRO' && isHostMode.value) {
+      // Skip cinematic; ask the server for the live question if we're still in intro.
+      requestStartRoundQuestions();
+    }
+  };
 
   const trySessionRecovery = () => {
     if (previewActive.value) return;
@@ -1798,38 +1876,28 @@ onMounted(() => {
       return;
     }
 
-    // Two cases share this path:
-    //  1) fresh page load with a saved session (game.value is null) → full restore with overlay;
-    //  2) the socket dropped mid-game (phone screen lock, Wi-Fi hiccup) and auto-reconnected with a NEW
-    //     socket id. The server only knows the old id and the new socket isn't in the room, so without
-    //     re-registering this device would silently stop receiving updates and stay stuck on the last
-    //     screen (e.g. players never got the survey). Always re-register.
+    // Mid-game socket drop: always re-register with the new socket id.
+    // Fresh landing with a saved session: keep the reconnect tab visible and only
+    // auto-retry once the user is back online — do not wipe the session on failure.
     const midGame = !!game.value;
     savedSession.value = session;
+    prefillFromSession(session);
     if (!midGame) {
       isReconnecting.value = true;
       currentPlayerId.value = socket.id || '';
     }
     reconnectErrorMsg.value = '';
     console.log(`[Client] ${midGame ? 'Re-registering after reconnect' : 'Attempting reconnect'}:`, session);
-    
-    if (session.isHost) {
-      socket.emit('reconnect-host', { roomCode: session.roomCode });
-    } else {
-      socket.emit('reconnect-player', { 
-        roomCode: session.roomCode, 
-        playerName: session.playerName 
-      });
-    }
+    emitSessionReconnect(session);
   };
   
   const existingSession = savedSession.value || loadSession();
 
-  // If socket already connected (e.g., navigating from /create), recover immediately
+  // Mid-game: recover as soon as the socket is up. Landing: connect so the tab can retry,
+  // but the session stays until the user discards it or the room is truly gone.
   if (socket.connected) {
     trySessionRecovery();
   } else if (existingSession) {
-    // Only auto-connect when we have a saved session to restore
     socket.connect();
   }
   
@@ -1845,41 +1913,22 @@ onMounted(() => {
       return;
     }
     console.log('[Client] Player reconnected successfully!', player);
+    clearReconnectWatchdog();
     isReconnecting.value = false;
     reconnectErrorMsg.value = '';
     isHostMode.value = false;
-    game.value = gameData;
     currentPlayerId.value = player.id;
     name.value = player.name;
+    saveSession({
+      roomCode: gameData.roomCode,
+      playerName: player.name,
+      avatar: player.avatar,
+      isHost: false,
+    });
     if (avatarManifest.value && player.avatar) {
       kitSelection.value = decodeAvatarSelection(player.avatar, avatarManifest.value);
     }
-    
-    // Restore game state based on current status
-    if (gameData.status === 'PLAYING') {
-      const myGuess = gameData.answers[player.id];
-      hasGuessed.value = myGuess !== undefined;
-      flow.go('question');
-      timerVisible.value = true;
-    } else if (gameData.status === 'ROUND_INTRO') {
-      // Run the real sequence so the device follows through to the question once the server
-      // switches to PLAYING (a bare go('round_intro') would leave it stuck on the intro card).
-      void flow.playSequence('nextRound', canEnterQuestion);
-    } else if (gameData.status === 'ROUND_RESULTS') {
-      flow.go('results');
-      resultsRevealReady.value = true;
-      hlRevealPhase.value = 'winner';
-      orderRevealIndex.value = 2;
-    } else if (gameData.status === 'ROUND_LEADERBOARD') {
-      flow.go('round_leaderboard');
-    } else if (gameData.status === 'SURVEY') {
-      flow.go('survey');
-    } else if (gameData.status === 'GAME_OVER') {
-      flow.go('game_over');
-    } else {
-      flow.go('lobby');
-    }
-    
+    applyReconnectGame(gameData, player.id);
     startMusic();
   });
 
@@ -1890,17 +1939,30 @@ onMounted(() => {
       return;
     }
     console.log('[Client] Host reconnected successfully!', gameData.roomCode);
+    clearReconnectWatchdog();
     isHostMode.value = true;
     isReconnecting.value = false;
     reconnectErrorMsg.value = '';
-    game.value = gameData;
+    saveSession({ roomCode: gameData.roomCode, isHost: true });
+    applyReconnectGame(gameData);
     startMusic();
   });
 
   socket.on('reconnect-failed', (msg) => {
     console.log('[Client] Reconnect failed:', msg);
     const text = typeof msg === 'string' ? msg : 'Комната не найдена или игра завершена';
-    dismissStaleSession(text);
+    clearReconnectWatchdog();
+    isReconnecting.value = false;
+    // Keep the session so the reconnect tab stays available after reload / brief outages.
+    // Only wipe when the match is permanently over.
+    if (/завершен/i.test(text)) {
+      dismissStaleSession(text);
+      return;
+    }
+    prefillFromSession(savedSession.value || loadSession());
+    reconnectErrorMsg.value = text;
+    errorMsg.value = text;
+    setTimeout(() => { errorMsg.value = ''; }, 3500);
   });
 
   // Handle host reconnect (via host-mode + update-game)
@@ -1990,6 +2052,7 @@ onMounted(() => {
 
 // Cleanup socket listeners on unmount to prevent stacking when navigating between pages
 onUnmounted(() => {
+  clearReconnectWatchdog();
   stopRoundSlideCycle();
   stopStartQuestionsRetry();
   bindDebugRuntime(null);
@@ -2700,19 +2763,29 @@ const formatPlayerAnswer = (playerId: string) => {
           class="home-landing w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0"
         >
           <div class="home-sheet-stack">
-            <button
-              v-if="savedSession"
-              type="button"
-              :disabled="isReconnecting"
-              class="home-reconnect-tab"
-              @click="triggerManualReconnect"
-            >
-              <span class="home-reconnect-tab-dot" aria-hidden="true"></span>
-              <span class="home-reconnect-tab-label">
-                {{ isReconnecting ? 'Подключение…' : 'Переподключиться' }}
-              </span>
-              <span class="home-reconnect-tab-code">{{ savedSession.roomCode }}</span>
-            </button>
+            <div v-if="savedSession" class="home-reconnect-wrap">
+              <button
+                type="button"
+                :disabled="isReconnecting"
+                class="home-reconnect-tab"
+                @click="triggerManualReconnect"
+              >
+                <span class="home-reconnect-tab-dot" aria-hidden="true"></span>
+                <span class="home-reconnect-tab-label">
+                  {{ isReconnecting ? 'Подключение…' : 'Переподключиться' }}
+                </span>
+                <span class="home-reconnect-tab-code">{{ savedSession.roomCode }}</span>
+              </button>
+              <button
+                type="button"
+                class="home-reconnect-dismiss"
+                :disabled="isReconnecting"
+                @click="discardSavedSession"
+              >
+                Скрыть
+              </button>
+              <p v-if="reconnectErrorMsg" class="home-reconnect-error">{{ reconnectErrorMsg }}</p>
+            </div>
 
             <div class="home-sheet">
             <h1 class="home-title">Присоединиться к игре</h1>
@@ -3097,11 +3170,12 @@ const formatPlayerAnswer = (playerId: string) => {
             <!-- Bottom Indicator Dots -->
             <div class="w-full max-w-md pb-6 px-4 z-30 flex items-center justify-center gap-3">
               <div
-                v-for="p in [1]"
+                v-for="p in [1, 2, 3]"
                 :key="p"
-                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all bg-yellow-400 text-black border-yellow-300 font-black scale-105"
+                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all"
+                :class="gameIntroPart === p ? 'bg-yellow-400 text-black border-yellow-300 font-black scale-105' : 'bg-black/40 text-white/60 border-white/10 font-bold'"
               >
-                <span class="text-xs">ИНСТРУКТАЖ</span>
+                <span class="text-xs">{{ p === 1 ? 'О ИГРЕ' : p === 2 ? 'КАК ИГРАТЬ' : 'СТАРТ' }}</span>
               </div>
             </div>
 
@@ -4484,6 +4558,14 @@ body {
   flex-direction: column;
 }
 
+.home-reconnect-wrap {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 .home-reconnect-tab {
   position: relative;
   z-index: 0;
@@ -4504,6 +4586,37 @@ body {
   box-shadow: 0 -4px 18px rgba(22, 56, 92, 0.08);
   cursor: pointer;
   transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.home-reconnect-dismiss {
+  position: absolute;
+  top: 8px;
+  right: 22px;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  color: rgba(22, 56, 92, 0.55);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.home-reconnect-dismiss:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.home-reconnect-error {
+  position: relative;
+  z-index: 1;
+  margin: -6px 18px 8px;
+  padding: 0;
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.3;
 }
 
 .home-reconnect-tab:hover:not(:disabled) {

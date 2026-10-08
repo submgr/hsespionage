@@ -84,6 +84,8 @@ export function useGameFlow(hooks: {
 }) {
   const scene = ref<GameScene>('lobby');
   let gen = 0;
+  /** After reconnect we jump to a beat without a running sequence; the next phase change must advance the UI. */
+  let catchUp = false;
 
   const isCurrent = (token: number) => token === gen;
 
@@ -191,14 +193,17 @@ export function useGameFlow(hooks: {
     }
 
     if (from === 'LOBBY' && to === 'ROUND_INTRO') {
+      catchUp = false;
       void playSequence('openRound', canEnterQuestion);
       return;
     }
     if ((from === 'ROUND_RESULTS' || from === 'ROUND_LEADERBOARD') && to === 'ROUND_INTRO') {
+      catchUp = false;
       void playSequence('nextRound', canEnterQuestion);
       return;
     }
     if (from === 'ROUND_RESULTS' && to === 'PLAYING') {
+      catchUp = false;
       void playSequence('nextQuestion', canEnterQuestion);
       return;
     }
@@ -209,18 +214,67 @@ export function useGameFlow(hooks: {
       prev.currentQuestionInRound !== next.currentQuestionInRound &&
       scene.value === 'question'
     ) {
+      catchUp = false;
       void playSequence('nextQuestion', canEnterQuestion);
       return;
     }
 
-    // Safety: in-game but client still on lobby (missed the start packet).
+    if (from === 'ROUND_INTRO' && to === 'PLAYING') {
+      if (catchUp) {
+        catchUp = false;
+        go('question');
+        hooks.onEnterQuestion?.();
+        return;
+      }
+      // Active openRound/nextRound is waiting on canEnterQuestion — let it finish.
+      return;
+    }
+
+    // Safety: client is behind the server (reconnect / missed packet).
+    // Never replay openRound (countdown) here — that desyncs mid-match joins.
     if (to === 'ROUND_INTRO' && scene.value === 'lobby') {
-      void playSequence('openRound', canEnterQuestion);
+      catchUp = true;
+      go('round_intro');
+      return;
     }
     if (to === 'PLAYING' && scene.value === 'lobby') {
-      void playSequence('nextQuestion', canEnterQuestion);
+      catchUp = false;
+      go('question');
+      hooks.onEnterQuestion?.();
     }
   };
 
-  return { scene, go, cancel, playSequence, applyServerPhase };
+  /** Jump to the live server beat without cinematic replay (reconnect / catch-up). */
+  const syncFromServer = (game: GameState) => {
+    cancel();
+    catchUp = game.status === 'ROUND_INTRO' || game.status === 'PLAYING';
+    switch (game.status) {
+      case 'PLAYING':
+        scene.value = 'question';
+        hooks.onEnterQuestion?.();
+        break;
+      case 'ROUND_INTRO':
+        scene.value = 'round_intro';
+        break;
+      case 'ROUND_RESULTS':
+        scene.value = 'results';
+        hooks.onEnterResults?.();
+        break;
+      case 'ROUND_LEADERBOARD':
+        scene.value = 'round_leaderboard';
+        break;
+      case 'SURVEY':
+        scene.value = 'survey';
+        break;
+      case 'GAME_OVER':
+        scene.value = 'game_over';
+        hooks.onEnterGameOver?.();
+        break;
+      default:
+        scene.value = 'lobby';
+        break;
+    }
+  };
+
+  return { scene, go, cancel, playSequence, applyServerPhase, syncFromServer };
 }

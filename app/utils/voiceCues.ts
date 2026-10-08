@@ -25,31 +25,38 @@ export function loadVoiceCues(force = false): Promise<void> {
   return loading
 }
 
+/**
+ * Studio extras win when present.
+ * Disabled legacy never returns.
+ * Slots not yet in the studio manifest (or with no extras) keep their
+ * hardcoded fallback so unmigrated voice lines still play.
+ */
 function buildPool(scenario: string, legacy: string[]): string[] {
   // Manifest still loading — never leak disabled legacy into the live pool.
   if (manifest === null) return []
   const entry = manifest[scenario]
-  // Slot unknown to studio → keep hardcoded legacy as a last-resort fallback.
   if (!entry) return legacy
-  const disabled = new Set(entry.disabledLegacy || [])
-  const base = legacy.filter((file) => !disabled.has(file))
+
   const extra = Array.isArray(entry.extra)
     ? entry.extra.filter((file) => typeof file === 'string' && file.startsWith('/audio/voice/studio/'))
     : []
-  return [...base, ...extra]
+  if (extra.length > 0) return extra
+
+  const disabled = new Set(entry.disabledLegacy || [])
+  return legacy.filter((file) => !disabled.has(file))
 }
 
 /**
  * Sync snapshot. Prefer `voicePoolAsync` before playback so disabled legacy
  * cannot win the race against the studio manifest fetch.
  */
-export function voicePool(scenario: string, legacy: string[]): string[] {
+export function voicePool(scenario: string, legacy: string[] = []): string[] {
   if (manifest === null) void loadVoiceCues()
   return buildPool(scenario, legacy)
 }
 
 /** Wait for the studio manifest, then return the filtered pool. */
-export async function voicePoolAsync(scenario: string, legacy: string[]): Promise<string[]> {
+export async function voicePoolAsync(scenario: string, legacy: string[] = []): Promise<string[]> {
   await loadVoiceCues()
   return buildPool(scenario, legacy)
 }
