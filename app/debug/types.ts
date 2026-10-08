@@ -33,6 +33,8 @@ export interface DebugRuntime {
   applyScene: (scene: DebugScene, opts?: ApplySceneOptions) => void;
   setHostView: (isHost: boolean) => void;
   isHostView: () => boolean;
+  setReconnectPreview: (enabled: boolean) => void;
+  isReconnectPreview: () => boolean;
   exitPreview: () => void;
 }
 

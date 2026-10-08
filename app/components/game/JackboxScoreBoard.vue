@@ -1209,6 +1209,7 @@ onUnmounted(() => {
   text-transform: uppercase;
   color: #ffffff;
   line-height: 1.15;
+  align-self: stretch;
   width: 100%;
   min-width: 0;
   text-align: center;

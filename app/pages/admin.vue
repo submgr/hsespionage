@@ -92,9 +92,13 @@ const fetchFiles = async (pwd: string) => {
   errorMsg.value = '';
   try {
     const res = await $fetch<{ success: boolean; files: ResearchFile[] }>('/api/research/files', {
-      query: { password: pwd },
+      query: { password: pwd, hydrate: '1' },
     });
     files.value = res.files || [];
+    // Drop selections that disappeared after refresh
+    selectedExperiments.value = selectedExperiments.value.filter((f) =>
+      files.value.some((file) => file.filename === f),
+    );
   } catch (err: any) {
     const status = err?.statusCode || err?.status;
     if (status === 401) clearResearchAuth();
@@ -141,6 +145,8 @@ const logout = () => {
   files.value = [];
   analytics.value = null;
   preview.value = null;
+  selectedExperiments.value = [];
+  aiContextMsg.value = '';
 };
 
 const switchTab = (next: Tab) => {
@@ -176,6 +182,110 @@ const downloadUrl = (filename: string) =>
 
 const exportUrl = (kind: string) =>
   `/api/research/export?kind=${encodeURIComponent(kind)}&password=${encodeURIComponent(savedPassword.value)}`;
+
+const aiContextBusy = ref(false);
+const aiContextMsg = ref('');
+const includeQuestionBank = ref(true);
+const selectedExperiments = ref<string[]>([]);
+const experimentPickerQuery = ref('');
+
+const experimentPickerFiles = computed(() => {
+  const q = experimentPickerQuery.value.toLowerCase().trim();
+  return files.value.filter((f) => {
+    if (!q) return true;
+    return [f.room_code, f.group_name, f.group_type, f.facilitator, f.filename, f.condition]
+      .filter(Boolean)
+      .some((v) => String(v).toLowerCase().includes(q));
+  });
+});
+
+const selectedExperimentCount = computed(() => selectedExperiments.value.length);
+
+const isExperimentSelected = (filename: string) => selectedExperiments.value.includes(filename);
+
+const toggleExperiment = (filename: string) => {
+  if (isExperimentSelected(filename)) {
+    selectedExperiments.value = selectedExperiments.value.filter((f) => f !== filename);
+  } else {
+    selectedExperiments.value = [...selectedExperiments.value, filename];
+  }
+};
+
+const selectAllVisibleExperiments = () => {
+  const set = new Set(selectedExperiments.value);
+  for (const f of experimentPickerFiles.value) set.add(f.filename);
+  selectedExperiments.value = Array.from(set);
+};
+
+const clearSelectedExperiments = () => {
+  selectedExperiments.value = [];
+};
+
+const playersLabel = (file: ResearchFile) => {
+  const played = file.total_players;
+  const done = file.completed_surveys_count;
+  if (played == null && done == null) return 'игроки: —';
+  if (played == null) return `завершили анкету: ${done}`;
+  if (done == null) return `играло: ${played}`;
+  return `играло: ${played} · завершили: ${done}`;
+};
+
+const fetchAiContext = async (format: 'json' | 'download' = 'json') => {
+  return $fetch<any>('/api/research/ai-context', {
+    method: 'POST',
+    headers: authHeaders(),
+    query: { password: savedPassword.value },
+    body: {
+      format,
+      includeQuestionBank: includeQuestionBank.value ? 1 : 0,
+      sessions: selectedExperiments.value,
+    },
+  });
+};
+
+const copyAiContext = async () => {
+  if (!savedPassword.value || aiContextBusy.value) return;
+  aiContextBusy.value = true;
+  aiContextMsg.value = '';
+  try {
+    const res = await fetchAiContext('json');
+    const text = JSON.stringify(res.context, null, 2);
+    await navigator.clipboard.writeText(text);
+    const n = res.context?.meta?.selectedExperimentCount ?? selectedExperimentCount.value;
+    aiContextMsg.value = `Скопировано (~${Math.round(text.length / 1024)} KB, сессий: ${n}). Вставьте в Claude / ChatGPT.`;
+  } catch (err: any) {
+    const status = err?.statusCode || err?.status;
+    if (status === 401) clearResearchAuth();
+    aiContextMsg.value = err?.data?.statusMessage || 'Не удалось собрать JSON для ИИ';
+  } finally {
+    aiContextBusy.value = false;
+  }
+};
+
+const downloadAiContext = async () => {
+  if (!savedPassword.value || aiContextBusy.value) return;
+  aiContextBusy.value = true;
+  aiContextMsg.value = '';
+  try {
+    const text = await fetchAiContext('download');
+    const blob = new Blob([typeof text === 'string' ? text : JSON.stringify(text, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hsejackbox_ai_context_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    aiContextMsg.value = `Скачано (сессий: ${selectedExperimentCount.value}).`;
+  } catch (err: any) {
+    const status = err?.statusCode || err?.status;
+    if (status === 401) clearResearchAuth();
+    aiContextMsg.value = err?.data?.statusMessage || 'Не удалось скачать JSON для ИИ';
+  } finally {
+    aiContextBusy.value = false;
+  }
+};
 
 const dayMax = computed(() => {
   const days = analytics.value?.sessions?.by_day || {};
@@ -260,6 +370,110 @@ onMounted(async () => {
             </button>
             <button type="button" class="px-3 py-1.5 rounded-lg bg-red-500/20 text-xs font-bold text-red-300" @click="logout">Выйти</button>
           </div>
+        </div>
+
+        <div class="p-4 rounded-2xl bg-violet-500/10 border border-violet-400/30 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-start gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-black">JSON для ИИ (Claude / ChatGPT)</div>
+              <p class="text-xs text-violet-200/90 mt-1 leading-relaxed">
+                Контекст проекта + выбранные эксперименты: метаданные сессии, анонимные анкеты,
+                сводка геймплея и блок <code class="text-violet-100">annotations</code>.
+                Имена игроков не включаются.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+              <label class="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/20 text-[11px] font-bold cursor-pointer">
+                <input v-model="includeQuestionBank" type="checkbox" class="accent-violet-400" />
+                + банк вопросов
+              </label>
+              <button
+                type="button"
+                class="px-3 py-2 rounded-xl bg-violet-500/30 hover:bg-violet-500/45 border border-violet-300/40 text-xs font-black disabled:opacity-50"
+                :disabled="aiContextBusy"
+                @click="copyAiContext"
+              >
+                {{ aiContextBusy ? 'Собираю…' : '📋 Копировать' }}
+              </button>
+              <button
+                type="button"
+                class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-black disabled:opacity-50"
+                :disabled="aiContextBusy"
+                @click="downloadAiContext"
+              >
+                ⬇ Скачать .json
+              </button>
+            </div>
+          </div>
+
+          <div class="rounded-xl bg-black/25 border border-white/10 p-3 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div class="text-xs font-black text-violet-100">
+                Эксперименты в экспорт
+                <span class="font-mono text-violet-300">· {{ selectedExperimentCount }} / {{ files.length }}</span>
+              </div>
+              <div class="sm:ml-auto flex flex-wrap gap-2">
+                <button type="button" class="px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-bold" @click="selectAllVisibleExperiments">
+                  Выбрать видимые
+                </button>
+                <button type="button" class="px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-bold" @click="clearSelectedExperiments">
+                  Снять все
+                </button>
+              </div>
+            </div>
+            <input
+              v-model="experimentPickerQuery"
+              type="text"
+              placeholder="Фильтр: школа, ведущий, комната, condition…"
+              class="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs focus:border-violet-300 focus:outline-none"
+            />
+            <div v-if="files.length === 0" class="text-xs text-violet-200/80 py-2">
+              Сессий пока нет — экспортируется только описание игры.
+            </div>
+            <div v-else class="max-h-72 overflow-y-auto space-y-2 pr-1">
+              <label
+                v-for="file in experimentPickerFiles"
+                :key="`ai-${file.filename}`"
+                class="flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors"
+                :class="isExperimentSelected(file.filename)
+                  ? 'bg-violet-500/20 border-violet-300/50'
+                  : 'bg-white/5 border-white/10 hover:bg-white/10'"
+              >
+                <input
+                  type="checkbox"
+                  class="mt-1 accent-violet-400"
+                  :checked="isExperimentSelected(file.filename)"
+                  @change="toggleExperiment(file.filename)"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span
+                      class="text-[10px] font-black uppercase px-2 py-0.5 rounded-full"
+                      :class="file.condition === 'treatment' ? 'bg-sky-500/20 text-sky-300' : 'bg-amber-500/20 text-amber-300'"
+                    >{{ file.condition }}</span>
+                    <span class="font-mono text-[11px] font-black bg-yellow-400 text-black px-1.5 py-0.5 rounded">{{ file.room_code }}</span>
+                    <span class="text-[11px] font-bold truncate">{{ file.group_name || 'Без школы / группы' }}</span>
+                    <span v-if="file.group_type" class="text-[11px] text-violet-200">({{ file.group_type }})</span>
+                  </div>
+                  <div class="text-[11px] text-white/70 flex flex-wrap gap-x-3 gap-y-0.5">
+                    <span>ведущий: <b class="text-white/90">{{ file.facilitator || '—' }}</b></span>
+                    <span>{{ playersLabel(file) }}</span>
+                    <span v-if="file.cta_clicks_count != null">CTA: {{ file.cta_clicks_count }}</span>
+                    <span v-if="file.actions_count != null">действий: {{ file.actions_count }}</span>
+                    <span>{{ formatDate(file.started_at || file.updated_at) }}</span>
+                  </div>
+                  <div class="text-[10px] font-mono text-white/40 mt-1 truncate">{{ file.filename }}</div>
+                </div>
+              </label>
+              <div v-if="experimentPickerFiles.length === 0" class="text-xs text-violet-200/80 py-2">
+                Ничего не найдено по фильтру.
+              </div>
+            </div>
+          </div>
+
+          <p v-if="aiContextMsg" class="text-xs font-bold" :class="aiContextMsg.includes('Скопировано') || aiContextMsg.includes('Скачано') ? 'text-emerald-300' : 'text-rose-300'">
+            {{ aiContextMsg }}
+          </p>
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">

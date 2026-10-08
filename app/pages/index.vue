@@ -1307,6 +1307,8 @@ watch(() => game.value?.status, (newStatus, oldStatus) => {
     }
 });
 
+let debugReconnectPreview = false;
+
 const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
   const roundType = opts?.roundType ?? 'slider';
   const play = opts?.play ?? false;
@@ -1318,6 +1320,13 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     currentScene.value = 'lobby';
     hasGuessed.value = false;
     showAvatarSelect.value = false;
+    if (debugReconnectPreview) {
+      savedSession.value = {
+        roomCode: 'TEST',
+        playerName: 'Арам',
+        isHost: isHostMode.value,
+      };
+    }
     return;
   }
 
@@ -1354,7 +1363,11 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
 
   const freezeQuestion = () => {
     mock.status = 'PLAYING';
-    if (!isHostMode.value) {
+    if (isHostMode.value) {
+      mock.players.forEach((p, idx) => {
+        if (idx % 2 === 0) delete mock.answers[p.id];
+      });
+    } else {
       delete mock.answers[currentPlayerId.value];
     }
     game.value = mock;
@@ -1465,6 +1478,25 @@ const setDebugHostView = (isHost: boolean) => {
   }
 };
 
+const setDebugReconnectPreview = (enabled: boolean) => {
+  debugReconnectPreview = enabled;
+  if (enabled) {
+    flow.cancel();
+    previewActive.value = false;
+    game.value = null;
+    currentScene.value = 'lobby';
+    hasGuessed.value = false;
+    showAvatarSelect.value = false;
+    savedSession.value = {
+      roomCode: 'TEST',
+      playerName: 'Арам',
+      isHost: isHostMode.value,
+    };
+    return;
+  }
+  savedSession.value = loadSession();
+};
+
 const exitDebugPreview = () => {
   flow.go('lobby');
   previewActive.value = false;
@@ -1472,6 +1504,10 @@ const exitDebugPreview = () => {
   isHostMode.value = false;
   hasGuessed.value = false;
   showAvatarSelect.value = false;
+  if (debugReconnectPreview) {
+    debugReconnectPreview = false;
+    savedSession.value = loadSession();
+  }
 };
 
 const myPlayer = computed(() => {
@@ -1709,6 +1745,8 @@ onMounted(() => {
     applyScene: applyDebugScene,
     setHostView: setDebugHostView,
     isHostView: () => isHostMode.value,
+    setReconnectPreview: setDebugReconnectPreview,
+    isReconnectPreview: () => debugReconnectPreview,
     exitPreview: exitDebugPreview,
   });
 
@@ -2651,49 +2689,22 @@ const formatPlayerAnswer = (playerId: string) => {
         <div
           class="home-landing w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0"
         >
-          <div v-if="savedSession" class="home-reconnect-card">
-            <div class="home-reconnect-head">
-              <div class="home-reconnect-live">
-                <span class="home-reconnect-dot" aria-hidden="true"></span>
-                <span>Есть незавершённая сессия</span>
-              </div>
-              <span class="home-reconnect-role">
-                {{ savedSession.isHost ? 'Ведущий' : 'Игрок' }}
-              </span>
-            </div>
-
-            <div class="home-reconnect-meta">
-              <div>
-                <div class="home-reconnect-label">Комната</div>
-                <div class="home-reconnect-code">{{ savedSession.roomCode }}</div>
-              </div>
-              <div v-if="savedSession.playerName" class="text-right min-w-0">
-                <div class="home-reconnect-label">Имя</div>
-                <div class="home-reconnect-name">
-                  <ScrollingName :name="savedSession.playerName" />
-                </div>
-              </div>
-            </div>
-
+          <div class="home-sheet-stack">
             <button
+              v-if="savedSession"
               type="button"
               :disabled="isReconnecting"
-              class="home-reconnect-go"
+              class="home-reconnect-tab"
               @click="triggerManualReconnect"
             >
-              <svg v-if="isReconnecting" class="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-              </svg>
-              <span>{{ isReconnecting ? 'Подключение…' : 'Продолжить игру' }}</span>
+              <span class="home-reconnect-tab-dot" aria-hidden="true"></span>
+              <span class="home-reconnect-tab-label">
+                {{ isReconnecting ? 'Подключение…' : 'Переподключиться' }}
+              </span>
+              <span class="home-reconnect-tab-code">{{ savedSession.roomCode }}</span>
             </button>
-          </div>
 
-          <div v-if="savedSession" class="home-landing-split">
-            <span>или новая комната</span>
-          </div>
-
-          <div class="home-sheet">
+            <div class="home-sheet">
             <h1 class="home-title">Присоединиться к игре</h1>
 
             <label class="home-field">
@@ -2784,6 +2795,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 <span>📊 Админка /admin</span>
               </NuxtLink>
             </div>
+          </div>
           </div>
         </div>
 
@@ -3744,8 +3756,11 @@ const formatPlayerAnswer = (playerId: string) => {
                     transform: `rotate(${Math.random() * 12 - 6}deg) translateX(${Math.random() * 16 - 8}px)` 
                   }"
                 >
-                  <div class="w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-white/10 p-1 border-3 border-green-400 shadow-[0_0_20px_rgba(74,222,128,0.6)] animate-bounce-slight hover:scale-110 transition-transform overflow-hidden flex items-center justify-center">
+                  <div class="relative w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-white/10 p-1 border-3 border-green-400 shadow-[0_0_20px_rgba(74,222,128,0.6)] animate-bounce-slight hover:scale-110 transition-transform overflow-hidden flex items-center justify-center">
                     <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="72" />
+                    <div class="host-float-name">
+                      <ScrollingName :name="player.name" />
+                    </div>
                   </div>
                   <div class="absolute -top-3 -right-3 bg-green-500 text-white text-xs font-black px-2 py-1 rounded-full border-2 border-black transform rotate-12 shadow-lg z-10">
                     ГОТОВ!
@@ -3765,12 +3780,9 @@ const formatPlayerAnswer = (playerId: string) => {
                     transform: `rotate(${Math.random() * 6 - 3}deg) translateX(${Math.random() * 10 - 5}px)` 
                   }"
                 >
-                  <div class="w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-black/60 p-1 border-2 border-white/30 grayscale hover:grayscale-0 transition-all overflow-hidden flex items-center justify-center">
+                  <div class="relative w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-black/60 p-1 border-2 border-white/30 grayscale hover:grayscale-0 transition-all overflow-hidden flex items-center justify-center">
                     <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="60" />
-                  </div>
-                  <!-- Name tag -->
-                  <div class="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 z-20">
-                    <div class="bg-black/80 text-white/70 text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/10 w-[88px] max-w-[88px]">
+                    <div class="host-float-name">
                       <ScrollingName :name="player.name" />
                     </div>
                   </div>
@@ -4456,127 +4468,72 @@ body {
   }
 }
 
-.home-reconnect-card {
-  background: rgba(246, 249, 252, 0.97);
-  backdrop-filter: blur(18px);
-  border-radius: 28px;
-  padding: 18px 18px 16px;
-  color: #16385c;
-  box-shadow: 0 10px 32px rgba(22, 56, 92, 0.12);
-  border: 2px solid rgba(16, 185, 129, 0.35);
-  margin-bottom: 0.75rem;
-}
-
-.home-reconnect-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.home-reconnect-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #059669;
-}
-
-.home-reconnect-dot {
+.home-sheet-stack {
   position: relative;
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: #10b981;
-  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
-}
-
-.home-reconnect-role {
-  font-size: 11px;
-  font-weight: 800;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(22, 56, 92, 0.06);
-  color: #5b7390;
-}
-
-.home-reconnect-meta {
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 18px;
-  background: #fff;
-  border: 1px solid rgba(22, 56, 92, 0.08);
-  margin-bottom: 12px;
+  flex-direction: column;
 }
 
-.home-reconnect-label {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #5b7390;
-  margin-bottom: 2px;
-}
-
-.home-reconnect-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 1.65rem;
-  font-weight: 900;
-  letter-spacing: 0.18em;
-  color: #16385c;
-  line-height: 1.1;
-}
-
-.home-reconnect-name {
-  font-size: 1rem;
-  font-weight: 800;
-  color: #16385c;
-  width: 10rem;
-  max-width: 100%;
-}
-
-.home-reconnect-go {
-  width: 100%;
+.home-reconnect-tab {
+  position: relative;
+  z-index: 0;
+  align-self: center;
+  width: calc(100% - 28px);
+  margin: 0 14px -14px;
+  padding: 11px 16px 26px;
   border: 0;
-  border-radius: 18px;
-  min-height: 52px;
-  padding: 0 16px;
+  border-radius: 20px 20px 0 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font-size: 16px;
+  background: rgba(246, 249, 252, 0.55);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #16385c;
+  box-shadow: 0 -4px 18px rgba(22, 56, 92, 0.08);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.home-reconnect-tab:hover:not(:disabled) {
+  background: rgba(246, 249, 252, 0.72);
+}
+
+.home-reconnect-tab:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.home-reconnect-tab:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.home-reconnect-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+  flex: none;
+}
+
+.home-reconnect-tab-label {
+  font-size: 13px;
   font-weight: 800;
-  color: #fff;
-  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
-  box-shadow: 0 8px 20px rgba(5, 150, 105, 0.28);
+  letter-spacing: 0.02em;
+  color: #059669;
 }
 
-.home-landing-split {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 0 0 0.75rem;
-  color: #5b7390;
+.home-reconnect-tab-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.home-landing-split::before,
-.home-landing-split::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: rgba(22, 56, 92, 0.12);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #5b7390;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(22, 56, 92, 0.06);
 }
 
 .home-logo-wrap {
@@ -4610,6 +4567,8 @@ body {
 }
 
 .home-sheet {
+  position: relative;
+  z-index: 1;
   background: rgba(246, 249, 252, 0.94);
   backdrop-filter: blur(18px);
   border-radius: 28px;
@@ -5107,6 +5066,31 @@ body {
 }
 .animate-bounce-slight {
   animation: bounceSlight 2s infinite ease-in-out;
+}
+
+.host-float-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 3px 4px 4px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.55) 70%, transparent 100%);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1.15;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+@media (min-width: 768px) {
+  .host-float-name {
+    font-size: 11px;
+    padding: 4px 5px 5px;
+  }
 }
 
 /* Chaotic Float for waiting players */
