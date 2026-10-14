@@ -7,13 +7,26 @@ const ROOM_CREATE_WINDOW_MS = 60_000;
 const ROOM_CREATE_MAX = 3;
 const roomCreateAttempts = new Map<string, number[]>();
 
+function isTrustedProxyAddress(ip: string): boolean {
+  const normalized = ip.trim().replace(/^::ffff:/, '').toLowerCase();
+  if (!normalized || normalized === '::1' || normalized === 'localhost') return true;
+  if (normalized.startsWith('127.') || normalized.startsWith('10.') || normalized.startsWith('192.168.')) return true;
+  if (normalized.startsWith('172.')) {
+    const second = Number(normalized.split('.')[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe80:');
+}
+
 function clientIp(socket: Socket): string {
   const remote = String(socket.handshake.address || '').replace(/^::ffff:/, '');
-  const behindProxy = remote === '127.0.0.1' || remote === '::1';
-  if (behindProxy) {
+  // Traefik (and any other reverse proxy on a private docker/loopback address)
+  // is the TCP peer. The player IP is in X-Forwarded-For, which Traefik sets
+  // from the real connection when forwardedHeaders.insecure stays false.
+  if (isTrustedProxyAddress(remote)) {
     const forwarded = socket.handshake.headers['x-forwarded-for'];
     const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    const ip = raw?.split(',')[0]?.trim();
+    const ip = raw?.split(',')[0]?.trim().replace(/^::ffff:/, '');
     if (ip) return ip;
   }
   return remote || 'unknown';

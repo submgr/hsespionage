@@ -1,0 +1,53 @@
+# File-provider route for the current PM2 process (deploy.sh, port 3000).
+# Traefik does not read Docker labels for a process that is not a container.
+#
+# Mount this file into the Traefik container and point the file provider at it:
+#   --providers.file.filename=/etc/traefik/dynamic/hsespionage.yml
+#   --providers.file.watch=true
+#
+# Change the server URL to an address Traefik can open:
+#   Traefik on the host network:  http://127.0.0.1:3000
+#   Traefik in Docker:            http://host.docker.internal:3000
+# The container needs  extra_hosts: ["host.docker.internal:host-gateway"]
+# for that name to resolve on Linux.
+#
+# Entrypoints (web, websecure) and the cert resolver name (letsencrypt)
+# must match the Traefik static config.
+
+http:
+  routers:
+    hsespionage:
+      rule: Host(`play.hse.ru`)
+      entryPoints:
+        - websecure
+      service: hsespionage
+      tls:
+        certResolver: letsencrypt
+    hsespionage-http:
+      rule: Host(`play.hse.ru`)
+      entryPoints:
+        - web
+      middlewares:
+        - hsespionage-https
+      service: hsespionage
+
+  middlewares:
+    hsespionage-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
+
+  services:
+    hsespionage:
+      loadBalancer:
+        passHostHeader: true
+        serversTransport: hsespionage
+        servers:
+          - url: http://host.docker.internal:3000
+
+  serversTransports:
+    hsespionage:
+      forwardingTimeouts:
+        dialTimeout: 30s
+        responseHeaderTimeout: 0s
+        idleConnTimeout: 0s

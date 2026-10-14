@@ -1,0 +1,65 @@
+# Traefik labels for play.hse.ru.
+#
+# These only work when this service is a container on the same Docker network
+# as Traefik. The names below must match the Traefik process already running
+# on the server:
+#   TRAEFIK_NETWORK       docker network Traefik listens on (default: traefik)
+#   TRAEFIK_CERTRESOLVER  certificatesResolvers.<name> (default: letsencrypt)
+#   TRAEFIK_WEB           HTTP entrypoint, used for the ACME challenge and redirect (default: web)
+#   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
+#
+# If the app is still the PM2 process from deploy.sh, labels are ignored.
+# Use deploy/traefik-dynamic.yml with Traefik's file provider instead.
+
+services:
+  hsespionage:
+    image: ${APP_IMAGE:-hsespionage:local}
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      NITRO_HOST: 0.0.0.0
+      NITRO_PORT: "3000"
+    expose:
+      - "3000"
+    networks:
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+
+      # HTTPS. The Host() rule is the certificate name Let's Encrypt issues.
+      - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
+      - traefik.http.routers.hsespionage.entrypoints=${TRAEFIK_WEBSECURE:-websecure}
+      - traefik.http.routers.hsespionage.tls=true
+      - traefik.http.routers.hsespionage.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.hsespionage.service=hsespionage
+
+      # HTTP to HTTPS. Traefik answers /.well-known/acme-challenge on the web
+      # entrypoint itself, so this redirect does not block certificate issuance.
+      - traefik.http.routers.hsespionage-http.rule=Host(`play.hse.ru`)
+      - traefik.http.routers.hsespionage-http.entrypoints=${TRAEFIK_WEB:-web}
+      - traefik.http.routers.hsespionage-http.middlewares=hsespionage-https
+      - traefik.http.routers.hsespionage-http.service=hsespionage
+      - traefik.http.middlewares.hsespionage-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.hsespionage-https.redirectscheme.permanent=true
+
+      # Plain HTTP to Node. Do not terminate TLS again on port 3000.
+      - traefik.http.services.hsespionage.loadbalancer.server.port=3000
+      - traefik.http.services.hsespionage.loadbalancer.server.scheme=http
+      - traefik.http.services.hsespionage.loadbalancer.passhostheader=true
+
+      # Socket.io is websocket-only. Traefik's default idle timeout (90s) closes
+      # quiet sockets between rounds. 0 waits until the app or the player drops it.
+      - traefik.http.services.hsespionage.loadbalancer.serverstransport=hsespionage
+      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.dialtimeout=30s
+      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.responseheadertimeout=0s
+      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.idleconntimeout=0s
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
