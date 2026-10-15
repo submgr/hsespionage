@@ -857,8 +857,9 @@ const playHostLobbyClip = async (next: HostLobbyClip) => {
   hostLobbyClip.value = next;
 };
 
-watch(isHostLobby, (on) => {
+watch(isHostLobby, async (on) => {
   if (on) {
+    await nextTick();
     void playHostLobbyClip('idle');
     scheduleNextLobbyVoice();
     return;
@@ -2509,7 +2510,7 @@ const formatPlayerAnswer = (playerId: string) => {
         class="absolute inset-0 w-full h-full object-cover object-top pointer-events-none"
       >
       <video
-        v-show="isPlayerLiveBg"
+        v-if="isPlayerLiveBg"
         ref="playerIdleVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
         autoplay
@@ -2517,27 +2518,27 @@ const formatPlayerAnswer = (playerId: string) => {
         loop
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
         poster="/images/backgrounds/player_bg.jpg"
         @canplay="(e: Event) => (e.target as HTMLVideoElement).play().catch(() => {})"
       >
         <source src="/images/backgrounds/player_bg.mp4" type="video/mp4">
       </video>
       <video
-        v-show="isPlayerLiveBg"
+        v-if="isPlayerLiveBg"
         ref="playerSubmitVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
         :class="playerBgClip === 'submit' ? 'opacity-100' : 'opacity-0'"
         muted
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
         @ended="playPlayerWaitClip"
       >
         <source src="/images/backgrounds/player_submit.mp4" type="video/mp4">
       </video>
       <video
-        v-show="isPlayerLiveBg"
+        v-if="isPlayerLiveBg"
         ref="playerWaitVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-top pointer-events-none"
         :class="playerBgClip === 'wait' ? 'opacity-100' : 'opacity-0'"
@@ -2545,7 +2546,7 @@ const formatPlayerAnswer = (playerId: string) => {
         loop
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
       >
         <source src="/images/backgrounds/player_wait.mp4" type="video/mp4">
       </video>
@@ -2568,14 +2569,14 @@ const formatPlayerAnswer = (playerId: string) => {
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
       >
       <video
-        v-show="isHostLobby"
+        v-if="isHostLobby"
         ref="hostLobbyIdleVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'idle' ? 'opacity-100' : 'opacity-0'"
         muted
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
         poster="/images/backgrounds/host_lobby_poster.jpg"
         @ended="playHostLobbyClip(hostLobbyNext.idle)"
         @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'idle') (e.target as HTMLVideoElement).play().catch(() => {}); }"
@@ -2583,28 +2584,28 @@ const formatPlayerAnswer = (playerId: string) => {
         <source src="/images/backgrounds/host_lobby_idle.mp4" type="video/mp4">
       </video>
       <video
-        v-show="isHostLobby"
+        v-if="isHostLobby"
         ref="hostLobbyIdle2Video"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'idle2' ? 'opacity-100' : 'opacity-0'"
         muted
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
         @ended="playHostLobbyClip(hostLobbyNext.idle2)"
         @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'idle2') (e.target as HTMLVideoElement).play().catch(() => {}); }"
       >
         <source src="/images/backgrounds/host_lobby_idle2.mp4" type="video/mp4">
       </video>
       <video
-        v-show="isHostLobby"
+        v-if="isHostLobby"
         ref="hostLobbyOverlayVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'overlay' ? 'opacity-100' : 'opacity-0'"
         muted
         playsinline
         webkit-playsinline
-        preload="auto"
+        preload="none"
         @ended="playHostLobbyClip(hostLobbyNext.overlay)"
         @canplay="(e: Event) => { if (isHostLobby && hostLobbyClip === 'overlay') (e.target as HTMLVideoElement).play().catch(() => {}); }"
       >
