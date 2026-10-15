@@ -9,8 +9,8 @@
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-# APP_DIR is the host checkout mounted into the container. .output is not in
-# git, so the first start runs npm ci and nuxt build when that bundle is missing.
+# There is no checkout on the server. The container clones main from GitHub
+# into a volume, then builds .output when that revision is not built yet.
 
 services:
   hsespionage:
@@ -23,18 +23,26 @@ services:
       - -c
       - |
         set -e
-        if [ ! -f package.json ]; then
-          echo "No package.json in /app. Set APP_DIR to the repo checkout." >&2
-          exit 1
+        if ! command -v git >/dev/null 2>&1; then
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          rm -rf /var/lib/apt/lists/*
         fi
-        if [ ! -f .output/server/index.mjs ]; then
-          echo "No production build in /app/.output. Installing and building..."
+        if [ ! -d .git ]; then
+          git clone --depth 1 --branch main https://github.com/submgr/hsespionage.git .
+        fi
+        git fetch --depth 1 origin main
+        git reset --hard origin/main
+        REV=$(git rev-parse HEAD)
+        if [ ! -f .output/server/index.mjs ] || [ "$(cat .output/.rev 2>/dev/null || true)" != "$REV" ]; then
+          echo "Building $REV"
           npm ci --include=dev
           npm run build
+          echo "$REV" > .output/.rev
         fi
         exec node .output/server/index.mjs
     volumes:
-      - ${APP_DIR:-/home/aram/Game/hsespionage}:/app
+      - hsespionage_app:/app
     restart: unless-stopped
     # No env_file: Portainer only writes docker-compose.yml into
     # /data/compose/<id>/, and .env is not in git. Set these in the
@@ -89,6 +97,9 @@ services:
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.dialtimeout=30s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.responseheadertimeout=0s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.idleconntimeout=0s
+
+volumes:
+  hsespionage_app:
 
 networks:
   traefik:
