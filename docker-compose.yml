@@ -9,7 +9,8 @@
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-# APP_DIR is the host checkout mounted into the container.
+# APP_DIR is the host checkout mounted into the container. .output is not in
+# git, so the first start runs npm ci and nuxt build when that bundle is missing.
 
 services:
   hsespionage:
@@ -17,7 +18,21 @@ services:
     pull_policy: missing
     container_name: hsespionage
     working_dir: /app
-    command: ["node", ".output/server/index.mjs"]
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        if [ ! -f package.json ]; then
+          echo "No package.json in /app. Set APP_DIR to the repo checkout." >&2
+          exit 1
+        fi
+        if [ ! -f .output/server/index.mjs ]; then
+          echo "No production build in /app/.output. Installing and building..."
+          npm ci --include=dev
+          npm run build
+        fi
+        exec node .output/server/index.mjs
     volumes:
       - ${APP_DIR:-/home/aram/Game/hsespionage}:/app
     restart: unless-stopped
