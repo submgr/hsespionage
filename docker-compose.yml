@@ -9,38 +9,38 @@
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-# The stack is already cloned by Portainer. "." is that checkout, so the
-# container must be deployed with relative path volumes enabled.
-# .output is not in git, so the first start (and any start after a new
-# commit) runs npm ci and nuxt build.
+# Portainer keeps its Git checkout inside its own data volume, which on the
+# host is under /var/lib/docker/volumes. The container finds that checkout
+# and builds there. .output is not in git, so the first start (and any start
+# after a new commit) runs npm ci and nuxt build.
 
 services:
   hsespionage:
     image: node:24.21.0-bookworm-slim
     pull_policy: missing
     container_name: hsespionage
-    working_dir: /app
     command:
       - sh
       - -c
       - |
         set -e
-        if [ ! -f package.json ]; then
-          echo "=== debug: no package.json in $(pwd) ===" >&2
-          echo "=== mounts ===" >&2
-          cat /proc/mounts >&2
-          echo "=== / ===" >&2
-          ls -la / >&2
-          echo "=== /app ===" >&2
-          ls -la /app >&2 || true
-          find /app -print >&2 || true
-          echo "=== other mounts ===" >&2
-          awk '$2 !~ /^\/(proc|sys|dev|etc)($|\/)/ && $2 != "/" { print $2 }' /proc/mounts | sort -u | while read -r mp; do
-            echo "--- $mp ---" >&2
-            find "$mp" -print >&2 || true
-          done
+        SRC=$(find /docker-volumes -name package.json \
+          -not -path '*/node_modules/*' \
+          -not -path '*/.output/*' \
+          | while read -r f; do
+              dir=$(dirname "$$f")
+              if [ -f "$$dir/docker-compose.yml" ] && grep -q '"name": "hsejackbox"' "$$f"; then
+                echo "$$dir"
+                break
+              fi
+            done)
+        if [ -z "$$SRC" ]; then
+          echo "No hsejackbox checkout under /var/lib/docker/volumes." >&2
+          find /docker-volumes -maxdepth 5 -type d -name compose -print >&2 || true
           exit 1
         fi
+        echo "Using source $$SRC"
+        cd "$$SRC"
         if [ ! -f .output/server/index.mjs ] || find . -type f \
             -not -path './.output/*' \
             -not -path './node_modules/*' \
@@ -53,7 +53,7 @@ services:
         fi
         exec node .output/server/index.mjs
     volumes:
-      - .:/app
+      - /var/lib/docker/volumes:/docker-volumes
     restart: unless-stopped
     # No env_file: Portainer only writes docker-compose.yml into
     # /data/compose/<id>/, and .env is not in git. Set these in the
