@@ -8,19 +8,18 @@
 #   TRAEFIK_WEB           HTTP entrypoint, used for the ACME challenge and redirect (default: web)
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
-# If the app is still the PM2 process from deploy.sh, labels are ignored.
-# Use deploy/traefik-dynamic.yml with Traefik's file provider instead.
-#
-# Portainer must deploy this stack from the Git repo so the Dockerfile is
-# in the build context. pull_policy: build skips the Docker Hub pull.
+# Official Node image. Portainer pulls it from Docker Hub; nothing is built.
+# APP_DIR is the host checkout mounted into the container.
 
 services:
   hsespionage:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: hsespionage:local
-    pull_policy: build
+    image: node:24.21.0-bookworm-slim
+    pull_policy: missing
+    container_name: hsespionage
+    working_dir: /app
+    command: ["node", ".output/server/index.mjs"]
+    volumes:
+      - ${APP_DIR:-/home/aram/Game/hsespionage}:/app
     restart: unless-stopped
     # No env_file: Portainer only writes docker-compose.yml into
     # /data/compose/<id>/, and .env is not in git. Set these in the
