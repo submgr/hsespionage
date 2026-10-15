@@ -9,8 +9,10 @@
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-# There is no checkout on the server. The container clones main from GitHub
-# into a volume, then builds .output when that revision is not built yet.
+# The stack is already cloned by Portainer. "." is that checkout, so the
+# container must be deployed with relative path volumes enabled.
+# .output is not in git, so the first start (and any start after a new
+# commit) runs npm ci and nuxt build.
 
 services:
   hsespionage:
@@ -23,26 +25,24 @@ services:
       - -c
       - |
         set -e
-        if ! command -v git >/dev/null 2>&1; then
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates
-          rm -rf /var/lib/apt/lists/*
+        if [ ! -f package.json ]; then
+          echo "The Portainer checkout mounted at /app has no package.json." >&2
+          echo "Enable relative path volumes for this stack and redeploy." >&2
+          exit 1
         fi
-        if [ ! -d .git ]; then
-          git clone --depth 1 --branch main https://github.com/submgr/hsespionage.git .
-        fi
-        git fetch --depth 1 origin main
-        git reset --hard origin/main
-        REV=$(git rev-parse HEAD)
-        if [ ! -f .output/server/index.mjs ] || [ "$(cat .output/.rev 2>/dev/null || true)" != "$REV" ]; then
-          echo "Building $REV"
+        if [ ! -f .output/server/index.mjs ] || find . -type f \
+            -not -path './.output/*' \
+            -not -path './node_modules/*' \
+            -not -path './.git/*' \
+            -not -path './data/*' \
+            -newer .output/server/index.mjs | grep -q .; then
+          echo "Installing and building..."
           npm ci --include=dev
           npm run build
-          echo "$REV" > .output/.rev
         fi
         exec node .output/server/index.mjs
     volumes:
-      - hsespionage_app:/app
+      - .:/app
     restart: unless-stopped
     # No env_file: Portainer only writes docker-compose.yml into
     # /data/compose/<id>/, and .env is not in git. Set these in the
@@ -97,9 +97,6 @@ services:
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.dialtimeout=30s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.responseheadertimeout=0s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.idleconntimeout=0s
-
-volumes:
-  hsespionage_app:
 
 networks:
   traefik:
