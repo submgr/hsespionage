@@ -3,7 +3,7 @@
 # These only work when this service is a container on the same Docker network
 # as Traefik. The names below must match the Traefik process already running
 # on the server:
-#   TRAEFIK_NETWORK       docker network Traefik listens on (default: traefik)
+#   TRAEFIK_NETWORK       docker network Traefik listens on (default: traefik-public)
 #   TRAEFIK_CERTRESOLVER  certificatesResolvers.<name> (default: letsencrypt)
 #   TRAEFIK_WEB           HTTP entrypoint, used for the ACME challenge and redirect (default: web)
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
@@ -45,7 +45,7 @@ services:
       - traefik
     labels:
       - traefik.enable=true
-      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik-public}
 
       # HTTPS. The Host() rule is the certificate name Let's Encrypt issues.
       - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
@@ -78,4 +78,4 @@ services:
 networks:
   traefik:
     external: true
-    name: ${TRAEFIK_NETWORK:-traefik}
+    name: ${TRAEFIK_NETWORK:-traefik-public}
