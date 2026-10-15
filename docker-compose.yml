@@ -26,8 +26,19 @@ services:
       - |
         set -e
         if [ ! -f package.json ]; then
-          echo "The Portainer checkout mounted at /app has no package.json." >&2
-          echo "Enable relative path volumes for this stack and redeploy." >&2
+          echo "=== debug: no package.json in $(pwd) ===" >&2
+          echo "=== mounts ===" >&2
+          cat /proc/mounts >&2
+          echo "=== / ===" >&2
+          ls -la / >&2
+          echo "=== /app ===" >&2
+          ls -la /app >&2 || true
+          find /app -print >&2 || true
+          echo "=== other mounts ===" >&2
+          awk '$2 !~ /^\/(proc|sys|dev|etc)($|\/)/ && $2 != "/" { print $2 }' /proc/mounts | sort -u | while read -r mp; do
+            echo "--- $mp ---" >&2
+            find "$mp" -print >&2 || true
+          done
           exit 1
         fi
         if [ ! -f .output/server/index.mjs ] || find . -type f \
