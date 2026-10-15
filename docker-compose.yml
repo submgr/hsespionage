@@ -9,61 +9,72 @@
 #   TRAEFIK_WEBSECURE     HTTPS entrypoint (default: websecure)
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-# Portainer keeps its Git checkout inside its own data volume, which on the
-# host is under /var/lib/docker/volumes. The container finds that checkout
-# and builds there. .output is not in git, so the first start (and any start
-# after a new commit) runs npm ci and nuxt build.
+#
+# Portainer's Git checkout is NOT on this Docker host. Docs:
+#   https://docs.portainer.io/faqs/troubleshooting/stacks-deployments-and-updates/why-is-my-portainer-backup-so-large
+# Default Git stacks clone inside the Portainer container at /data/compose/<id>/.
+# Relative path volumes (Business Edition only) clone onto the Docker host at
+#   <Local filesystem path>/portainer-compose-unpacker/stacks/<stack-name>/
+#   https://docs.portainer.io/advanced/relative-paths
+# Community Edition and Agent environments do not get that host copy, so this
+# container clones with GIT_TOKEN into its own volume.
+#
+# Set GIT_TOKEN in the stack Environment variables (GitHub PAT, repo read).
 
 services:
   hsespionage:
     image: node:24.21.0-bookworm-slim
     pull_policy: missing
     container_name: hsespionage
+    working_dir: /app
     command:
       - sh
       - -c
       - |
         set -e
-        SRC=$(find /docker-volumes -name package.json \
-          -not -path '*/node_modules/*' \
-          -not -path '*/.output/*' \
-          | while read -r f; do
-              dir=$(dirname "$$f")
-              if [ -f "$$dir/docker-compose.yml" ] && grep -q '"name": "hsejackbox"' "$$f"; then
-                echo "$$dir"
-                break
-              fi
-            done)
-        if [ -z "$$SRC" ]; then
-          echo "No hsejackbox checkout under /var/lib/docker/volumes." >&2
-          find /docker-volumes -maxdepth 5 -type d -name compose -print >&2 || true
+        if [ -z "$$GIT_TOKEN" ]; then
+          echo "Set GIT_TOKEN in the Portainer stack environment (GitHub PAT with repo read)." >&2
+          echo "Portainer cloned the repo into its own /data/compose/<id>/, which is not on this Docker host." >&2
           exit 1
         fi
-        echo "Using source $$SRC"
-        cd "$$SRC"
-        if [ ! -f .output/server/index.mjs ] || find . -type f \
-            -not -path './.output/*' \
-            -not -path './node_modules/*' \
-            -not -path './.git/*' \
-            -not -path './data/*' \
-            -newer .output/server/index.mjs | grep -q .; then
-          echo "Installing and building..."
+        if ! command -v git >/dev/null 2>&1; then
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          rm -rf /var/lib/apt/lists/*
+        fi
+        REPO="https://x-access-token:$$GIT_TOKEN@github.com/$${GIT_REPO:-submgr/hsespionage}.git"
+        BRANCH="$${GIT_BRANCH:-main}"
+        if [ ! -d .git ]; then
+          echo "Cloning $$BRANCH"
+          git clone --depth 1 --branch "$$BRANCH" "$$REPO" /tmp/src
+          find /app -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          cp -a /tmp/src/. /app/
+          rm -rf /tmp/src
+        else
+          git remote set-url origin "$$REPO"
+          git fetch --depth 1 origin "$$BRANCH"
+          git reset --hard "origin/$$BRANCH"
+        fi
+        REV=$$(git rev-parse HEAD)
+        if [ ! -f .output/server/index.mjs ] || [ "$$(cat .output/.rev 2>/dev/null || true)" != "$$REV" ]; then
+          echo "Building $$REV"
           npm ci --include=dev
           npm run build
+          echo "$$REV" > .output/.rev
         fi
         exec node .output/server/index.mjs
     volumes:
-      - /var/lib/docker/volumes:/docker-volumes
+      - hsespionage_app:/app
     restart: unless-stopped
-    # No env_file: Portainer only writes docker-compose.yml into
-    # /data/compose/<id>/, and .env is not in git. Set these in the
-    # stack's Environment variables box; Compose injects them here.
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3000"
       NITRO_HOST: 0.0.0.0
       NITRO_PORT: "3000"
+      GIT_TOKEN: ${GIT_TOKEN:-}
+      GIT_REPO: ${GIT_REPO:-submgr/hsespionage}
+      GIT_BRANCH: ${GIT_BRANCH:-main}
       RESEARCH_PASSWORD: ${RESEARCH_PASSWORD:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.twcstorage.ru}
       S3_REGION: ${S3_REGION:-ru-1}
@@ -108,6 +119,9 @@ services:
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.dialtimeout=30s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.responseheadertimeout=0s
       - traefik.http.serverstransports.hsespionage.forwardingtimeouts.idleconntimeout=0s
+
+volumes:
+  hsespionage_app:
 
 networks:
   traefik:
