@@ -10,10 +10,17 @@
 #
 # If the app is still the PM2 process from deploy.sh, labels are ignored.
 # Use deploy/traefik-dynamic.yml with Traefik's file provider instead.
+#
+# Portainer must deploy this stack from the Git repo so the Dockerfile is
+# in the build context. pull_policy: build skips the Docker Hub pull.
 
 services:
   hsespionage:
-    image: ${APP_IMAGE:-hsespionage:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hsespionage:local
+    pull_policy: build
     restart: unless-stopped
     # No env_file: Portainer only writes docker-compose.yml into
     # /data/compose/<id>/, and .env is not in git. Set these in the
