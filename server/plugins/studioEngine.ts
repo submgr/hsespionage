@@ -8,14 +8,14 @@ const ROOT = resolve(process.cwd(), 'admin')
 const SCRIPT = join(ROOT, 'process_audio.py')
 const META = join(ROOT, 'library', 'engine.json')
 
-function pythonBin(): string {
-  const folders = [...(process.env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin']
+function pythonBin(): string | undefined {
+  const folders = [...(process.env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
   for (const folder of folders) {
     if (!folder) continue
     const full = join(folder, 'python3')
     if (existsSync(full)) return full
   }
-  return 'python3'
+  return undefined
 }
 
 function alive(pid: number): boolean {
@@ -54,10 +54,15 @@ export default defineNitroPlugin(() => {
   if (typeof previous.pid === 'number' && alive(previous.pid)) {
     try { process.kill(previous.pid, 'SIGTERM') } catch { /* already gone */ }
   }
-  const child = spawn(pythonBin(), ['-u', SCRIPT, '--serve'], {
+  const bin = pythonBin()
+  if (!bin) return
+  const child = spawn(bin, ['-u', SCRIPT, '--serve'], {
     cwd: process.cwd(),
     stdio: 'ignore',
     detached: true,
+  })
+  child.on('error', (err) => {
+    console.warn('[studio] audio worker did not start:', err.message)
   })
   child.unref()
   if (!child.pid) return
