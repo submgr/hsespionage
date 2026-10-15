@@ -101,13 +101,6 @@ services:
       - traefik.http.services.hsespionage.loadbalancer.server.scheme=http
       - traefik.http.services.hsespionage.loadbalancer.passhostheader=true
 
-      # Socket.io is websocket-only. Traefik's default idle timeout (90s) closes
-      # quiet sockets between rounds. 0 waits until the app or the player drops it.
-      - traefik.http.services.hsespionage.loadbalancer.serverstransport=hsespionage
-      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.dialtimeout=30s
-      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.responseheadertimeout=0s
-      - traefik.http.serverstransports.hsespionage.forwardingtimeouts.idleconntimeout=0s
-
 volumes:
   hsespionage_app:
 
