@@ -3,10 +3,9 @@
 # These only work when this service is a container on the same Docker network
 # as Traefik. The names below must match the Traefik process already running
 # on the server:
-#   TRAEFIK_NETWORK       docker network Traefik listens on (default: traefik-public)
-#   TRAEFIK_CERTRESOLVER  certificatesResolvers.<name> (default: letsencrypt)
-# The router is not pinned to an entrypoint name. It joins every entrypoint
-# Traefik has, so web vs websecure vs https does not have to match.
+# Labels match the Traefik container on this host:
+#   network traefik-public, entrypoint websecure, resolver letsencrypt.
+# Traefik only sees containers on the same Docker socket as its own.
 #
 # Official Node image. Portainer pulls it from Docker Hub; nothing is built.
 #
@@ -90,18 +89,12 @@ services:
       - traefik
     labels:
       - traefik.enable=true
-      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik-public}
-
-      # No entrypoints label: attach to every entrypoint Traefik actually has.
-      # Pinning web/websecure dropped the router when this server uses other names,
-      # and Traefik answered 404 page not found.
+      - traefik.docker.network=traefik-public
       - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
+      - traefik.http.routers.hsespionage.entrypoints=websecure
       - traefik.http.routers.hsespionage.tls=true
-      - traefik.http.routers.hsespionage.tls.certresolver=${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      - traefik.http.routers.hsespionage.tls.certresolver=letsencrypt
       - traefik.http.routers.hsespionage.service=hsespionage
-      - traefik.http.routers.hsespionage.middlewares=hsespionage-https
-      - traefik.http.middlewares.hsespionage-https.redirectscheme.scheme=https
-      - traefik.http.middlewares.hsespionage-https.redirectscheme.permanent=true
 
       # Plain HTTP to Node. Do not terminate TLS again on port 3000.
       - traefik.http.services.hsespionage.loadbalancer.server.port=3000
@@ -121,4 +114,4 @@ volumes:
 networks:
   traefik:
     external: true
-    name: ${TRAEFIK_NETWORK:-traefik-public}
+    name: traefik-public
