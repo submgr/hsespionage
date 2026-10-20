@@ -9,7 +9,7 @@
 #   --providers.docker.exposedbydefault=false
 #   --providers.docker.network=university-gateway
 # and mount /var/run/docker.sock (read-only).
-# Still no certResolver: host Traefik has no Let's Encrypt resolver.
+# Requires host Traefik ACME resolver named "letsencrypt" (see deploy notes).
 
 services:
   hsespionage:
@@ -42,6 +42,7 @@ services:
       - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
       - traefik.http.routers.hsespionage.entrypoints=websecure
       - traefik.http.routers.hsespionage.tls=true
+      - traefik.http.routers.hsespionage.tls.certresolver=letsencrypt
       - traefik.http.routers.hsespionage.service=hsespionage
       - traefik.http.routers.hsespionage-http.rule=Host(`play.hse.ru`)
       - traefik.http.routers.hsespionage-http.entrypoints=web
