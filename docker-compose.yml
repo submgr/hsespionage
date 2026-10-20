@@ -7,63 +7,14 @@
 #   network traefik-public, entrypoint websecure, resolver letsencrypt.
 # Traefik only sees containers on the same Docker socket as its own.
 #
-# Official Node image. Portainer pulls it from Docker Hub; nothing is built.
-#
-# Portainer's Git checkout is NOT on this Docker host. Docs:
-#   https://docs.portainer.io/faqs/troubleshooting/stacks-deployments-and-updates/why-is-my-portainer-backup-so-large
-# Default Git stacks clone inside the Portainer container at /data/compose/<id>/.
-# Relative path volumes (Business Edition only) clone onto the Docker host at
-#   <Local filesystem path>/portainer-compose-unpacker/stacks/<stack-name>/
-#   https://docs.portainer.io/advanced/relative-paths
-# Community Edition and Agent environments do not get that host copy, so this
-# container clones with GIT_TOKEN into its own volume.
-#
-# Set GIT_TOKEN in the stack Environment variables (GitHub PAT, repo read).
+# Portainer Git stack: compose context is the repo checkout, so the image is
+# built from ./Dockerfile (no runtime git clone, no build-on-start).
 
 services:
   hsespionage:
-    image: node:24.21.0-bookworm-slim
-    pull_policy: missing
+    build: .
+    image: hsespionage:latest
     container_name: hsespionage
-    working_dir: /app
-    command:
-      - sh
-      - -c
-      - |
-        set -e
-        if [ -z "$$GIT_TOKEN" ]; then
-          echo "Set GIT_TOKEN in the Portainer stack environment (GitHub PAT with repo read)." >&2
-          echo "Portainer cloned the repo into its own /data/compose/<id>/, which is not on this Docker host." >&2
-          exit 1
-        fi
-        if ! command -v git >/dev/null 2>&1; then
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates
-          rm -rf /var/lib/apt/lists/*
-        fi
-        REPO="https://x-access-token:$$GIT_TOKEN@github.com/$${GIT_REPO:-submgr/hsespionage}.git"
-        BRANCH="$${GIT_BRANCH:-main}"
-        if [ ! -d .git ]; then
-          echo "Cloning $$BRANCH"
-          git clone --depth 1 --branch "$$BRANCH" "$$REPO" /tmp/src
-          find /app -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          cp -a /tmp/src/. /app/
-          rm -rf /tmp/src
-        else
-          git remote set-url origin "$$REPO"
-          git fetch --depth 1 origin "$$BRANCH"
-          git reset --hard "origin/$$BRANCH"
-        fi
-        REV=$$(git rev-parse HEAD)
-        if [ ! -f .output/server/index.mjs ] || [ "$$(cat .output/.rev 2>/dev/null || true)" != "$$REV" ]; then
-          echo "Building $$REV"
-          npm ci --include=dev
-          npm run build
-          echo "$$REV" > .output/.rev
-        fi
-        exec node .output/server/index.mjs
-    volumes:
-      - hsespionage_app:/app
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -71,9 +22,6 @@ services:
       PORT: "3000"
       NITRO_HOST: 0.0.0.0
       NITRO_PORT: "3000"
-      GIT_TOKEN: ${GIT_TOKEN:-}
-      GIT_REPO: ${GIT_REPO:-submgr/hsespionage}
-      GIT_BRANCH: ${GIT_BRANCH:-main}
       RESEARCH_PASSWORD: ${RESEARCH_PASSWORD:-}
       S3_ENDPOINT: ${S3_ENDPOINT:-https://s3.twcstorage.ru}
       S3_REGION: ${S3_REGION:-ru-1}
@@ -100,9 +48,6 @@ services:
       - traefik.http.services.hsespionage.loadbalancer.server.port=3000
       - traefik.http.services.hsespionage.loadbalancer.server.scheme=http
       - traefik.http.services.hsespionage.loadbalancer.passhostheader=true
-
-volumes:
-  hsespionage_app:
 
 networks:
   traefik:
