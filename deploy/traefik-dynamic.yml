@@ -1,18 +1,17 @@
-# File-provider route for the current PM2 process (deploy.sh, port 3000).
-# Traefik does not read Docker labels for a process that is not a container.
+# Routes for play.hse.ru — matches the host Traefik stack:
+#   entrypoints web (127.0.0.1:8080) / websecure (127.0.0.1:8443)
+#   provider: file only (--providers.file.directory=/tmp/dynamic)
+#   network: university-gateway
 #
-# Mount this file into the Traefik container and point the file provider at it:
-#   --providers.file.filename=/etc/traefik/dynamic/hsespionage.yml
-#   --providers.file.watch=true
+# That Traefik has NO docker provider and NO certificatesResolvers.
+# Do not set certResolver / letsencrypt here — it will fail to load.
 #
-# Change the server URL to an address Traefik can open:
-#   Traefik on the host network:  http://127.0.0.1:3000
-#   Traefik in Docker:            http://host.docker.internal:3000
-# The container needs  extra_hosts: ["host.docker.internal:host-gateway"]
-# for that name to resolve on Linux.
+# Merge this into Traefik's /tmp/dynamic/routes.yaml (the heredoc in the
+# traefik service command), or drop this file into that directory.
 #
-# Entrypoints (web, websecure) must match the Traefik static config.
-# No certResolver — do not use Let's Encrypt for this host.
+# Backend = container on university-gateway (docker-compose service name).
+# For PM2 on the host instead, use: http://host.docker.internal:3000
+# and add to Traefik: extra_hosts: ["host.docker.internal:host-gateway"]
 
 http:
   routers:
@@ -42,7 +41,7 @@ http:
         passHostHeader: true
         serversTransport: hsespionage
         servers:
-          - url: http://host.docker.internal:3000
+          - url: http://hsespionage:3000
 
   serversTransports:
     hsespionage:

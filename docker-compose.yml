@@ -1,14 +1,15 @@
-# Traefik labels for play.hse.ru.
+# App container for play.hse.ru on university-gateway.
 #
-# These only work when this service is a container on the same Docker network
-# as Traefik. The names below must match the Traefik process already running
-# on the server:
-# Labels match the Traefik container on this host:
-#   network traefik-public, entrypoint websecure (no Let's Encrypt cert resolver).
-# Traefik only sees containers on the same Docker socket as its own.
+# Host Traefik (university-gateway) currently has ONLY a file provider —
+# these labels are ignored until you add a docker provider to that stack.
+# Prefer deploy/traefik-dynamic.yml merged into Traefik's routes.yaml.
 #
-# Portainer Git stack: compose context is the repo checkout, so the image is
-# built from ./Dockerfile (no runtime git clone, no build-on-start).
+# If you enable Docker discovery on Traefik, also add:
+#   --providers.docker=true
+#   --providers.docker.exposedbydefault=false
+#   --providers.docker.network=university-gateway
+# and mount /var/run/docker.sock (read-only).
+# Still no certResolver: host Traefik has no Let's Encrypt resolver.
 
 services:
   hsespionage:
@@ -37,12 +38,17 @@ services:
       - traefik
     labels:
       - traefik.enable=true
-      - traefik.docker.network=traefik-public
+      - traefik.docker.network=university-gateway
       - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
       - traefik.http.routers.hsespionage.entrypoints=websecure
       - traefik.http.routers.hsespionage.tls=true
       - traefik.http.routers.hsespionage.service=hsespionage
-
+      - traefik.http.routers.hsespionage-http.rule=Host(`play.hse.ru`)
+      - traefik.http.routers.hsespionage-http.entrypoints=web
+      - traefik.http.routers.hsespionage-http.middlewares=hsespionage-https
+      - traefik.http.routers.hsespionage-http.service=hsespionage
+      - traefik.http.middlewares.hsespionage-https.redirectscheme.scheme=https
+      - traefik.http.middlewares.hsespionage-https.redirectscheme.permanent=true
       # Plain HTTP to Node. Do not terminate TLS again on port 3000.
       - traefik.http.services.hsespionage.loadbalancer.server.port=3000
       - traefik.http.services.hsespionage.loadbalancer.server.scheme=http
