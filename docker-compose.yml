@@ -4,7 +4,7 @@
 # as Traefik. The names below must match the Traefik process already running
 # on the server:
 # Labels match the Traefik container on this host:
-#   network traefik-public, entrypoint websecure, resolver letsencrypt.
+#   network traefik-public, entrypoint websecure (no Let's Encrypt cert resolver).
 # Traefik only sees containers on the same Docker socket as its own.
 #
 # Portainer Git stack: compose context is the repo checkout, so the image is
@@ -41,7 +41,6 @@ services:
       - traefik.http.routers.hsespionage.rule=Host(`play.hse.ru`)
       - traefik.http.routers.hsespionage.entrypoints=websecure
       - traefik.http.routers.hsespionage.tls=true
-      - traefik.http.routers.hsespionage.tls.certresolver=letsencrypt
       - traefik.http.routers.hsespionage.service=hsespionage
 
       # Plain HTTP to Node. Do not terminate TLS again on port 3000.

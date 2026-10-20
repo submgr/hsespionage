@@ -11,8 +11,8 @@
 # The container needs  extra_hosts: ["host.docker.internal:host-gateway"]
 # for that name to resolve on Linux.
 #
-# Entrypoints (web, websecure) and the cert resolver name (letsencrypt)
-# must match the Traefik static config.
+# Entrypoints (web, websecure) must match the Traefik static config.
+# No certResolver — do not use Let's Encrypt for this host.
 
 http:
   routers:
@@ -21,8 +21,7 @@ http:
       entryPoints:
         - websecure
       service: hsespionage
-      tls:
-        certResolver: letsencrypt
+      tls: {}
     hsespionage-http:
       rule: Host(`play.hse.ru`)
       entryPoints:
