@@ -107,4 +107,4 @@ volumes:
 networks:
   traefik:
     external: true
-    name: traefik-public
+    name: university-gateway
