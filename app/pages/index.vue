@@ -25,6 +25,7 @@ import {
 } from '~/utils/soundSynthesizer';
 import logoAsset from '~/assets/images/logo.png';
 import logoHomeAsset from '~/assets/images/logo_home.png';
+import gsap from 'gsap';
 
 const QrJoinScanner = defineAsyncComponent(() => import('~/components/player/QrJoinScanner.client.vue'));
 
@@ -873,6 +874,17 @@ watch(isHostLobby, async (on) => {
 
 // Scene-specific state
 const revealedPercentage = ref(0);
+const percentTarget = ref(0);
+const percentDrop = ref(1);
+const percentBallShown = ref(false);
+/** -1 hidden, 0–1 flying out of the ball, 1 sitting in the big slot. */
+const numberPop = ref(1);
+const numberFlight = ref<{ fromX: number; fromY: number; toX: number; toY: number } | null>(null);
+const percentNumberHomeEl = ref<HTMLElement | null>(null);
+const percentBallEl = ref<HTMLElement | null>(null);
+let percentDropRaf = 0;
+let percentDropGen = 0;
+let revealDropAudio: HTMLAudioElement | null = null;
 const isPercentageSlammed = ref(false);
 const resultsPhase = ref<'percentage' | 'players' | 'points'>('percentage');
 const revealedPlayerIndex = ref(-1);
@@ -882,6 +894,17 @@ const hlRevealPhase = ref<'suspense' | 'showA' | 'showB' | 'winner'>('suspense')
 const orderRevealIndex = ref(-1);
 const showPointsFor = ref<string[]>([]);
 const showFinalScoreFor = ref<string[]>([]);
+const displayScores = ref<Record<string, number>>({});
+const activePointsBadge = ref<Record<string, boolean>>({});
+const scoreSlammed = ref<Record<string, boolean>>({});
+
+const getDisplayScore = (playerId: string) => {
+  if (displayScores.value[playerId] !== undefined) {
+    return displayScores.value[playerId];
+  }
+  return game.value?.players?.find((p: Player) => p.id === playerId)?.score ?? 0;
+};
+const resultsListScrollEl = ref<HTMLElement | null>(null);
 const timer = ref(30);
 
 // Ranked players list for results sidebar (sorted by total score, then by round gain)
@@ -891,6 +914,38 @@ const resultsRankedPlayers = computed(() => {
     if (b.score !== a.score) return b.score - a.score;
     return getScoreDiff(b.id) - getScoreDiff(a.id);
   });
+});
+
+const resultsBoard = computed(() => {
+  const n = game.value?.players?.length ?? 0;
+  if (n <= 6) {
+    return {
+      rowGap: 'gap-4',
+      columns: '2.25rem 3.75rem minmax(0,1fr) auto auto',
+      rank: 'text-3xl',
+      avatar: 'w-14 h-14',
+      avatarSize: 54,
+      name: 'text-xl sm:text-2xl',
+      meta: 'text-sm',
+      answer: 'text-lg',
+      score: 'text-3xl sm:text-4xl',
+      showMeta: true,
+    };
+  }
+  // When n > 6 (including 10, 16, 21, 32 players):
+  // 10 players visible at a time with generous, crisp readability!
+  return {
+    rowGap: 'gap-2',
+    columns: '2rem 3.25rem minmax(0,1fr) auto auto',
+    rank: 'text-lg sm:text-xl',
+    avatar: 'w-11 h-11 sm:w-12 sm:h-12',
+    avatarSize: 46,
+    name: 'text-base sm:text-lg',
+    meta: 'text-xs',
+    answer: 'text-sm sm:text-base',
+    score: 'text-xl sm:text-2xl',
+    showMeta: true,
+  };
 });
 
 // Legacy refs for compatibility (will remove later)
@@ -1305,15 +1360,43 @@ const startResultsScene = async () => {
 
   currentScene.value = 'results';
   revealedPercentage.value = 0;
+  percentDrop.value = 0;
+  percentBallShown.value = false;
+  numberPop.value = -1;
+  numberFlight.value = null;
+  percentTarget.value = game.value?.currentQuestion?.correctPercentage || 0;
   isPercentageSlammed.value = false;
+  stopRevealDropAudio();
+  percentDropGen += 1;
+  if (percentDropRaf) cancelAnimationFrame(percentDropRaf);
   resultsPhase.value = 'percentage';
   revealedPlayerIndex.value = -1;
   hlRevealPhase.value = 'suspense';
   orderRevealIndex.value = -1;
   showPointsFor.value = [];
   showFinalScoreFor.value = [];
-  // Show the (still hidden-answer) reveal stage right away — the wait below is the suspense.
-  resultsRevealReady.value = true;
+  if (resultsListScrollEl.value) {
+    resultsListScrollEl.value.scrollTop = 0;
+  }
+  if (game.value?.players) {
+    const ranked = resultsRankedPlayers.value;
+    ranked.forEach((p: Player, idx: number) => {
+      if (idx < 10) {
+        const prev = game.value?.previousScores?.[p.id] ?? (p.score - getScoreDiff(p.id));
+        displayScores.value[p.id] = prev;
+      } else {
+        displayScores.value[p.id] = p.score;
+      }
+      activePointsBadge.value[p.id] = false;
+      scoreSlammed.value[p.id] = false;
+    });
+  }
+  // Show the (still hidden-answer) reveal stage right away with drifting entry — the wait below is the suspense.
+  resultsRevealReady.value = false;
+  nextTick(() => {
+    if (!live()) return;
+    resultsRevealReady.value = true;
+  });
   
   // If the narrator is mid-sentence ("everyone's in!" / "time's up!"), let them finish first.
   await awaitVoiceIdle(live);
@@ -1321,31 +1404,36 @@ const startResultsScene = async () => {
 
   duckMusic(45000);
   playSfx('suspense_buildup.mp3', 0.7);
+
+  const roundType = game.value?.currentRoundType;
+  const toPlayers = () => {
+    resultsPhase.value = 'players';
+    revealPlayersSequentially(game.value?.players.length || 0, live);
+  };
+
+  if (roundType === 'slider') {
+    if (isHostMode.value) await voiceHost.playRevealSuspense();
+    if (!live()) return;
+    percentBallShown.value = true;
+    await new Promise((resolve) => window.setTimeout(resolve, 420));
+    if (!live()) return;
+    animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
+    window.setTimeout(() => { if (live()) toPlayers(); }, 4500);
+    return;
+  }
+
   if (isHostMode.value) {
     void voiceHost.playRevealSuspense();
   }
-  
-  const roundType = game.value?.currentRoundType;
-  
-  // After 1.5s suspense, start the 9.5s reveal audio + animation
+
+  // After 1.5s suspense, staged reveals for the other round types.
   setTimeout(() => {
     if (!live()) return;
     playSfx('percentage_reveal.mp3', 0.9);
-    
-    // Scene-scoped timer: silently dropped if a newer results scene (or another scene) took over.
-    const at = (ms: number, fn: () => void) => window.setTimeout(() => { if (live()) fn(); }, ms);
-    const toPlayers = () => {
-      resultsPhase.value = 'players';
-      revealPlayersSequentially(game.value?.players.length || 0, live);
-    };
 
-    if (roundType === 'slider') {
-      // Slider: count up percentage over ~3.8s, linger on answer, then show players
-      at(500, () => animatePercentage(game.value?.currentQuestion?.correctPercentage || 0));
-      // Give 3.9 seconds for players and room to absorb the true statistic before revealing players
-      at(8200, toPlayers);
-      
-    } else if (roundType === 'higher_lower') {
+    const at = (ms: number, fn: () => void) => window.setTimeout(() => { if (live()) fn(); }, ms);
+
+    if (roundType === 'higher_lower') {
       // Higher/Lower: staged dramatic reveal
       at(1000, () => { hlRevealPhase.value = 'showA'; });
       at(2200, () => { hlRevealPhase.value = 'showB'; });
@@ -1457,14 +1545,32 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     guessPercentage.value = typeof mock.answers[currentPlayerId.value] === 'number'
       ? (mock.answers[currentPlayerId.value] as number)
       : 50;
-    resultsRevealReady.value = true;
+    resultsRevealReady.value = false;
+    nextTick(() => {
+      resultsRevealReady.value = true;
+    });
     resultsPhase.value = 'players';
     revealedPlayerIndex.value = mock.players.length - 1;
     revealedPercentage.value = mock.currentQuestion?.correctPercentage || 53;
+    percentTarget.value = revealedPercentage.value;
+    percentDrop.value = 1;
+    percentBallShown.value = true;
+    numberPop.value = 1;
+    numberFlight.value = null;
     hlRevealPhase.value = 'winner';
     orderRevealIndex.value = 2;
     showPointsFor.value = [];
     showFinalScoreFor.value = mock.players.map(p => p.id);
+    if (resultsListScrollEl.value) {
+      resultsListScrollEl.value.scrollTop = 0;
+    }
+    if (mock.players) {
+      mock.players.forEach((p: Player) => {
+        displayScores.value[p.id] = p.score;
+        activePointsBadge.value[p.id] = false;
+        scoreSlammed.value[p.id] = false;
+      });
+    }
   };
 
   switch (scene) {
@@ -1782,6 +1888,7 @@ const nextRoundSlide = () => {
 };
 
 watch(currentScene, (newScene) => {
+  if (newScene !== 'results') stopRevealDropAudio();
   if (newScene === 'round_intro') {
     duckMusic(4000);
     playSfx('game_start.mp3', 0.85);
@@ -2100,6 +2207,199 @@ const revealPlayersSequentially = (totalPlayers: number, live: () => boolean = (
   revealNext();
 };
 
+let activeDriftTimeline: gsap.core.Timeline | null = null;
+
+/**
+ * Jackbox-style drift entrance animation for results stage cards:
+ * Cards power-slide from off-screen left, heavily angled/banked,
+ * skid across the center with tire inertia overshoot, counter-rebound,
+ * and snap cleanly into their resting positions with elastic recoil.
+ */
+const onResultsDriftEnter = (el: Element, done: () => void) => {
+  if (activeDriftTimeline) {
+    activeDriftTimeline.kill();
+    activeDriftTimeline = null;
+  }
+
+  // Audio: authentic whoosh and slide effect
+  playSfx('player_slide_in.mp3', 0.65);
+  synthWhoosh(0.18);
+
+  const questionCard = el.querySelector('.results-question-card') as HTMLElement | null;
+  const vaultCard = el.querySelector('.results-vault-card') as HTMLElement | null;
+  const otherCards = el.querySelectorAll('.results-drift-card');
+
+  const tl = gsap.timeline({
+    onComplete: () => {
+      // Clear inline transform/filter to let reactive layouts / hover stay crisp
+      if (vaultCard) {
+        gsap.set(vaultCard, { clearProps: 'transform,willChange,filter' });
+      }
+      if (questionCard) {
+        gsap.set(questionCard, { clearProps: 'transform,willChange' });
+      }
+      done();
+    },
+  });
+  activeDriftTimeline = tl;
+
+  if (vaultCard) {
+    // 1. Question card at top: quick banking flick from top-left
+    if (questionCard) {
+      gsap.set(questionCard, {
+        transformOrigin: '50% 50%',
+        willChange: 'transform, opacity',
+      });
+      tl.fromTo(
+        questionCard,
+        {
+          x: -680,
+          y: -50,
+          rotation: -11,
+          scale: 0.88,
+          opacity: 0,
+        },
+        {
+          keyframes: [
+            { x: 22, y: -4, rotation: 2.2, scale: 1.015, opacity: 1, duration: 0.44, ease: 'power3.out' },
+            { x: -5, y: 1, rotation: -0.8, scale: 0.995, duration: 0.18, ease: 'power1.inOut' },
+            { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
+          ],
+        },
+        0
+      );
+    }
+
+    // 2. Hero Vault Card (where players placed their answers):
+    // Full dramatic racecar drift!
+    // Starts off-screen left, heavily angled into the slide (-16deg)
+    // Decelerates hard into center, overshoots to the right (+42px, +5.2deg)
+    // Counter-rebounds with friction dampening (-12px, -1.8deg)
+    // Snaps cleanly to center with subtle rubber recoil
+    gsap.set(vaultCard, {
+      transformOrigin: '40% 60%',
+      willChange: 'transform, opacity, filter',
+    });
+
+    tl.fromTo(
+      vaultCard,
+      {
+        x: -980,
+        y: 80,
+        rotation: -16,
+        scale: 0.86,
+        opacity: 0,
+        filter: 'drop-shadow(-30px 15px 25px rgba(250,204,21,0.5))',
+      },
+      {
+        keyframes: [
+          {
+            x: 42,
+            y: -10,
+            rotation: 5.2,
+            scale: 1.035,
+            opacity: 1,
+            filter: 'drop-shadow(15px 5px 20px rgba(250,204,21,0.35))',
+            duration: 0.5,
+            ease: 'power3.out',
+          },
+          {
+            x: -12,
+            y: 4,
+            rotation: -1.8,
+            scale: 0.99,
+            filter: 'drop-shadow(-4px 2px 10px rgba(0,0,0,0.5))',
+            duration: 0.22,
+            ease: 'power1.inOut',
+          },
+          {
+            x: 3,
+            y: -1,
+            rotation: 0.6,
+            scale: 1.004,
+            duration: 0.12,
+            ease: 'power1.out',
+          },
+          {
+            x: 0,
+            y: 0,
+            rotation: 0,
+            scale: 1,
+            filter: 'drop-shadow(0 0 0 rgba(0,0,0,0))',
+            duration: 0.1,
+            ease: 'power1.inOut',
+          },
+        ],
+      },
+      0.06 // tiny offset behind question card for layered 3D feel
+    );
+  } else if (otherCards.length > 0) {
+    // For higher_lower pair cards or ordering cards
+    gsap.set(otherCards, {
+      transformOrigin: '50% 50%',
+      willChange: 'transform, opacity',
+    });
+    tl.fromTo(
+      otherCards,
+      {
+        x: -780,
+        y: 50,
+        rotation: -13,
+        scale: 0.88,
+        opacity: 0,
+      },
+      {
+        keyframes: [
+          { x: 30, y: -6, rotation: 3.5, scale: 1.02, opacity: 1, duration: 0.48, ease: 'power3.out' },
+          { x: -8, y: 2, rotation: -1.2, scale: 0.99, duration: 0.2, ease: 'power1.inOut' },
+          { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
+        ],
+        stagger: 0.12,
+      },
+      0
+    );
+  } else {
+    // Fallback on root el
+    gsap.set(el, {
+      transformOrigin: '50% 50%',
+      willChange: 'transform, opacity',
+    });
+    tl.fromTo(
+      el,
+      {
+        x: -850,
+        y: 60,
+        rotation: -14,
+        scale: 0.88,
+        opacity: 0,
+      },
+      {
+        keyframes: [
+          { x: 35, y: -8, rotation: 4.2, scale: 1.025, opacity: 1, duration: 0.5, ease: 'power3.out' },
+          { x: -10, y: 3, rotation: -1.4, scale: 0.99, duration: 0.2, ease: 'power1.inOut' },
+          { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
+        ],
+      },
+      0
+    );
+  }
+};
+
+const onResultsDriftLeave = (el: Element, done: () => void) => {
+  if (activeDriftTimeline) {
+    activeDriftTimeline.kill();
+    activeDriftTimeline = null;
+  }
+  gsap.to(el, {
+    opacity: 0,
+    scale: 0.92,
+    y: 24,
+    duration: 0.24,
+    ease: 'power2.in',
+    onComplete: done,
+  });
+};
+
 // Picks the narrator reaction pool from how the room did on this question.
 const pickReactionType = (): 'bullseye' | 'close' | 'miss' | 'spread' | 'general' => {
   const g = game.value;
@@ -2127,18 +2427,130 @@ const pickReactionType = (): 'bullseye' | 'close' | 'miss' | 'spread' | 'general
 
 const MIN_CELEBRATION_MS = 7500;
 
-// Points Surge Wave (Fast & Celebratory, ~2s total)
+const animateScoreRoll = (players: Player[], live: () => boolean) => {
+  return new Promise<void>((resolve) => {
+    const duration = 1200;
+    const startTime = performance.now();
+    let lastTickTime = 0;
+
+    const initialScores: Record<string, number> = {};
+    const targetScores: Record<string, number> = {};
+
+    players.forEach((p) => {
+      const current = p.score;
+      const prev = game.value?.previousScores?.[p.id] ?? (current - getScoreDiff(p.id));
+      initialScores[p.id] = prev;
+      targetScores[p.id] = current;
+    });
+
+    const step = (now: number) => {
+      if (!live()) {
+        resolve();
+        return;
+      }
+
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / duration);
+      const ease = 1 - Math.pow(1 - progress, 3);
+
+      players.forEach((p) => {
+        const from = initialScores[p.id] ?? 0;
+        const to = targetScores[p.id] ?? 0;
+        displayScores.value[p.id] = Math.round(from + (to - from) * ease);
+      });
+
+      if (now - lastTickTime > 55 && progress < 0.95) {
+        lastTickTime = now;
+        synthTap(0.04);
+      }
+
+      if (progress < 1) {
+        requestAnimationFrame(step);
+      } else {
+        players.forEach((p) => {
+          displayScores.value[p.id] = targetScores[p.id] ?? 0;
+        });
+        resolve();
+      }
+    };
+
+    requestAnimationFrame(step);
+  });
+};
+
+const autoScrollLeaderboard = (live: () => boolean): Promise<void> => {
+  return new Promise<void>((resolve) => {
+    const el = resultsListScrollEl.value;
+    if (!el) {
+      resolve();
+      return;
+    }
+
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 15) {
+      resolve();
+      return;
+    }
+
+    // Scroll at readable pace (~90px/s)
+    const scrollDuration = Math.max(3000, Math.min(7000, (maxScroll / 90) * 1000));
+    const startTime = performance.now();
+
+    const crawl = (now: number) => {
+      if (!live() || !resultsListScrollEl.value) {
+        resolve();
+        return;
+      }
+
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / scrollDuration);
+      // Ease in-out
+      const ease = progress < 0.5
+        ? 2 * progress * progress
+        : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+
+      el.scrollTop = maxScroll * ease;
+
+      if (progress < 1) {
+        requestAnimationFrame(crawl);
+      } else {
+        // Hold at bottom for 2.4s so lower players see themselves
+        window.setTimeout(() => {
+          if (!live()) {
+            resolve();
+            return;
+          }
+          // Smooth glide back to top
+          el.scrollTo({ top: 0, behavior: 'smooth' });
+          window.setTimeout(() => {
+            resolve();
+          }, 1200);
+        }, 2400);
+      }
+    };
+
+    requestAnimationFrame(crawl);
+  });
+};
+
+// Points Surge Wave (Jackbox Style: Badge Pop -> Count-up Roll -> Impact Slam -> Auto-scroll for >10 players)
 const revealPointsWave = async (live: () => boolean = () => true) => {
   if (!game.value) return;
   const players = game.value.players;
   const roomCode = game.value.roomCode;
   const questionKey = `${game.value.currentRound}:${game.value.currentQuestionInRound}`;
   
-  // Show points for all players simultaneously
-  showPointsFor.value = players.map(p => p.id);
+  const allRanked = resultsRankedPlayers.value;
+  // Animate points only for top 10 players; remaining players already display their final scores
+  const top10 = allRanked.slice(0, 10);
+
+  // Step 1: Pop in the +points badges only for top 10
+  top10.forEach((p: Player) => {
+    activePointsBadge.value[p.id] = true;
+  });
   
-  // Play punchy celebratory sound
-  const maxDiff = Math.max(...players.map(p => getScoreDiff(p.id)), 0);
+  // Play punchy celebratory sound based on top 10 performance
+  const maxDiff = Math.max(...top10.map(p => getScoreDiff(p.id)), 0);
   if (maxDiff >= 1000) {
     playSfx('points_pop_perfect.mp3', 0.85);
   } else if (maxDiff > 0) {
@@ -2147,13 +2559,44 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
     playSfx('points_pop_zero.mp3', 0.6);
   }
 
-  await new Promise((r) => window.setTimeout(r, 1600));
+  // Brief beat for badge to pop in with flair before count-up starts
+  await new Promise((r) => window.setTimeout(r, 380));
   if (!live()) return;
 
-  // Show final scores with applause
-  showPointsFor.value = [];
-  showFinalScoreFor.value = players.map(p => p.id);
-  playSfx('applause.mp3', 0.5);
+  // Step 2: Smooth count-up roll only for top 10
+  await animateScoreRoll(top10, live);
+  if (!live()) return;
+
+  // Step 3: Slam effect on final score only for top 10
+  top10.forEach((p: Player) => {
+    if (getScoreDiff(p.id) > 0) {
+      scoreSlammed.value[p.id] = true;
+    }
+  });
+
+  if (maxDiff > 0) {
+    playSfx('applause.mp3', 0.5);
+  }
+
+  window.setTimeout(() => {
+    top10.forEach((p: Player) => {
+      scoreSlammed.value[p.id] = false;
+    });
+  }, 400);
+
+  // Step 4: Fade out the badges after celebration hold
+  await new Promise((r) => window.setTimeout(r, 1200));
+  if (!live()) return;
+
+  top10.forEach((p: Player) => {
+    activePointsBadge.value[p.id] = false;
+  });
+
+  // Step 5: Smoothly crawl down to show players 11+ if room has > 10 players
+  if (allRanked.length > 10) {
+    await autoScrollLeaderboard(live);
+    if (!live()) return;
+  }
 
   if (!isHostMode.value) return;
 
@@ -2180,28 +2623,177 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
   }
 };
 
+/** The reveal track's hit is ~0.88s; the rest of the file is tail. The ball lands on that hit. */
+const DROP_IMPACT = 0.88;
+const DROP_SPAN = 1.35;
+
+const dropPose = computed(() => {
+  const t = Math.min(1, Math.max(0, percentDrop.value));
+  const target = percentTarget.value;
+  const s = t * DROP_SPAN;
+  const fallU = Math.min(1, s / DROP_IMPACT);
+  const g = 0.22 * fallU + 0.78 * fallU * fallU * fallU;
+  const falling = s < DROP_IMPACT;
+  const x = falling ? 50 + (target - 50) * g : target;
+  const dropY = -250 * (1 - g);
+  let y = dropY;
+  let scaleX = falling ? 1 - 0.18 * g : 1;
+  let scaleY = falling ? 1 + 0.55 * g : 1;
+  let rotate = falling ? -18 + 28 * g : 0;
+  let showNumber = false;
+  let slam = false;
+  if (!falling) {
+    const b = s - DROP_IMPACT;
+    const bounce = Math.sin(Math.min(b, 0.46) * 14) * Math.exp(-b * 7) * -28;
+    const squash = Math.exp(-b * 16);
+    y = bounce;
+    scaleX = 1 + 0.34 * squash;
+    scaleY = 1 - 0.38 * squash;
+    rotate = bounce * 0.15;
+    showNumber = true;
+    slam = b > 0.04;
+  }
+  const height = Math.min(1, Math.abs(Math.min(y, 0)) / 250);
+  const ghosts = falling
+    ? [0.045, 0.09].map((lag, i) => {
+        const gs = Math.max(0, s - lag);
+        const gu = Math.min(1, gs / DROP_IMPACT);
+        const gg = 0.22 * gu + 0.78 * gu * gu * gu;
+        return {
+          i,
+          x: 50 + (target - 50) * gg,
+          y: -250 * (1 - gg),
+          opacity: 0.28 - i * 0.1,
+        };
+      })
+    : [];
+  return {
+    x,
+    y,
+    scaleX,
+    scaleY,
+    rotate,
+    shadow: 0.15 + 0.7 * (1 - height),
+    shadowScale: 0.45 + 0.7 * (1 - height),
+    fill: showNumber ? target : 0,
+    showNumber,
+    slam,
+    ghosts,
+  };
+});
+
+function emergeEase(u: number) {
+  const c1 = 1.35;
+  const c3 = c1 + 1;
+  return 1 + c3 * (u - 1) ** 3 + c1 * (u - 1) ** 2;
+}
+
+const numberFlyStyle = computed(() => {
+  const flight = numberFlight.value;
+  const u = numberPop.value;
+  if (!flight || u < 0 || u > 1) return {};
+  const ease = emergeEase(u);
+  const arc = Math.sin(Math.min(1, u) * Math.PI) * -36;
+  const scale = Math.max(0.05, 0.08 + 0.92 * ease);
+  return {
+    left: `${flight.fromX + (flight.toX - flight.fromX) * ease}px`,
+    top: `${flight.fromY + (flight.toY - flight.fromY) * ease + arc}px`,
+    opacity: Math.min(1, u * 2.4),
+    transform: `translate(-50%, -50%) scale(${scale})`,
+  };
+});
+
+function beginNumberFlight() {
+  const ball = percentBallEl.value;
+  const home = percentNumberHomeEl.value;
+  if (!ball || !home) {
+    numberPop.value = 1;
+    numberFlight.value = null;
+    return;
+  }
+  const b = ball.getBoundingClientRect();
+  const h = home.getBoundingClientRect();
+  numberFlight.value = {
+    fromX: b.left + b.width / 2,
+    fromY: b.top + b.height / 2,
+    toX: h.left + h.width / 2,
+    toY: h.top + h.height / 2,
+  };
+  numberPop.value = 0;
+}
+
+function stopRevealDropAudio() {
+  if (!revealDropAudio) return;
+  revealDropAudio.pause();
+  revealDropAudio = null;
+}
+
+function playRevealDropAudio() {
+  if (isMuted.value || !isHostMode.value) return;
+  stopRevealDropAudio();
+  const audio = new Audio('/audio/sfx/reveal-drop-take3.mp3');
+  audio.preload = 'auto';
+  audio.volume = 0.9;
+  audio.dataset.live = '0';
+  audio.addEventListener('playing', () => {
+    audio.dataset.live = '1';
+  }, { once: true });
+  revealDropAudio = audio;
+  audio.play().catch(() => {});
+}
+
 const animatePercentage = (target: number) => {
-    const duration = 3800; // 3.8s energetic suspense roll synced to percentage_reveal.mp3 build-up
-    const startTime = Date.now();
-    isPercentageSlammed.value = false;
-    
-    const animate = () => {
-        const elapsed = Date.now() - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-        
-        // Easing curve: swift start building suspense up to the target slam
-        const eased = 1 - Math.pow(1 - progress, 3);
-        revealedPercentage.value = Math.min(100, Math.max(0, Math.round(target * eased)));
-        
-        if (progress < 1) {
-            requestAnimationFrame(animate);
-        } else {
-            revealedPercentage.value = target;
-            isPercentageSlammed.value = true;
-            playSfx('points_pop_perfect.mp3', 0.85);
-        }
-    };
-    animate();
+  const safe = Math.min(100, Math.max(0, Math.round(target)));
+  const gen = ++percentDropGen;
+  percentTarget.value = safe;
+  percentDrop.value = 0;
+  numberPop.value = -1;
+  numberFlight.value = null;
+  revealedPercentage.value = 0;
+  isPercentageSlammed.value = false;
+  playRevealDropAudio();
+  if (percentDropRaf) cancelAnimationFrame(percentDropRaf);
+  const armed = performance.now();
+  const launchAt = DROP_IMPACT + 0.14;
+  const flightMs = 720;
+  let flightClock: number | null = null;
+  const step = (now: number) => {
+    if (gen !== percentDropGen) return;
+    const audio = revealDropAudio;
+    const live = Boolean(audio && audio.dataset.live === '1');
+    const seconds = live
+      ? audio!.currentTime
+      : !audio
+        ? (now - armed) / 1000
+        : now - armed > 500
+          ? (now - armed - 500) / 1000
+          : 0;
+    const t = Math.min(1, Math.max(0, seconds / DROP_SPAN));
+    percentDrop.value = t;
+    if (flightClock === null && seconds >= launchAt) {
+      beginNumberFlight();
+      flightClock = now;
+    }
+    if (flightClock !== null && numberPop.value < 1) {
+      const u = Math.min(1, (now - flightClock) / flightMs);
+      numberPop.value = u >= 1 ? 1 : u;
+      if (u >= 1) {
+        numberFlight.value = null;
+        revealedPercentage.value = safe;
+        isPercentageSlammed.value = true;
+      }
+    }
+    if (t < 1 || numberPop.value < 1) {
+      percentDropRaf = requestAnimationFrame(step);
+      return;
+    }
+    percentDrop.value = 1;
+    numberPop.value = 1;
+    numberFlight.value = null;
+    revealedPercentage.value = safe;
+    isPercentageSlammed.value = true;
+  };
+  percentDropRaf = requestAnimationFrame(step);
 };
 
 // Actions — createGame removed, now handled by /create page
@@ -2937,7 +3529,7 @@ const formatPlayerAnswer = (playerId: string) => {
     <!-- GAME CONTAINER -->
       <div
         v-if="game && (isHostMode || game.status !== 'LOBBY')"
-        :class="isPlayerScreen ? 'flex-1 flex flex-col items-center w-full min-h-[calc(100vh-80px)]' : 'w-full max-w-5xl flex flex-col items-center mt-4'"
+        :class="isPlayerScreen ? 'flex-1 flex flex-col items-center w-full min-h-[calc(100vh-80px)]' : currentScene === 'results' ? 'w-full flex-1 self-stretch flex flex-col items-center mt-1 px-3 sm:px-4 md:pl-6 md:pr-3' : 'w-full max-w-5xl flex flex-col items-center mt-4'"
       >
         
         <!-- VIEW: LOBBY -->
@@ -3880,19 +4472,23 @@ const formatPlayerAnswer = (playerId: string) => {
         </Transition>
 
         <!-- VIEW: ROUND RESULTS - Epic Reveal (host only when mainActivitiesOnlyOnHost) -->
-        <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="w-full flex">
+        <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="w-full flex-1 self-stretch flex items-center justify-between gap-6 lg:gap-10 min-h-[calc(100vh-6.5rem)]">
           
-          <!-- LEFT: Big Results Reveal (varies by round type) -->
-          <div class="flex-1 flex flex-col items-center justify-center">
-            <Transition name="reveal">
-              <div v-if="resultsRevealReady" class="text-center">
+          <!-- LEFT: Big Results Reveal -->
+          <div class="flex-1 min-w-0 flex flex-col items-center justify-center">
+            <Transition
+              :css="false"
+              @enter="onResultsDriftEnter"
+              @leave="onResultsDriftLeave"
+            >
+              <div v-if="resultsRevealReady" class="text-center w-full flex flex-col items-center justify-center">
                 
                 <!-- SLIDER: Show percentage - Jackbox Vault Gauge Reveal -->
                 <template v-if="game.currentRoundType === 'slider'">
                   <div class="flex flex-col items-center justify-center max-w-3xl mx-auto w-full px-4">
                     
                     <!-- QUESTION CARD AT TOP (Immediate context) -->
-                    <div class="w-full max-w-2xl mb-4 p-4 sm:p-5 rounded-3xl bg-white/10 backdrop-blur-md border-2 border-white/20 shadow-xl text-center">
+                    <div class="results-question-card results-drift-card w-full max-w-2xl mb-4 p-4 sm:p-5 rounded-3xl bg-white/10 backdrop-blur-md border-2 border-white/20 shadow-xl text-center">
                       <div class="inline-block px-3 py-0.5 rounded-full bg-yellow-400 text-black text-[11px] font-black uppercase tracking-wider mb-2 shadow-sm">
                         {{ game.currentQuestion?.category || 'ВОПРОС РАУНДА' }}
                       </div>
@@ -3903,8 +4499,8 @@ const formatPlayerAnswer = (playerId: string) => {
 
                     <!-- HERO PERCENTAGE VAULT CARD -->
                     <div
-                      class="relative w-full max-w-2xl p-6 sm:p-8 rounded-3xl bg-[#140827]/95 border-4 border-yellow-400/80 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(250,204,21,0.25)] flex flex-col items-center transition-all duration-300"
-                      :class="isPercentageSlammed ? 'scale-100 border-yellow-400 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_55px_rgba(250,204,21,0.5)]' : 'scale-[0.98]'"
+                      class="results-vault-card relative w-full max-w-2xl p-6 sm:p-8 rounded-3xl bg-[#140827]/95 border-4 border-yellow-400/80 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(250,204,21,0.25)] flex flex-col items-center transition-[border-color,box-shadow] duration-300"
+                      :class="isPercentageSlammed ? 'border-yellow-400 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_55px_rgba(250,204,21,0.5)]' : ''"
                     >
                       <!-- STAMP / BADGE -->
                       <div class="flex items-center gap-2 px-4 py-1.5 rounded-full bg-yellow-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider mb-2 shadow-[0_3px_0_#000]">
@@ -3925,13 +4521,14 @@ const formatPlayerAnswer = (playerId: string) => {
                         aria-hidden="true"
                       ></div>
 
-                      <!-- BIG NUMBER DISPLAY -->
+                      <!-- BIG NUMBER DISPLAY. Stays in layout; the flying copy comes out of the ball. -->
                       <div class="relative z-10 my-1 sm:my-2">
                         <div
-                          class="percentage-number font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight transition-transform duration-200"
-                          :class="isPercentageSlammed ? 'scale-105' : ''"
+                          ref="percentNumberHomeEl"
+                          class="percentage-number font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight"
+                          :style="{ opacity: numberPop >= 1 ? 1 : 0 }"
                         >
-                          {{ revealedPercentage }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
+                          {{ percentTarget }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
                         </div>
                       </div>
 
@@ -3950,21 +4547,65 @@ const formatPlayerAnswer = (playerId: string) => {
                         <div class="relative w-full h-8 sm:h-10 bg-[#080214] rounded-full p-1 border-3 border-white/50 shadow-[inset_0_4px_12px_rgba(0,0,0,0.9)] overflow-visible">
                           <!-- Filled progress bar -->
                           <div
-                            class="h-full rounded-full transition-all duration-100 bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 shadow-[0_0_20px_rgba(250,204,21,0.8)]"
-                            :style="{ width: `${revealedPercentage}%` }"
+                            class="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 shadow-[0_0_20px_rgba(250,204,21,0.8)]"
+                            :style="{ width: `${dropPose.fill}%` }"
                           ></div>
 
-                          <!-- Glowing target needle marker -->
                           <div
-                            class="absolute top-1/2 -translate-y-1/2 -ml-5 sm:-ml-6 w-10 sm:w-12 h-10 sm:h-12 rounded-full bg-yellow-400 border-3 border-white shadow-[0_0_25px_rgba(250,204,21,1),0_4px_12px_rgba(0,0,0,0.8)] flex items-center justify-center transition-all duration-100 z-20"
-                            :style="{ left: `${revealedPercentage}%` }"
+                            v-if="percentBallShown"
+                            class="absolute top-1/2 h-2.5 w-8 sm:w-10 rounded-full bg-black/80 z-10 pointer-events-none"
+                            :style="{
+                              left: `${dropPose.x}%`,
+                              opacity: dropPose.shadow,
+                              transform: `translate(-50%, 14px) scale(${dropPose.shadowScale}, 0.7)`,
+                            }"
+                          />
+                          <div
+                            v-for="ghost in dropPose.ghosts"
+                            v-show="percentBallShown"
+                            :key="ghost.i"
+                            class="absolute top-1/2 w-10 sm:w-12 h-10 sm:h-12 rounded-full bg-yellow-200 border-2 border-white/50 z-10 pointer-events-none"
+                            :style="{
+                              left: `${ghost.x}%`,
+                              opacity: ghost.opacity,
+                              transform: `translate(-50%, calc(-50% + ${ghost.y}px))`,
+                            }"
+                          />
+                          <div
+                            v-if="percentBallShown"
+                            ref="percentBallEl"
+                            class="absolute top-1/2 w-10 sm:w-12 h-10 sm:h-12 z-20"
+                            :style="{
+                              left: `${dropPose.x}%`,
+                              transform: `translate(-50%, calc(-50% + ${dropPose.y}px)) rotate(${dropPose.rotate}deg)`,
+                            }"
                           >
-                            <span class="w-3.5 h-3.5 bg-black rounded-full border-2 border-yellow-300"></span>
+                            <div class="percent-ball-pop w-full h-full">
+                              <div
+                                class="w-full h-full rounded-full bg-yellow-400 border-3 border-white flex items-center justify-center"
+                                :style="{
+                                  transform: `scale(${dropPose.scaleX}, ${dropPose.scaleY})`,
+                                  boxShadow: dropPose.slam ? '0 0 26px rgba(250,204,21,1), 0 6px 0 rgba(0,0,0,0.35)' : '0 12px 16px rgba(0,0,0,0.35)',
+                                }"
+                              >
+                                <span class="w-3.5 h-3.5 bg-black rounded-full border-2 border-yellow-300"></span>
+                              </div>
+                            </div>
                           </div>
                         </div>
                       </div>
 
                     </div>
+
+                    <Teleport to="body">
+                      <div
+                        v-if="numberFlight && numberPop >= 0 && numberPop < 1"
+                        class="percentage-number fixed z-[80] font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight pointer-events-none whitespace-nowrap"
+                        :style="numberFlyStyle"
+                      >
+                        {{ percentTarget }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
+                      </div>
+                    </Teleport>
 
                   </div>
                 </template>
@@ -3972,7 +4613,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 <!-- HIGHER/LOWER: Staged dramatic reveal -->
                 <template v-if="game.currentRoundType === 'higher_lower'">
                   <div class="w-full flex justify-center mb-6">
-                    <GameCardQuestion class="max-w-xl min-h-[90px] md:min-h-[110px]">
+                    <GameCardQuestion class="results-drift-card max-w-xl min-h-[90px] md:min-h-[110px]">
                       <div class="text-[#0c234a] text-xl md:text-3xl font-black uppercase tracking-wider">
                         {{ hlRevealPhase === 'winner' ? '🏆 Победитель!' : 'Кто больше...' }}
                       </div>
@@ -4033,7 +4674,7 @@ const formatPlayerAnswer = (playerId: string) => {
                   <div class="text-purple-300 text-xl md:text-2xl mb-6 font-bold uppercase tracking-widest">
                     Правильный порядок
                   </div>
-                  <div class="space-y-4 max-w-lg mx-auto">
+                  <div class="results-drift-card space-y-4 max-w-lg mx-auto">
                     <TransitionGroup name="order-reveal">
                       <div v-for="(qIdx, pos) in game.questionTriplet?.correctOrder" 
                         :key="qIdx" 
@@ -4059,48 +4700,57 @@ const formatPlayerAnswer = (playerId: string) => {
             </Transition>
           </div>
           
-          <!-- RIGHT EDGE: round standings, no card chrome — plain rows hugging the right edge
-               over a soft left→right shade for legibility (supports 2 to 32 players). -->
-          <div class="results-edge-list fixed right-0 top-14 bottom-4 z-40 w-64 sm:w-72 md:w-80 flex flex-col justify-center pointer-events-none">
+          <!-- RIGHT: round standings — clean rows over soft shade (max 10 visible at once, auto-scrolls down for >10 players). -->
+          <div class="results-edge-list relative self-stretch w-full max-w-[420px] sm:max-w-[460px] lg:max-w-[500px] shrink-0 flex flex-col justify-center pointer-events-none z-20 py-4 pr-1 sm:pr-2">
             <div class="results-edge-shade" aria-hidden="true"></div>
 
-            <div class="relative flex-1 min-h-0 overflow-y-auto no-scrollbar py-2 pr-3 sm:pr-5 pl-6 flex flex-col">
-              <TransitionGroup name="player-reveal" tag="div" class="flex flex-col my-auto" :class="game.players.length <= 6 ? 'gap-2' : game.players.length <= 14 ? 'gap-1' : 'gap-0.5'">
+            <div
+              ref="resultsListScrollEl"
+              class="relative z-10 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar py-2 px-1 flex flex-col"
+              :class="resultsRankedPlayers.length > 10 ? 'max-h-[580px]' : 'flex-1 justify-center'"
+              :style="resultsRankedPlayers.length > 10 ? { maskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)', WebkitMaskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)' } : {}"
+            >
+              <TransitionGroup
+                name="player-reveal"
+                tag="div"
+                class="flex flex-col"
+                :class="[resultsBoard.rowGap, resultsRankedPlayers.length <= 10 ? 'my-auto' : 'my-0']"
+              >
                 <div
                   v-for="(player, index) in resultsRankedPlayers"
                   :key="player.id"
                   v-show="index <= revealedPlayerIndex"
-                  class="results-edge-row flex items-center justify-end gap-2 sm:gap-2.5 transition-opacity duration-300"
-                  :class="game.players.length <= 6 ? 'py-0.5' : ''"
+                  class="results-edge-row grid items-center gap-x-2.5 sm:gap-x-3 transition-opacity duration-300 py-0.5"
+                  :style="{ gridTemplateColumns: resultsBoard.columns }"
                 >
                   <!-- Rank -->
                   <span
-                    class="w-6 text-right font-black font-mono tabular-nums flex-shrink-0"
+                    class="text-right font-black font-mono tabular-nums select-none"
                     :class="[
-                      game.players.length <= 6 ? 'text-sm' : 'text-[11px]',
-                      index === 0 ? 'text-yellow-300' : index === 1 ? 'text-purple-200' : index === 2 ? 'text-amber-300' : 'text-white/45'
+                      resultsBoard.rank,
+                      index === 0 ? 'text-yellow-300 drop-shadow-[0_0_8px_rgba(250,204,21,0.8)]' : index === 1 ? 'text-purple-200' : index === 2 ? 'text-amber-300' : 'text-white/45'
                     ]"
                   >{{ index + 1 }}</span>
 
                   <!-- Avatar -->
                   <div
-                    class="flex-shrink-0 rounded-lg overflow-hidden flex items-center justify-center"
+                    class="rounded-xl overflow-hidden flex items-center justify-center shrink-0 transition-all"
                     :class="[
-                      game.players.length <= 6 ? 'w-8 h-8' : 'w-6 h-6',
-                      index === 0 && getScoreDiff(player.id) > 0 ? 'ring-2 ring-yellow-300/80' : ''
+                      resultsBoard.avatar,
+                      index === 0 && getScoreDiff(player.id) > 0 ? 'ring-2 ring-yellow-300/80 shadow-[0_0_12px_rgba(250,204,21,0.5)]' : ''
                     ]"
                   >
-                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="game.players.length <= 6 ? 30 : 22" />
+                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="resultsBoard.avatarSize" />
                   </div>
 
                   <!-- Name + accuracy -->
-                  <div class="flex-1 min-w-0 text-right">
-                    <div class="font-black text-white leading-tight min-w-0" :class="game.players.length <= 6 ? 'text-sm' : 'text-[11px]'">
+                  <div class="min-w-0 overflow-hidden text-left flex flex-col justify-center">
+                    <div class="font-black text-white leading-tight truncate" :class="resultsBoard.name">
                       <ScrollingName :name="player.name" />
                     </div>
                     <div
-                      v-if="game.players.length <= 6"
-                      class="text-[10px] font-bold leading-tight"
+                      v-if="resultsBoard.showMeta"
+                      class="font-bold leading-tight truncate uppercase tracking-wider text-[11px] mt-0.5"
                       :class="getScoreDiff(player.id) > 0 ? 'text-emerald-300' : 'text-white/40'"
                     >
                       {{ getAccuracyLabel(player.id) }}
@@ -4109,21 +4759,42 @@ const formatPlayerAnswer = (playerId: string) => {
 
                   <!-- Answer -->
                   <span
-                    class="font-mono font-bold text-purple-200/90 flex-shrink-0 text-right"
-                    :class="game.players.length <= 6 ? 'text-xs min-w-[36px]' : 'text-[10px] min-w-[30px]'"
+                    class="font-mono font-bold text-purple-200/90 text-right whitespace-nowrap pl-1"
+                    :class="resultsBoard.answer"
                   >{{ formatPlayerAnswer(player.id) }}</span>
 
-                  <!-- Points / Score -->
-                  <span
-                    v-if="showPointsFor.includes(player.id)"
-                    class="font-black font-mono text-emerald-300 flex-shrink-0 text-right animate-bounce"
-                    :class="game.players.length <= 6 ? 'text-sm min-w-[52px]' : 'text-[11px] min-w-[44px]'"
-                  >+{{ getScoreDiff(player.id) }}</span>
-                  <span
-                    v-else
-                    class="font-black font-mono text-yellow-300 flex-shrink-0 text-right tabular-nums"
-                    :class="game.players.length <= 6 ? 'text-sm min-w-[52px]' : 'text-[11px] min-w-[44px]'"
-                  >{{ player.score }}</span>
+                  <!-- Score with Floating Bonus Tag -->
+                  <div class="relative flex items-center justify-end pl-2 min-w-[64px] sm:min-w-[76px]">
+                    <!-- Floating Bonus Tag (+1000) -->
+                    <Transition name="points-badge">
+                      <span
+                        v-if="activePointsBadge[player.id]"
+                        class="absolute -top-3.5 right-0 font-black font-mono text-xs sm:text-sm tracking-tight pointer-events-none z-30 select-none whitespace-nowrap"
+                        :class="[
+                          getScoreDiff(player.id) >= 1000
+                            ? 'text-yellow-300 drop-shadow-[0_0_8px_rgba(250,204,21,1)]'
+                            : getScoreDiff(player.id) > 0
+                              ? 'text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                              : 'text-white/40'
+                        ]"
+                      >
+                        +{{ getScoreDiff(player.id) }}
+                      </span>
+                    </Transition>
+
+                    <!-- Rolling Score Number -->
+                    <span
+                      class="font-black font-mono text-right whitespace-nowrap tabular-nums transition-transform duration-200"
+                      :class="[
+                        resultsBoard.score,
+                        scoreSlammed[player.id]
+                          ? 'scale-120 text-yellow-300 drop-shadow-[0_0_16px_rgba(250,204,21,1)]'
+                          : 'text-yellow-300'
+                      ]"
+                    >
+                      {{ getDisplayScore(player.id) }}
+                    </span>
+                  </div>
                 </div>
               </TransitionGroup>
             </div>
@@ -5234,22 +5905,66 @@ body {
 /* Results: right-edge standings without a card. A soft left→right shade keeps text readable
    over the busy background; rows get a micro text-shadow for the same reason. */
 .results-edge-shade {
-  position: absolute;
-  inset: -24px -16px -24px 0;
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: min(860px, 55vw);
   pointer-events: none;
+  z-index: 0;
   background: linear-gradient(
     90deg,
     rgba(6, 2, 18, 0) 0%,
-    rgba(6, 2, 18, 0.35) 22%,
-    rgba(6, 2, 18, 0.62) 55%,
-    rgba(6, 2, 18, 0.72) 100%
+    rgba(6, 2, 18, 0.45) 24%,
+    rgba(6, 2, 18, 0.78) 55%,
+    rgba(6, 2, 18, 0.92) 82%,
+    rgba(6, 2, 18, 0.98) 100%
   );
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+
+/* Ensure no unwanted browser vertical scrollbar tracks on results screen / host display */
+body:has(.results-edge-list) {
+  overflow-y: hidden !important;
 }
 
 .results-edge-row {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.55);
+}
+
+/* Points Badge pop-in and float-out (Jackbox style) */
+.points-badge-enter-active {
+  animation: pointsBadgePop 0.42s cubic-bezier(0.175, 0.885, 0.32, 1.35) both;
+}
+.points-badge-leave-active {
+  transition: opacity 0.4s ease-out, transform 0.4s ease-out;
+}
+.points-badge-leave-to {
+  opacity: 0;
+  transform: translateY(-8px) scale(0.9);
+}
+
+@keyframes pointsBadgePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) translateY(6px);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.3) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes percentBallPop {
+  0% { opacity: 0; transform: scale(0.12); }
+  65% { opacity: 1; transform: scale(1.22); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.percent-ball-pop {
+  animation: percentBallPop 0.34s cubic-bezier(0.2, 0.85, 0.25, 1.25) both;
 }
 
 .no-scrollbar {

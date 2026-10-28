@@ -13,6 +13,7 @@
     "@aws-sdk/client-s3": "^3.1134.0",
     "@dicebear/collection": "^9.4.3",
     "@dicebear/core": "^9.4.3",
+    "gsap": "^3.15.0",
     "nuxt": "^4.5.1",
     "qr-scanner": "^1.4.2",
     "qrcode": "^1.5.4",
