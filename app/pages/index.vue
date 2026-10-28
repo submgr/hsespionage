@@ -1900,6 +1900,11 @@ watch(currentScene, (newScene) => {
   if (newScene === 'survey' && isHostMode.value) {
     voiceHost.playSurveyIntro();
   }
+
+  if (newScene === 'question') {
+    playSfx('question_appear_v2.mp3', 0.85);
+    synthWhoosh(0.22);
+  }
 });
 
 // Total questions answered so far
@@ -4178,8 +4183,8 @@ const formatPlayerAnswer = (playerId: string) => {
             <template v-if="game.currentRoundType === 'slider'">
               <!-- HOST: Question Card only -->
               <Transition name="question">
-                <div v-if="showQuestion" class="w-full flex justify-center mb-4 md:mb-8">
-                  <GameCardQuestion class="max-w-4xl min-h-[140px] md:min-h-[180px]">
+                <div v-if="showQuestion" :key="game.currentQuestion?.id || game.currentQuestionInRound" class="w-full flex justify-center mb-4 md:mb-8">
+                  <GameCardQuestion :key="game.currentQuestion?.id || game.currentQuestionInRound" class="max-w-4xl min-h-[140px] md:min-h-[180px]">
                     <div v-if="game.currentQuestion?.category" class="inline-block bg-yellow-400 text-black px-3 py-1 rounded-full text-xs md:text-sm font-black mb-2 md:mb-3 uppercase tracking-wider shadow-sm">
                       {{ game.currentQuestion.category }}
                     </div>
@@ -4235,9 +4240,9 @@ const formatPlayerAnswer = (playerId: string) => {
 
               <!-- HOST VIEW: Higher/Lower (Exact layout from reference image) -->
               <Transition name="question">
-                <div v-if="showQuestion && isHostMode" class="w-full flex flex-col items-center">
+                <div v-if="showQuestion && isHostMode" :key="game.currentPair?.questionA?.id || game.currentQuestionInRound" class="w-full flex flex-col items-center">
                   <!-- Centered Top Question Card -->
-                  <GameCardQuestion class="mb-6 md:mb-10">
+                  <GameCardQuestion :key="game.currentPair?.questionA?.id || game.currentQuestionInRound" class="mb-6 md:mb-10">
                     <div class="text-xs md:text-sm font-black uppercase tracking-widest text-[#0c234a]/60 mb-1">
                       {{ currentRoundInfo?.emoji }} {{ currentRoundInfo?.name }}
                     </div>
@@ -4332,8 +4337,8 @@ const formatPlayerAnswer = (playerId: string) => {
 
               <!-- HOST VIEW: Ordering -->
               <Transition name="question">
-                <div v-if="showQuestion && isHostMode" class="w-full flex flex-col items-center">
-                  <GameCardQuestion class="mb-6 md:mb-10">
+                <div v-if="showQuestion && isHostMode" :key="game.questionTriplet?.id || game.currentQuestionInRound" class="w-full flex flex-col items-center">
+                  <GameCardQuestion :key="game.questionTriplet?.id || game.currentQuestionInRound" class="mb-6 md:mb-10">
                     <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a]">
                       Расставь от БОЛЬШЕГО к меньшему
                     </h2>
@@ -6095,47 +6100,17 @@ body:has(.results-edge-list) {
 }
 
 .question-enter-active {
-  animation: questionAppearSlow 4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+  transition: opacity 0.2s ease-out;
 }
 .question-leave-active {
-  transition: all 0.3s ease;
+  transition: opacity 0.2s ease-in, transform 0.2s ease-in;
 }
 .question-enter-from {
   opacity: 0;
-  transform: scale(0.3);
-  filter: blur(10px);
 }
 .question-leave-to {
   opacity: 0;
-  transform: scale(0.9);
-}
-
-@keyframes questionAppearSlow {
-  0% {
-    opacity: 0;
-    transform: scale(0.3);
-    filter: blur(10px);
-  }
-  40% {
-    opacity: 0.6;
-    transform: scale(0.7);
-    filter: blur(4px);
-  }
-  70% {
-    opacity: 0.9;
-    transform: scale(0.95);
-    filter: blur(1px);
-  }
-  85% {
-    opacity: 0.95;
-    transform: scale(1.02);
-    filter: blur(0);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    filter: blur(0);
-  }
+  transform: scale(0.96);
 }
 
 .reveal-enter-active {
