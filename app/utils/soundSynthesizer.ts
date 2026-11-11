@@ -14,7 +14,7 @@ function getAudioContext(): AudioContext | null {
     }
   }
   if (audioCtx && audioCtx.state === 'suspended') {
-    void audioCtx.resume().catch(() => { });
+    void audioCtx.resume().catch(() => {});
   }
   return audioCtx;
 }
