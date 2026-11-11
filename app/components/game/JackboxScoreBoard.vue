@@ -4,7 +4,6 @@ import type { Player } from '~/server/utils/gameState';
 import PlayerGameAvatar from '~/components/player/GameAvatar.vue';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
-import { synthFanfare, synthChime } from '~/utils/soundSynthesizer';
 
 const props = withDefaults(defineProps<{
   players: Player[];
@@ -35,7 +34,19 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   advance: [];
   menu: [];
+  celebrate: [];
 }>();
+
+let firstPlaceAudio: HTMLAudioElement | null = null;
+
+function playFirstPlaceSting() {
+  if (props.muted || !props.isHost) return;
+  if (!firstPlaceAudio) firstPlaceAudio = new Audio('/audio/sfx/first-place.mp3');
+  firstPlaceAudio.currentTime = 0;
+  firstPlaceAudio.volume = 0.92;
+  void firstPlaceAudio.play().catch(() => {});
+  emit('celebrate');
+}
 
 const voiceHost = useVoiceHost({ isMuted: () => props.muted || !props.isHost });
 
@@ -94,7 +105,7 @@ const startWinnerSequence = () => {
   showWinnerReveal.value = true;
   winnerWaitingForVoice.value = false;
   revealSecondsLeft.value = 7;
-  synthFanfare(0.32);
+  playFirstPlaceSting();
   playersRevealed.value = true; // final board: everyone is shown as soon as the curtain lifts
   const shout = voiceHost.playWinnerShout();
 
@@ -201,6 +212,7 @@ watch(() => props.isFinal, (val) => {
 onUnmounted(() => {
   mounted = false;
   timelineGen += 1;
+  firstPlaceAudio?.pause();
   clearTimeline();
   if (revealTimer) {
     clearInterval(revealTimer);
@@ -642,12 +654,13 @@ onUnmounted(() => {
 .winner-hero-mount {
   position: relative;
   margin-bottom: 16px;
-  animation: hero-bounce-in 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+  opacity: 0;
+  animation: hero-fade-in 1.35s ease-out forwards;
 }
 
-@keyframes hero-bounce-in {
-  0% { transform: scale(0.2); opacity: 0; }
-  100% { transform: scale(1); opacity: 1; }
+@keyframes hero-fade-in {
+  0% { opacity: 0; transform: translateY(22px) scale(0.96); }
+  100% { opacity: 1; transform: none; }
 }
 
 .winner-avatar-glow {

@@ -44,7 +44,7 @@
   },
   "intro_abstract": {
     "extra": [
-      "/audio/voice/studio/intro_abstract/v_mur55b3v.mp3"
+      "/audio/voice/studio/intro_abstract/v_brief_abstract.mp3"
     ],
     "disabledLegacy": [
       "/audio/voice/intro/Intro_GameAbstract_p1.mp3"
@@ -52,7 +52,7 @@
   },
   "intro_howto": {
     "extra": [
-      "/audio/voice/studio/intro_howto/v_mur59d0h.mp3"
+      "/audio/voice/studio/intro_howto/v_brief_howto.mp3"
     ],
     "disabledLegacy": [
       "/audio/voice/intro/Intro_HowToPlay_p2.mp3"
@@ -60,11 +60,7 @@
   },
   "intro_letsstart": {
     "extra": [
-      "/audio/voice/studio/intro_letsstart/v_mur4v7gn.mp3",
-      "/audio/voice/studio/intro_letsstart/v_mur4tktk.mp3",
-      "/audio/voice/studio/intro_letsstart/v_mur4t0cs.mp3",
-      "/audio/voice/studio/intro_letsstart/v_mur4sjn5.mp3",
-      "/audio/voice/studio/intro_letsstart/v_mur4lfvg.mp3"
+      "/audio/voice/studio/intro_letsstart/v_brief_lets.mp3"
     ],
     "disabledLegacy": [
       "/audio/voice/intro/Intro_LetsStart_p3.mp3"
@@ -72,8 +68,7 @@
   },
   "countdown_go": {
     "extra": [
-      "/audio/voice/studio/countdown_go/v_mur5g180.mp3",
-      "/audio/voice/studio/countdown_go/v_mur5ey31.mp3"
+      "/audio/voice/studio/countdown_go/v_brief_count.mp3"
     ],
     "disabledLegacy": [
       "countdown_go_1.mp3",
@@ -82,8 +77,7 @@
   },
   "round1_intro": {
     "extra": [
-      "/audio/voice/studio/round1_intro/v_mur5owrl.mp3",
-      "/audio/voice/studio/round1_intro/v_mur5mlnl.mp3"
+      "/audio/voice/studio/round1_intro/v_mwcne01w.mp3"
     ],
     "disabledLegacy": [
       "round1_intro.mp3"

@@ -126,6 +126,7 @@ export default defineNitroPlugin((nitroApp) => {
                       status: game.status,
                       currentRound: game.currentRound,
                       currentQuestionInRound: game.currentQuestionInRound,
+                      questionReady: game.questionReady,
                     };
                     const { changed, game: updatedGame } = gameManager.tickTimer(roomCode);
                     if (changed && updatedGame) {
@@ -133,7 +134,8 @@ export default defineNitroPlugin((nitroApp) => {
                           // Only timer changed (no phase transition) → send tiny payload instead of full state
                           const onlyTimer = before.status === updatedGame.status
                             && before.currentRound === updatedGame.currentRound
-                            && before.currentQuestionInRound === updatedGame.currentQuestionInRound;
+                            && before.currentQuestionInRound === updatedGame.currentQuestionInRound
+                            && before.questionReady === updatedGame.questionReady;
                           if (onlyTimer) {
                             io.to(roomCode).emit('timer-update', { timer: updatedGame.timer });
                           } else {
@@ -146,7 +148,7 @@ export default defineNitroPlugin((nitroApp) => {
 
                     // Auto-reveal early if all players guessed (needs full state)
                     const current = gameManager.getGame(roomCode);
-                    if (current?.status === 'PLAYING' && gameManager.allPlayersGuessed(roomCode)) {
+                    if (current?.status === 'PLAYING' && current.questionReady !== false && gameManager.allPlayersGuessed(roomCode)) {
                         if (current.timer > 3) {
                             current.timer = 3;
                             try {
@@ -288,6 +290,14 @@ export default defineNitroPlugin((nitroApp) => {
             socket.on('start-round-questions', (roomCode) => {
                 if (!gameManager.isHost(roomCode, socket.id)) return;
                 const game = gameManager.startRoundQuestions(roomCode);
+                if (game) {
+                    io.to(roomCode).emit('update-game', game);
+                }
+            });
+
+            socket.on('question-live', (roomCode) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.markQuestionReady(roomCode);
                 if (game) {
                     io.to(roomCode).emit('update-game', game);
                 }

@@ -24,10 +24,12 @@ const scenes: { id: DebugScene; label: string }[] = [
   { id: 'skin', label: 'Скин' },
   { id: 'lobby', label: 'Лобби' },
   { id: 'game_intro', label: 'Интро игры' },
+  { id: 'round1_rules', label: '☁️ Правила 1 раунда (облака)' },
   { id: 'countdown', label: '3-2-1' },
   { id: 'round_intro', label: 'Раунд' },
   { id: 'question_intro', label: 'Интро вопроса' },
   { id: 'question', label: 'Вопрос' },
+  { id: 'timeout_transition', label: '📺 ПЕРЕХОД: Конец вопроса → Результаты' },
   { id: 'results', label: 'Результаты' },
   { id: 'round_leaderboard', label: 'Топ раунда' },
   { id: 'survey', label: 'Опросник' },
@@ -37,7 +39,9 @@ const scenes: { id: DebugScene; label: string }[] = [
 /** These screens only exist on the host, so opening them switches the view. */
 const hostScenes = new Set<DebugScene>([
   'results',
+  'timeout_transition',
   'game_intro',
+  'round1_rules',
   'countdown',
   'round_intro',
   'question_intro',
@@ -47,8 +51,10 @@ const hostScenes = new Set<DebugScene>([
 ]);
 
 type OptionId = 'round' | 'players' | 'play' | 'screen';
+type ActionId = 'preview_timeout' | 'preview_next_q';
 type Row =
   | { kind: 'option'; id: OptionId; label: string }
+  | { kind: 'action'; id: ActionId; label: string }
   | { kind: 'scene'; id: DebugScene; label: string }
   | { kind: 'exit' };
 
@@ -58,6 +64,8 @@ const rows = computed<Row[]>(() => {
     { kind: 'option', id: 'players', label: 'Игроки' },
     { kind: 'option', id: 'play', label: 'Анимация' },
     { kind: 'option', id: 'screen', label: 'Экран' },
+    { kind: 'action', id: 'preview_timeout', label: '🎬 Тест: Тайм-аут (выкл → зум → вкл)' },
+    { kind: 'action', id: 'preview_next_q', label: '🎬 Тест: След. вопрос' },
     ...scenes.map((scene) => ({ kind: 'scene' as const, id: scene.id, label: scene.label })),
   ];
   if (previewActive.value) list.push({ kind: 'exit' });
@@ -128,6 +136,17 @@ const confirm = () => {
   if (!row) return;
   if (row.kind === 'option') {
     cycle(row.id, 1);
+    return;
+  }
+  if (row.kind === 'action') {
+    asHost.value = true;
+    if (hasDebugRuntime()) useDebugRuntime().setHostView(true);
+    if (row.id === 'preview_timeout') {
+      (window as any).__previewTimeOut?.();
+    } else if (row.id === 'preview_next_q') {
+      (window as any).__previewNextQuestion?.();
+    }
+    open.value = false;
     return;
   }
   if (row.kind === 'exit') {
@@ -232,7 +251,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           >
             <button
               v-for="(row, index) in rows"
-              :key="row.kind === 'option' ? row.id : row.kind === 'scene' ? row.id : 'exit'"
+              :key="row.kind === 'option' ? row.id : row.kind === 'action' ? row.id : row.kind === 'scene' ? row.id : 'exit'"
               type="button"
               class="w-full flex items-center justify-between gap-3 px-4 py-1.5 text-left text-sm font-black transition-colors"
               :class="index === cursor ? 'bg-white text-black' : 'text-white hover:bg-white/10'"

@@ -55,8 +55,8 @@ export function voicePool(scenario: string, legacy: string[] = []): string[] {
   return buildPool(scenario, legacy)
 }
 
-/** Wait for the studio manifest, then return the filtered pool. */
+/** Wait for a fresh studio manifest, then return the filtered pool. */
 export async function voicePoolAsync(scenario: string, legacy: string[] = []): Promise<string[]> {
-  await loadVoiceCues()
+  await loadVoiceCues(true)
   return buildPool(scenario, legacy)
 }

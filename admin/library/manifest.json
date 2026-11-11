@@ -124,29 +124,9 @@
     "intro_letsstart": {
       "active": [
         {
-          "id": "v_mur4v7gn",
-          "createdAt": "2026-10-02T15:44:01.418Z",
-          "durationMs": 5440
-        },
-        {
-          "id": "v_mur4tktk",
-          "createdAt": "2026-10-02T15:42:45.420Z",
-          "durationMs": 5760
-        },
-        {
-          "id": "v_mur4t0cs",
-          "createdAt": "2026-10-02T15:42:18.894Z",
-          "durationMs": 6000
-        },
-        {
-          "id": "v_mur4sjn5",
-          "createdAt": "2026-10-02T15:41:57.237Z",
-          "durationMs": 16800
-        },
-        {
-          "id": "v_mur4lfvg",
-          "createdAt": "2026-10-02T15:36:25.759Z",
-          "durationMs": 5680
+          "id": "v_brief_lets",
+          "createdAt": "2026-10-28T21:23:00.000Z",
+          "durationMs": 3760
         }
       ],
       "archived": [],
@@ -157,9 +137,9 @@
     "intro_abstract": {
       "active": [
         {
-          "id": "v_mur55b3v",
-          "createdAt": "2026-10-02T15:51:52.704Z",
-          "durationMs": 50240
+          "id": "v_brief_abstract",
+          "createdAt": "2026-10-28T21:23:00.000Z",
+          "durationMs": 18080
         }
       ],
       "archived": [],
@@ -170,9 +150,9 @@
     "intro_howto": {
       "active": [
         {
-          "id": "v_mur59d0h",
-          "createdAt": "2026-10-02T15:55:01.797Z",
-          "durationMs": 24320
+          "id": "v_brief_howto",
+          "createdAt": "2026-10-28T21:23:00.000Z",
+          "durationMs": 8720
         }
       ],
       "archived": [],
@@ -183,14 +163,9 @@
     "countdown_go": {
       "active": [
         {
-          "id": "v_mur5g180",
-          "createdAt": "2026-10-02T16:00:13.106Z",
-          "durationMs": 6320
-        },
-        {
-          "id": "v_mur5ey31",
-          "createdAt": "2026-10-02T15:59:22.383Z",
-          "durationMs": 8960
+          "id": "v_brief_count",
+          "createdAt": "2026-10-28T21:23:00.000Z",
+          "durationMs": 5280
         }
       ],
       "archived": [],
@@ -207,17 +182,23 @@
     "round1_intro": {
       "active": [
         {
-          "id": "v_mur5owrl",
-          "createdAt": "2026-10-02T16:07:07.239Z",
-          "durationMs": 19040
-        },
-        {
-          "id": "v_mur5mlnl",
-          "createdAt": "2026-10-02T16:05:19.525Z",
-          "durationMs": 26240
+          "id": "v_mwcne01w",
+          "createdAt": "2026-11-11T21:45:23.000Z",
+          "durationMs": 48562
         }
       ],
-      "archived": [],
+      "archived": [
+        {
+          "id": "v_mwcktmoo",
+          "createdAt": "2026-11-11T20:33:46.000Z",
+          "durationMs": 37199
+        },
+        {
+          "id": "v_brief_round1",
+          "createdAt": "2026-10-28T21:23:00.000Z",
+          "durationMs": 11360
+        }
+      ],
       "disabledLegacy": [
         "round1_intro.mp3"
       ]

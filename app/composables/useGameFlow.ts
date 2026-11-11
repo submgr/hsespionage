@@ -17,7 +17,9 @@ export type GameSequence = 'openRound' | 'nextQuestion' | 'nextRound';
 
 /** Ordered beats. Change this table to restage a flow without touching socket code. */
 export const GAME_SEQUENCES: Record<GameSequence, GameScene[]> = {
-  openRound: ['game_intro', 'countdown', 'round_intro', 'question_intro', 'question'],
+  // First start plays the cutscene, then the round-1 explanation on the cloud loop,
+  // and only after that loop exits does the countdown begin.
+  openRound: ['game_intro', 'round_intro', 'countdown', 'question_intro', 'question'],
   nextQuestion: ['question_intro', 'question'],
   nextRound: ['round_intro', 'question_intro', 'question'],
 };

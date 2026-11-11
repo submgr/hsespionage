@@ -55,6 +55,9 @@ export interface Round {
 
 // Animation buffer: ~10s for question intro + reveal + delay before timer shows
 const ANIMATION_BUFFER = 10;
+const QUESTION_LIVE_PRE_TIMER_SECONDS = 3;
+const QUESTION_ENTER_SAFETY_SECONDS = 44;
+const QUESTION_LOOP_SAFETY_SECONDS = 22;
 
 // Safety fallbacks. The host screen drives these transitions when its narrator audio finishes;
 // the server only steps in if the host never does (e.g. host device offline).
@@ -134,6 +137,8 @@ export interface GameState {
   confidenceWindows: Record<string, number>;
   
   timer: number;
+  questionReady?: boolean;
+  questionWaitSafetyTicks?: number;
   
   // Previous scores for calculating deltas
   previousScores: Record<string, number>;
@@ -419,11 +424,26 @@ export class GameManager {
     game.currentQuestionInRound = 0;
     game.answers = {};
     game.answerTimestamps = {};
-    game.timer = round.timerSeconds;
+    game.questionReady = false;
+    game.questionWaitSafetyTicks = QUESTION_ENTER_SAFETY_SECONDS;
+    game.timer = Math.max(1, round.timerSeconds - ANIMATION_BUFFER) + QUESTION_LIVE_PRE_TIMER_SECONDS;
     
     // Set current question based on round type
     this.setCurrentQuestion(game);
     
+    return game;
+  }
+
+  markQuestionReady(roomCode: string): GameState | null {
+    const game = this.games.get(roomCode);
+    if (!game || game.status !== 'PLAYING') return null;
+    this.touch(game);
+    if (game.questionReady) return game;
+    const round = ROUNDS[game.currentRound];
+    game.questionReady = true;
+    game.questionWaitSafetyTicks = undefined;
+    game.questionStartTime = Date.now();
+    game.timer = Math.max(1, round.timerSeconds - ANIMATION_BUFFER) + QUESTION_LIVE_PRE_TIMER_SECONDS;
     return game;
   }
 
@@ -671,7 +691,9 @@ export class GameManager {
     game.status = 'PLAYING';
     game.answers = {};
     game.players.forEach(p => p.currentGuess = undefined);
-    game.timer = round.timerSeconds;
+    game.questionReady = false;
+    game.questionWaitSafetyTicks = QUESTION_LOOP_SAFETY_SECONDS;
+    game.timer = Math.max(1, round.timerSeconds - ANIMATION_BUFFER) + QUESTION_LIVE_PRE_TIMER_SECONDS;
     this.setCurrentQuestion(game);
     
     return game;
@@ -824,6 +846,14 @@ export class GameManager {
     const game = this.games.get(roomCode);
     if (!game) return { changed: false, game: null };
     
+    if (game.status === 'PLAYING' && game.questionReady === false) {
+      game.questionWaitSafetyTicks = (game.questionWaitSafetyTicks ?? QUESTION_ENTER_SAFETY_SECONDS) - 1;
+      if (game.questionWaitSafetyTicks <= 0) {
+        return { changed: true, game: this.markQuestionReady(roomCode) || game };
+      }
+      return { changed: false, game };
+    }
+
     if (game.status === 'PLAYING' || game.status === 'ROUND_RESULTS' || game.status === 'ROUND_INTRO' || game.status === 'ROUND_LEADERBOARD' || game.status === 'SURVEY') {
       game.timer--;
       

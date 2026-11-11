@@ -27,7 +27,7 @@ export default defineNuxtConfig({
 
   vite: {
     optimizeDeps: {
-      include: ['qr-scanner'],
+      include: ['qr-scanner', 'three'],
     },
     server: {
       allowedHosts: ['.loca.lt']

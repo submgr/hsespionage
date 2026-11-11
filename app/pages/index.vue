@@ -9,6 +9,10 @@ import { gameHasQuestion, useGameFlow } from '~/composables/useGameFlow';
 import HostLobby from '~/components/host/HostLobby.vue';
 import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/ResearchSurveyCard.vue';
 import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
+import HostStudioTransition from '~/components/game/HostStudioTransition.vue';
+import HostOpeningReel from '~/components/game/HostOpeningReel.vue';
+import HostTopicWheel from '~/components/game/HostTopicWheel.vue';
+import HostQuestionBoard from '~/components/game/HostQuestionBoard.vue';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
 import { voicePoolAsync } from '~/utils/voiceCues';
@@ -18,10 +22,16 @@ import {
   synthError,
   synthCountBeep,
   synthTimerUrgent,
+  synthTimeUpBuzzer,
   synthWhoosh,
+  synthRelayClick,
   synthFanfare,
-  synthTypewriter,
+  synthCrtPowerOff,
+  synthCrtGlitch,
+  synthRadialStep,
+  synthRadialLock,
   playSynthesizedSfx,
+  preloadTypewriterKeys,
 } from '~/utils/soundSynthesizer';
 import logoAsset from '~/assets/images/logo.png';
 import logoHomeAsset from '~/assets/images/logo_home.png';
@@ -37,7 +47,7 @@ useHead({
   link: [
     {
       rel: 'stylesheet',
-      href: 'https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&display=swap',
+      href: 'https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Rubik:wght@600;700;800;900&display=swap',
     },
   ],
 });
@@ -75,6 +85,16 @@ const isReconnecting = ref(false);
 const savedSession = ref<{ roomCode: string; playerName?: string; avatar?: string; isHost: boolean } | null>(null);
 const reconnectErrorMsg = ref('');
 const currentHostDisplay = ref('hsespionage.ru');
+
+// Audio state (declared early so scene helpers and watchers never hit TDZ before initialization)
+const isMuted = ref(false);
+const musicStarted = ref(false);
+const currentTrack = ref<'lobby' | 'intense'>('lobby');
+const lobbyMusic = ref<HTMLAudioElement | null>(null);
+const intenseMusic = ref<HTMLAudioElement | null>(null);
+const round1QuestionMusic = ref<HTMLAudioElement | null>(null);
+// Background music levels (20% quieter than the original 0.4 / 0.5).
+const MUSIC_VOLUME = { lobby: 0.32, intense: 0.4 } as const;
 
 // ============ HOST-ONLY DISPLAY SETTINGS ============
 // When true: Results reveal, floating avatars, timer, and other non-answering UI
@@ -336,11 +356,103 @@ const hasGuessed = ref(false);
 
 // ============ SCENE SYSTEM ============
 const countdownNumber = ref(3);
-const typedText = ref('');
 const categoryText = ref('');
 const timerVisible = ref(false);
+const topicWheelTarget = ref('Учёба');
+const topicWheelFrozen = ref(false);
+const topicWheelSpinKey = ref(0);
+const wheelHoldsMusic = ref(false);
+
+const TOPIC_WHEEL_SPIN_MS = 5300;
+const TOPIC_WHEEL_HOLD_MS = 3800;
+const TOPIC_WHEEL_FADE_MS = 1100;
+const TOPIC_WHEEL_VOLUME = 0.56;
+
+let topicWheelAudio: HTMLAudioElement | null = null;
+let topicWheelFadeRaf: number | null = null;
+let topicWheelTimers: number[] = [];
+let topicWheelToken = 0;
+
+const resolveQuestionTopicLabel = (g: GameState | null | undefined): string => {
+  if (!g) return 'Учёба';
+  if (g.currentRoundType === 'higher_lower') {
+    return g.currentPair?.questionA?.category || g.currentPair?.questionB?.category || 'Сравнение';
+  }
+  if (g.currentRoundType === 'ordering') {
+    const firstWithCat = g.questionTriplet?.questions?.find((q) => Boolean(q?.category))?.category;
+    return firstWithCat || 'Сортировка';
+  }
+  return g.currentQuestion?.category || 'Вопрос';
+};
+
+const clearTopicWheelTimers = () => {
+  for (const id of topicWheelTimers) {
+    window.clearTimeout(id);
+  }
+  topicWheelTimers = [];
+  if (topicWheelFadeRaf !== null) {
+    cancelAnimationFrame(topicWheelFadeRaf);
+    topicWheelFadeRaf = null;
+  }
+};
+
+const silenceTopicWheelAudio = () => {
+  if (topicWheelFadeRaf !== null) {
+    cancelAnimationFrame(topicWheelFadeRaf);
+    topicWheelFadeRaf = null;
+  }
+  if (topicWheelAudio) {
+    try {
+      topicWheelAudio.pause();
+      topicWheelAudio.currentTime = 0;
+    } catch {
+      // ignore audio teardown errors
+    }
+    topicWheelAudio = null;
+  }
+};
+
+const fadeTopicWheelAudio = (durationMs: number) => {
+  if (topicWheelFadeRaf !== null) {
+    cancelAnimationFrame(topicWheelFadeRaf);
+    topicWheelFadeRaf = null;
+  }
+  const audio = topicWheelAudio;
+  if (!audio) return;
+  const startVolume = audio.volume;
+  if (startVolume <= 0) return;
+  const startAt = performance.now();
+  const step = (now: number) => {
+    if (topicWheelAudio !== audio) {
+      topicWheelFadeRaf = null;
+      return;
+    }
+    const p = Math.min(1, (now - startAt) / Math.max(1, durationMs));
+    audio.volume = Math.max(0, startVolume * (1 - p));
+    if (p < 1) {
+      topicWheelFadeRaf = requestAnimationFrame(step);
+    } else {
+      topicWheelFadeRaf = null;
+    }
+  };
+  topicWheelFadeRaf = requestAnimationFrame(step);
+};
+
+const stopTopicWheel = (resumeMusic = false) => {
+  topicWheelToken += 1;
+  clearTopicWheelTimers();
+  silenceTopicWheelAudio();
+  const hadHold = wheelHoldsMusic.value;
+  wheelHoldsMusic.value = false;
+  if (resumeMusic && hadHold && isHostMode.value && !isMuted.value && !reelHoldsMusic.value) {
+    playTrack(currentTrack.value);
+  }
+};
 
 const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resolve, reject) => {
+  stopTopicWheel(false);
+  const token = topicWheelToken;
+
   hasGuessed.value = false;
   timerVisible.value = false;
   guessPercentage.value = 50;
@@ -348,131 +460,128 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
   orderingItems.value = [0, 1, 2];
   confidenceCenter.value = 50;
   confidenceWindowSize.value = 20;
-  typedText.value = '';
+
+  const target = resolveQuestionTopicLabel(game.value);
+  topicWheelTarget.value = target;
+  topicWheelFrozen.value = false;
+  topicWheelSpinKey.value += 1;
   categoryText.value = '';
-  startTypingSound();
 
   const fail = () => {
-    stopTypingSound();
+    if (token === topicWheelToken) {
+      stopTopicWheel(false);
+    }
     reject(new Error('stale'));
   };
 
-  const titleText = 'База знаний 2.0';
-  let i = 0;
-  const typeTitle = window.setInterval(() => {
-    if (!isCurrent()) {
-      window.clearInterval(typeTitle);
-      fail();
-      return;
+  if (isHostMode.value) {
+    wheelHoldsMusic.value = true;
+    lobbyMusic.value?.pause();
+    intenseMusic.value?.pause();
+
+    if (!isMuted.value) {
+      const audio = new Audio('/audio/music/topic-wheel.mp3');
+      audio.volume = TOPIC_WHEEL_VOLUME;
+      topicWheelAudio = audio;
+      audio.play().catch(() => {});
     }
-    if (i < titleText.length) {
-      typedText.value += titleText[i];
-      i++;
-      return;
-    }
-    window.clearInterval(typeTitle);
-    window.setTimeout(() => {
-      if (!isCurrent()) {
+  }
+
+  const schedule = (ms: number, fn: () => void) => {
+    const id = window.setTimeout(() => {
+      if (token !== topicWheelToken || !isCurrent()) {
         fail();
         return;
       }
-      const category = game.value?.currentQuestion?.category
-        || (game.value?.currentRoundType === 'higher_lower' ? 'Сравнение'
-          : game.value?.currentRoundType === 'ordering' ? 'Сортировка' : 'Вопрос');
-      let j = 0;
-      const typeCategory = window.setInterval(() => {
-        if (!isCurrent()) {
-          window.clearInterval(typeCategory);
-          fail();
-          return;
-        }
-        if (j < category.length) {
-          categoryText.value += category[j];
-          j++;
-          return;
-        }
-        window.clearInterval(typeCategory);
-        stopTypingSound();
-        window.setTimeout(() => {
-          if (!isCurrent()) {
-            fail();
-            return;
-          }
-          playSfx('question_appear_v2.mp3', 0.8, 4500);
-          window.setTimeout(() => {
-            if (!isCurrent()) {
-              fail();
-              return;
-            }
-            resolve();
-          }, 4000);
-        }, 1500);
-      }, 80);
-    }, 1000);
-  }, 70);
+      fn();
+    }, ms);
+    topicWheelTimers.push(id);
+  };
+
+  schedule(TOPIC_WHEEL_SPIN_MS, () => {
+    categoryText.value = target;
+  });
+
+  const fadeStartMs = TOPIC_WHEEL_SPIN_MS + Math.max(0, TOPIC_WHEEL_HOLD_MS - TOPIC_WHEEL_FADE_MS);
+  schedule(fadeStartMs, () => {
+    fadeTopicWheelAudio(TOPIC_WHEEL_FADE_MS);
+  });
+
+  schedule(TOPIC_WHEEL_SPIN_MS + TOPIC_WHEEL_HOLD_MS, () => {
+    stopTopicWheel(true);
+    resolve();
+  });
 });
 
 // ============ GAME INTRO GUIDE SYSTEM (3 PARTS) ============
-const gameIntroPart = ref<1 | 2 | 3>(1);
+const gameIntroPart = ref<0 | 1 | 2 | 3>(1);
 const introAudioTime = ref(0);
 let gameIntroActiveAudio: HTMLAudioElement | null = null;
 let gameIntroResolve: (() => void) | null = null;
+let storyBed: HTMLAudioElement | null = null;
+let storyBedFade: number | null = null;
+
+const STORY_CROWS = [
+  '/images/intro/crow-far.png',
+  '/images/intro/crow-campus.png',
+  '/images/intro/crow-curious.png',
+  '/images/intro/crow-button.png',
+  '/images/intro/crow-sassy.png',
+] as const;
+
+const STORY_BEATS: { at: number; line: string; crow: 0 | 1 | 2 | 3 | 4 | 5 }[] = [
+  { at: 0, line: 'Однажды', crow: 1 },
+  { at: 1.7, line: 'в Вышке', crow: 1 },
+  { at: 3.3, line: 'был совершенно обычный день', crow: 2 },
+  { at: 7.2, line: 'Всё шло своим чередом', crow: 2 },
+  { at: 14.8, line: 'Любопытная ворона', crow: 3 },
+  { at: 17.4, line: 'Любопытная ворона', crow: 4 },
+  { at: 20.1, line: 'Спойлер: кнопку нажала я.', crow: 5 },
+  { at: 25.3, line: 'И тут…', crow: 5 },
+  { at: 27.2, line: 'Давайте по порядку.', crow: 0 },
+  { at: 29.9, line: 'Маленькая игра.', crow: 0 },
+  { at: 32.9, line: 'Вы как раз вовремя.', crow: 0 },
+];
+
+const storyBeat = computed(() => {
+  const t = introAudioTime.value;
+  let beat = STORY_BEATS[0]!;
+  for (const next of STORY_BEATS) {
+    if (t >= next.at) beat = next;
+  }
+  return beat;
+});
+
+const storyCrowOk = ref<boolean[]>([false, false, false, false, false]);
+
+function probeStoryCrows() {
+  STORY_CROWS.forEach((src, index) => {
+    const img = new Image();
+    img.onload = () => {
+      const next = storyCrowOk.value.slice();
+      next[index] = true;
+      storyCrowOk.value = next;
+    };
+    img.src = src;
+  });
+}
+
+const storyCrowSrc = computed(() => {
+  const crow = storyBeat.value.crow;
+  if (crow < 1) return '';
+  return storyCrowOk.value[crow - 1] ? STORY_CROWS[crow - 1] : '';
+});
 
 // PART 1 EXACT TIMED FACTS (1 FACT AT A TIME MATCHING NARRATOR TRANSCRIPTION)
 const INTRO_PART1_FACTS = [
   {
-    tag: 'ДОБРО ПОЖАЛОВАТЬ',
-    title: 'ВШЭШПИОНАЖ',
-    subtitle: 'Добро пожаловать в секретную игру о Вышке',
-    stamp: 'СТАРТ ИГРЫ',
-    icon: '🕵️‍♂️',
+    tag: 'АРХИВ',
+    title: 'Факты про студентов Вышки',
+    subtitle: 'Ближе к правде, чем остальные в комнате',
+    stamp: 'ИГРА',
+    icon: '🗂️',
     accentColor: '#fbbf24',
     glowColor: 'rgba(251, 191, 36, 0.6)',
-  },
-  {
-    tag: 'ГРИФ: СОВЕРШЕННО СЕКРЕТНО',
-    title: 'Официально этой игры не существует...',
-    subtitle: 'Вы никогда о ней не слышали',
-    stamp: 'TOP SECRET',
-    icon: '🕶️',
-    accentColor: '#f43f5e',
-    glowColor: 'rgba(244, 63, 94, 0.7)',
-  },
-  {
-    tag: 'А НЕОФИЦИАЛЬНО...',
-    title: '...Вы уже слишком много знаете.',
-    subtitle: 'Пути назад нет — агенты уже в сборе!',
-    stamp: 'РАССЕКРЕЧЕНО',
-    icon: '🤫',
-    accentColor: '#ec4899',
-    glowColor: 'rgba(236, 72, 153, 0.7)',
-  },
-  {
-    tag: 'УНИВЕРСИТЕТСКИЙ АРХИВ',
-    title: 'Факты, слухи и подозрительно точные проценты',
-    subtitle: 'В архиве собрана вся тайная статистика о студентах',
-    stamp: 'АРХИВ ДАННЫХ',
-    icon: '📊',
-    accentColor: '#38bdf8',
-    glowColor: 'rgba(56, 189, 248, 0.6)',
-  },
-  {
-    tag: 'ВАША ЗАДАЧА',
-    title: 'Что здесь правда о студентах Вышки?..',
-    subtitle: 'Сможете ли вы отличить реальность от блефа?',
-    stamp: 'МИССИЯ',
-    icon: '🎯',
-    accentColor: '#34d399',
-    glowColor: 'rgba(52, 211, 153, 0.6)',
-  },
-  {
-    tag: 'ФЕЙК ИЛИ ФАКТ?',
-    title: '...А что кто-то уверенно придумал 5 минут назад?',
-    subtitle: 'Вычисляйте выдумки, делайте ставки и побеждайте!',
-    stamp: 'ЧИСТЫЙ БЛЕФ',
-    icon: '🤔',
-    accentColor: '#a855f7',
-    glowColor: 'rgba(168, 85, 247, 0.7)',
   },
 ];
 
@@ -490,6 +599,45 @@ const currentPart1Fact = computed(() => {
   return INTRO_PART1_FACTS[currentPart1FactIndex.value] || INTRO_PART1_FACTS[0];
 });
 
+const stopStoryBed = () => {
+  if (storyBedFade) {
+    window.clearInterval(storyBedFade);
+    storyBedFade = null;
+  }
+  const bed = storyBed;
+  storyBed = null;
+  if (!bed) return;
+  try {
+    bed.pause();
+    bed.currentTime = 0;
+  } catch {}
+  if (musicStarted.value && !isMuted.value) {
+    playTrack(currentTrack.value);
+  }
+};
+
+const startStoryBed = () => {
+  stopStoryBed();
+  if (!isHostMode.value || isMuted.value) return;
+  lobbyMusic.value?.pause();
+  intenseMusic.value?.pause();
+  const bed = new Audio('/audio/music/intro-story-pluck.mp3');
+  bed.loop = true;
+  bed.volume = 0;
+  storyBed = bed;
+  const started = performance.now();
+  storyBedFade = window.setInterval(() => {
+    if (storyBed !== bed) return;
+    const k = Math.min(1, (performance.now() - started) / 1600);
+    bed.volume = 0.22 * k;
+    if (k >= 1 && storyBedFade) {
+      window.clearInterval(storyBedFade);
+      storyBedFade = null;
+    }
+  }, 80);
+  void bed.play().catch(() => {});
+};
+
 const stopGameIntroAudio = () => {
   if (gameIntroActiveAudio) {
     try {
@@ -500,13 +648,61 @@ const stopGameIntroAudio = () => {
   }
 };
 
+const OPENING_INTRO_SRC = '/video/game-intro.mp4';
+const OPENING_ENTER_SRC = '/video/round-enter.mp4';
+const OPENING_LOOP_SRC = '/video/round-loop.mp4';
+const OPENING_EXIT_SRC = '/video/round-exit.mp4';
+const OPENING_INTRO_MS = 87700;
+const OPENING_ENTER_MS = 5100;
+const OPENING_LOOP_HOLD_MS = 48800;
+
+type OpeningReelHandle = {
+  playOnce: (src: string, phase: 'cutscene' | 'in' | 'out', isCurrent: () => boolean) => Promise<void>;
+  beginLoop: (src: string) => Promise<void>;
+  exitLoop: (src: string, isCurrent: () => boolean) => Promise<void>;
+  stop: () => void;
+  skip: () => void;
+};
+
+const openingReelRef = ref<OpeningReelHandle | null>(null);
+const hostRoundOnReel = ref(false);
+const reelHoldsMusic = ref(false);
+
+const waitOpening = (ms: number, isCurrent: () => boolean) => new Promise<void>((resolve) => {
+  let poll = 0;
+  const timer = window.setTimeout(() => {
+    window.clearInterval(poll);
+    resolve();
+  }, ms);
+  poll = window.setInterval(() => {
+    if (!isCurrent()) {
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      resolve();
+    }
+  }, 100);
+});
+
+const holdMusicForReel = () => {
+  reelHoldsMusic.value = true;
+  lobbyMusic.value?.pause();
+  intenseMusic.value?.pause();
+};
+
+const releaseMusicForReel = () => {
+  if (!reelHoldsMusic.value) return;
+  reelHoldsMusic.value = false;
+  if (musicStarted.value && !isMuted.value) playTrack(currentTrack.value);
+};
+
+const stopOpeningReel = () => {
+  hostRoundOnReel.value = false;
+  openingReelRef.value?.stop();
+  releaseMusicForReel();
+};
+
 const skipGameIntro = () => {
-  stopGameIntroAudio();
-  if (gameIntroResolve) {
-    const res = gameIntroResolve;
-    gameIntroResolve = null;
-    res();
-  }
+  openingReelRef.value?.skip();
 };
 
 const playIntroAudioPart = (src: string, maxDurationMs: number, isCurrent: () => boolean): Promise<void> => {
@@ -599,32 +795,29 @@ const pickIntroSrc = async (scenario: string, legacy: string[]) => {
 
 const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
   stopHostVoice();
-  gameIntroPart.value = 1;
+  stopStoryBed();
+  stopGameIntroAudio();
 
+  if (!isHostMode.value) {
+    await waitOpening(OPENING_INTRO_MS + OPENING_ENTER_MS, isCurrent);
+    return;
+  }
+
+  holdMusicForReel();
+  await nextTick();
   try {
-    gameIntroPart.value = 1;
-    const abstractSrc = await pickIntroSrc('intro_abstract', ['/audio/voice/intro/Intro_GameAbstract_p1.mp3']);
-    if (abstractSrc) {
-      await playIntroAudioPart(abstractSrc, 33000, isCurrent);
-      if (!isCurrent()) return;
+    const reel = openingReelRef.value;
+    if (!reel) {
+      releaseMusicForReel();
+      return;
     }
-
-    gameIntroPart.value = 2;
-    const howtoSrc = await pickIntroSrc('intro_howto', ['/audio/voice/intro/Intro_HowToPlay_p2.mp3']);
-    if (howtoSrc) {
-      await playIntroAudioPart(howtoSrc, 45000, isCurrent);
-      if (!isCurrent()) return;
-    }
-
-    gameIntroPart.value = 3;
-    const letsSrc = await pickIntroSrc('intro_letsstart', ['/audio/voice/intro/Intro_LetsStart_p3.mp3']);
-    if (letsSrc) {
-      await playIntroAudioPart(letsSrc, 20000, isCurrent);
-      if (!isCurrent()) return;
-    }
+    await reel.playOnce(OPENING_INTRO_SRC, 'cutscene', isCurrent);
+    if (!isCurrent()) return;
+    await reel.playOnce(OPENING_ENTER_SRC, 'in', isCurrent);
+    if (!isCurrent()) return;
+    hostRoundOnReel.value = true;
   } finally {
-    stopGameIntroAudio();
-    gameIntroResolve = null;
+    if (!isCurrent()) stopOpeningReel();
   }
 };
 
@@ -659,10 +852,30 @@ const playRoundIntro = async (isCurrent: () => boolean) => {
     await new Promise((r) => setTimeout(r, 3000));
     return;
   }
+  const onReel = hostRoundOnReel.value && roundIndex === 0;
+  if (onReel) {
+    await openingReelRef.value?.beginLoop(OPENING_LOOP_SRC);
+  }
+  const started = performance.now();
   // Await the file itself. Do not treat "flow cancelled" as "audio finished" —
   // that used to skip round 1's 37s explanation after the countdown line.
-  await voiceHost.playRoundIntro(roundIndex);
-  if (!isCurrent()) return;
+  if (isMuted.value && onReel) {
+    await waitOpening(OPENING_LOOP_HOLD_MS, isCurrent);
+  } else {
+    await voiceHost.playRoundIntro(roundIndex);
+    if (onReel) {
+      const left = OPENING_LOOP_HOLD_MS - (performance.now() - started);
+      if (left > 0) await waitOpening(left, isCurrent);
+    }
+  }
+  if (!isCurrent()) {
+    if (onReel) stopOpeningReel();
+    return;
+  }
+  if (onReel) {
+    await openingReelRef.value?.exitLoop(OPENING_EXIT_SRC, isCurrent);
+    if (!isCurrent()) stopOpeningReel();
+  }
 };
 
 // Re-emit 'start-round-questions' until the server confirms PLAYING so a dropped packet can't stall the game.
@@ -710,12 +923,23 @@ const flow = useGameFlow({
   playQuestionIntro,
   onEnterQuestion: () => {
     stopStartQuestionsRetry();
-    if (isHostMode.value) {
-      void voiceHost.playQuestionStart(game.value?.currentRoundType);
-    }
     timerVisible.value = false;
     resetPlayerBgClip();
-    window.setTimeout(() => { timerVisible.value = true; }, 3000);
+    if (previewActive.value && game.value) {
+      const fullAnswers = { ...(game.value.answers || {}) };
+      timer.value = game.value.timer || 18;
+      if (!isHostMode.value) {
+        timerVisible.value = true;
+      }
+      if (isHostMode.value) {
+        void startHostQuestionStage();
+      }
+      startDebugQuestionTimer(fullAnswers);
+      return;
+    }
+    if (isHostMode.value) {
+      void startHostQuestionStage();
+    }
   },
   onEnterResults: () => startResultsScene(),
 });
@@ -734,10 +958,11 @@ const isPlayerLiveBg = computed(() =>
   && game.value.status !== 'LOBBY'
   && currentScene.value !== 'lobby',
 );
+const isQuestionLive = computed(() => (game.value?.questionReady ?? true) || previewActive.value);
 const isPlayerSliderHud = computed(() =>
   isPlayerScreen.value
   && game.value?.currentRoundType === 'slider'
-  && (currentScene.value === 'question' || currentScene.value === 'results')
+  && ((currentScene.value === 'question' && isQuestionLive.value) || currentScene.value === 'results')
   && (!!game.value?.currentQuestion || currentScene.value === 'results'),
 );
 const isPlayerSliderQuestion = computed(() => isPlayerSliderHud.value);
@@ -775,6 +1000,307 @@ const hostLobbyNext: Record<HostLobbyClip, HostLobbyClip> = {
   idle2: 'overlay',
   overlay: 'idle',
 };
+
+const QUESTION_ENTER_VIDEO_SRC = '/video/question-enter.webm';
+const QUESTION_LOOP_VIDEO_SRC = '/video/question-loop.webm';
+const QUESTION_ENTER_FALLBACK_MS = 23000;
+// Question video embedded audio reduced by 20% in-player (0.78 -> 0.62, 0.48 -> 0.38, 0.16 -> 0.13) without re-encoding.
+const QUESTION_ENTER_VOLUME = 0.62;
+const QUESTION_LOOP_VOLUME = 0.38;
+const QUESTION_LOOP_DUCK_VOLUME = 0.13;
+const ROUND1_QUESTION_MUSIC_SRC = '/audio/music/round1-question.mp3';
+const ROUND1_QUESTION_MUSIC_VOLUME = 0.28;
+const ROUND1_QUESTION_MUSIC_DUCK_VOLUME = 0.10;
+
+type HostQuestionClip = 'off' | 'enter' | 'loop';
+const hostQuestionClip = ref<HostQuestionClip>('off');
+const questionStageReady = ref(false);
+const questionHoldsMusic = ref(false);
+const hostQuestionEnterVideo = ref<HTMLVideoElement | null>(null);
+const hostQuestionLoopVideo = ref<HTMLVideoElement | null>(null);
+const isHostQuestionBg = computed(() =>
+  isHostMode.value
+  && currentScene.value === 'question'
+  && !!game.value
+  && hostQuestionClip.value !== 'off',
+);
+const shouldPreloadQuestionVideos = computed(() =>
+  isHostMode.value
+  && !!game.value
+  && !isHostLobby.value,
+);
+
+let questionStageToken = 0;
+let questionEnterFallbackTimer: number | null = null;
+let questionTimerRevealTimer: number | null = null;
+
+const isRound1Question = (g: GameState | null | undefined) =>
+  !!g && (g.currentRound === 0 || g.currentRoundType === 'slider');
+
+const ensureRound1QuestionMusic = () => {
+  if (typeof Audio === 'undefined') return null;
+  if (!round1QuestionMusic.value) {
+    const audio = new Audio(ROUND1_QUESTION_MUSIC_SRC);
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.volume = ROUND1_QUESTION_MUSIC_VOLUME;
+    round1QuestionMusic.value = audio;
+  }
+  return round1QuestionMusic.value;
+};
+
+const syncQuestionVideoVolumes = () => {
+  const tvFrozen =
+    hostTvPhase.value === 'freeze'
+    || hostTvPhase.value === 'collapse'
+    || hostTvPhase.value === 'black';
+  const isUrgentFinal5 =
+    !tvFrozen
+    && timerVisible.value
+    && timer.value > 0
+    && timer.value <= 5
+    && currentScene.value === 'question';
+
+  const enterEl = hostQuestionEnterVideo.value;
+  const loopEl = hostQuestionLoopVideo.value;
+  if (enterEl) {
+    enterEl.volume = QUESTION_ENTER_VOLUME;
+    enterEl.muted = isMuted.value || tvFrozen || hostQuestionClip.value !== 'enter';
+  }
+  if (loopEl) {
+    loopEl.volume = voiceHost.isPlaying.value
+      ? QUESTION_LOOP_DUCK_VOLUME
+      : isUrgentFinal5
+        ? Math.min(QUESTION_LOOP_VOLUME, 0.14)
+        : QUESTION_LOOP_VOLUME;
+    loopEl.muted = isMuted.value || tvFrozen || hostQuestionClip.value !== 'loop';
+  }
+  const r1Music = round1QuestionMusic.value;
+  if (r1Music) {
+    r1Music.volume = voiceHost.isPlaying.value
+      ? ROUND1_QUESTION_MUSIC_DUCK_VOLUME
+      : isUrgentFinal5
+        ? 0.14
+        : ROUND1_QUESTION_MUSIC_VOLUME;
+    const shouldMuteR1 =
+      isMuted.value
+      || tvFrozen
+      || !isHostMode.value
+      || !questionHoldsMusic.value
+      || currentScene.value !== 'question'
+      || !isRound1Question(game.value);
+    r1Music.muted = shouldMuteR1;
+    if (!shouldMuteR1 && r1Music.paused) {
+      void r1Music.play().catch(() => {});
+    }
+  }
+};
+
+const clearQuestionStageTimers = () => {
+  if (questionEnterFallbackTimer !== null) {
+    window.clearTimeout(questionEnterFallbackTimer);
+    questionEnterFallbackTimer = null;
+  }
+  if (questionTimerRevealTimer !== null) {
+    window.clearTimeout(questionTimerRevealTimer);
+    questionTimerRevealTimer = null;
+  }
+};
+
+const stopHostQuestionVideos = (resumeMusic = false) => {
+  questionStageToken += 1;
+  clearQuestionStageTimers();
+  questionStageReady.value = false;
+  hostQuestionClip.value = 'off';
+  const hadHold = questionHoldsMusic.value;
+  questionHoldsMusic.value = false;
+  try {
+    if (round1QuestionMusic.value) {
+      round1QuestionMusic.value.muted = true;
+      round1QuestionMusic.value.pause();
+      round1QuestionMusic.value.currentTime = 0;
+    }
+  } catch {}
+  try {
+    if (hostQuestionEnterVideo.value) {
+      hostQuestionEnterVideo.value.muted = true;
+      hostQuestionEnterVideo.value.pause();
+    }
+  } catch {}
+  try {
+    if (hostQuestionLoopVideo.value) {
+      hostQuestionLoopVideo.value.muted = true;
+      hostQuestionLoopVideo.value.pause();
+    }
+  } catch {}
+  if (
+    resumeMusic
+    && hadHold
+    && musicStarted.value
+    && isHostMode.value
+    && !isMuted.value
+    && !reelHoldsMusic.value
+    && !wheelHoldsMusic.value
+  ) {
+    playTrack(currentTrack.value);
+  }
+};
+
+const activateHostQuestionLoop = async (
+  token: number,
+  options: { immediateTimer?: boolean; silent?: boolean } = {},
+) => {
+  if (token !== questionStageToken || !isHostMode.value || currentScene.value !== 'question') return;
+  clearQuestionStageTimers();
+
+  const loopEl = hostQuestionLoopVideo.value;
+  const enterEl = hostQuestionEnterVideo.value;
+  if (loopEl) {
+    try {
+      if (hostQuestionClip.value !== 'loop' && loopEl.readyState >= 1 && loopEl.currentTime > 0.08) {
+        loopEl.currentTime = 0;
+      }
+      loopEl.volume = voiceHost.isPlaying.value ? QUESTION_LOOP_DUCK_VOLUME : QUESTION_LOOP_VOLUME;
+      loopEl.muted = isMuted.value;
+      await loopEl.play();
+      await waitForVideoFrame(loopEl);
+    } catch {
+      // Autoplay or frame callback can fail; still reveal the loop video and question UI.
+    }
+  }
+  if (token !== questionStageToken || !isHostMode.value || currentScene.value !== 'question') return;
+
+  hostQuestionClip.value = 'loop';
+  if (enterEl) {
+    try {
+      enterEl.muted = true;
+      enterEl.pause();
+    } catch {}
+  }
+  syncQuestionVideoVolumes();
+
+  questionStageReady.value = true;
+  preloadTimeOutSlam();
+
+  if (!options.silent) {
+    void voiceHost.playQuestionStart(game.value?.currentRoundType);
+  }
+
+  if (!previewActive.value && game.value?.roomCode) {
+    socket.emit('question-live', game.value.roomCode);
+  }
+
+  if (options.immediateTimer) {
+    timerVisible.value = true;
+  } else {
+    timerVisible.value = false;
+    questionTimerRevealTimer = window.setTimeout(() => {
+      if (token === questionStageToken && currentScene.value === 'question') {
+        timerVisible.value = true;
+      }
+    }, 3000);
+  }
+};
+
+const startHostQuestionStage = async (
+  opts: { forceSkipIntro?: boolean; immediateTimer?: boolean; silent?: boolean } = {},
+) => {
+  stopHostQuestionVideos(false);
+  const token = questionStageToken;
+  timerVisible.value = false;
+
+  if (!isHostMode.value) return;
+
+  // Pause lobby/intense tracks; Round 1 plays its dedicated question track from the very start (including Q1 intro).
+  questionHoldsMusic.value = true;
+  preloadTypewriterKeys();
+  lobbyMusic.value?.pause();
+  intenseMusic.value?.pause();
+
+  if (isRound1Question(game.value)) {
+    const r1Music = ensureRound1QuestionMusic();
+    if (r1Music) {
+      try {
+        r1Music.currentTime = 0;
+        r1Music.volume = voiceHost.isPlaying.value
+          ? ROUND1_QUESTION_MUSIC_DUCK_VOLUME
+          : ROUND1_QUESTION_MUSIC_VOLUME;
+        r1Music.muted = isMuted.value;
+        if (!isMuted.value) {
+          void r1Music.play().catch(() => {});
+        }
+      } catch {}
+    }
+  }
+
+  const qIndex = game.value?.currentQuestionInRound ?? 0;
+  const alreadyLive = !previewActive.value && game.value?.questionReady === true;
+  const shouldPlayEnter = !opts.forceSkipIntro && !alreadyLive && qIndex === 0;
+
+  if (!shouldPlayEnter) {
+    await nextTick();
+    if (token !== questionStageToken) return;
+    await activateHostQuestionLoop(token, opts);
+    return;
+  }
+
+  hostQuestionClip.value = 'enter';
+  questionStageReady.value = false;
+  await nextTick();
+  if (token !== questionStageToken) return;
+
+  const loopEl = hostQuestionLoopVideo.value;
+  if (loopEl) {
+    loopEl.muted = true;
+    if (loopEl.readyState >= 1 && loopEl.currentTime > 0.08) {
+      try { loopEl.currentTime = 0; } catch {}
+    }
+  }
+
+  const enterEl = hostQuestionEnterVideo.value;
+  if (!enterEl) {
+    await activateHostQuestionLoop(token, opts);
+    return;
+  }
+
+  questionEnterFallbackTimer = window.setTimeout(() => {
+    void activateHostQuestionLoop(token, opts);
+  }, QUESTION_ENTER_FALLBACK_MS);
+
+  try {
+    enterEl.currentTime = 0;
+    enterEl.volume = QUESTION_ENTER_VOLUME;
+    enterEl.muted = isMuted.value;
+    await enterEl.play();
+  } catch {
+    void activateHostQuestionLoop(token, opts);
+  }
+};
+
+const onHostQuestionEnterEnded = () => {
+  if (hostQuestionClip.value !== 'enter' || currentScene.value !== 'question') return;
+  void activateHostQuestionLoop(questionStageToken);
+};
+
+watch(
+  [
+    () => voiceHost.isPlaying.value,
+    () => isMuted.value,
+    hostQuestionClip,
+    () => timerVisible.value && timer.value > 0 && timer.value <= 5,
+  ],
+  () => {
+    if (hostQuestionClip.value !== 'off') {
+      syncQuestionVideoVolumes();
+    }
+  },
+);
+
+watch(isQuestionLive, (live) => {
+  if (live && !isHostMode.value && currentScene.value === 'question') {
+    resetPlayerBgClip();
+  }
+});
 
 const resetPlayerBgClip = () => {
   playerBgClip.value = 'idle';
@@ -876,16 +1402,42 @@ watch(isHostLobby, async (on) => {
 const revealedPercentage = ref(0);
 const percentTarget = ref(0);
 const percentDrop = ref(1);
-const percentBallShown = ref(false);
-/** -1 hidden, 0–1 flying out of the ball, 1 sitting in the big slot. */
-const numberPop = ref(1);
-const numberFlight = ref<{ fromX: number; fromY: number; toX: number; toY: number } | null>(null);
+const radialArcPercent = ref(0);
 const percentNumberHomeEl = ref<HTMLElement | null>(null);
-const percentBallEl = ref<HTMLElement | null>(null);
 let percentDropRaf = 0;
 let percentDropGen = 0;
 let revealDropAudio: HTMLAudioElement | null = null;
 const isPercentageSlammed = ref(false);
+const bgGlitchOn = ref(false);
+let bgGlitchTimer = 0;
+const BG_TILE_COLS = 12;
+const BG_TILE_ROWS = 7;
+const bgTiles = Array.from({ length: BG_TILE_COLS * BG_TILE_ROWS }, (_, i) => {
+  const c = i % BG_TILE_COLS;
+  const r = Math.floor(i / BG_TILE_COLS);
+  const n = (c * 5 + r * 3) % 11;
+  const kind = n === 0 || n === 4 ? 'dim' : n === 2 || n === 7 ? 'shift' : 'seam';
+  return {
+    i,
+    kind,
+    style: {
+      '--c': String(c),
+      '--r': String(r),
+      '--dx': c % 2 === 0 ? '92px' : '-74px',
+      '--dy': r % 2 === 0 ? '-54px' : '68px',
+      animationDelay: `${((c + r * 2) % 14) * 48}ms`,
+    },
+  };
+});
+const triggerBgGlitch = async () => {
+  window.clearTimeout(bgGlitchTimer);
+  bgGlitchOn.value = false;
+  await nextTick();
+  bgGlitchOn.value = true;
+  bgGlitchTimer = window.setTimeout(() => {
+    bgGlitchOn.value = false;
+  }, 1500);
+};
 const resultsPhase = ref<'percentage' | 'players' | 'points'>('percentage');
 const revealedPlayerIndex = ref(-1);
 const resultsRevealReady = ref(false);
@@ -949,7 +1501,10 @@ const resultsBoard = computed(() => {
 });
 
 // Legacy refs for compatibility (will remove later)
-const showQuestion = computed(() => currentScene.value === 'question');
+const showQuestion = computed(() =>
+  currentScene.value === 'question'
+  && (isHostMode.value ? questionStageReady.value : isQuestionLive.value),
+);
 const showIntro = computed(() => currentScene.value === 'question_intro');
 const showCountdown = computed(() => currentScene.value === 'countdown');
 const showReveal = computed(() => currentScene.value === 'results');
@@ -1052,21 +1607,14 @@ const myPlacement = computed(() => {
   };
 });
 
-// Audio system
-const isMuted = ref(false);
-const musicStarted = ref(false);
-const currentTrack = ref<'lobby' | 'intense'>('lobby');
-const lobbyMusic = ref<HTMLAudioElement | null>(null);
-const intenseMusic = ref<HTMLAudioElement | null>(null);
-
-// Background music levels (20% quieter than the original 0.4 / 0.5).
-const MUSIC_VOLUME = { lobby: 0.32, intense: 0.4 } as const;
+// Audio helpers (refs declared at top of setup state)
 
 const initAudio = () => {
   if (lobbyMusic.value) return; // Already initialized
   
   lobbyMusic.value = new Audio('/audio/music/Campus Spy Shuffle.mp3');
   intenseMusic.value = new Audio('/audio/music/Campus Cipher Sprint.mp3');
+  ensureRound1QuestionMusic();
   
   lobbyMusic.value.loop = true;
   intenseMusic.value.loop = true;
@@ -1088,6 +1636,11 @@ const playTrack = (track: 'lobby' | 'intense') => {
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
   currentTrack.value = track;
+  if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value) {
+    lobbyMusic.value.pause();
+    intenseMusic.value.pause();
+    return;
+  }
   
   if (track === 'lobby') {
     intenseMusic.value.pause();
@@ -1111,6 +1664,9 @@ const toggleMute = () => {
     // Cut the narrator too; awaiting flows resolve immediately and simply move on.
     voiceHost.stopVoice();
     stopHostVoice();
+    paperUnrollAudio?.pause();
+    storyBed?.pause();
+    silenceTopicWheelAudio();
   }
   
   if (!lobbyMusic.value || !intenseMusic.value) return;
@@ -1118,8 +1674,13 @@ const toggleMute = () => {
   if (isMuted.value) {
     lobbyMusic.value.pause();
     intenseMusic.value.pause();
+  } else if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value) {
+    lobbyMusic.value.pause();
+    intenseMusic.value.pause();
   } else {
-    if (currentTrack.value === 'lobby') {
+    if (storyBed) {
+      void storyBed.play().catch(() => {});
+    } else if (currentTrack.value === 'lobby') {
       lobbyMusic.value.play().catch(() => {});
     } else {
       intenseMusic.value.play().catch(() => {});
@@ -1156,6 +1717,254 @@ function duckMusic(duration: number = 2000) {
   }, duration);
 }
 
+let timeOutSlamAudio: HTMLAudioElement | null = null;
+
+function preloadTimeOutSlam() {
+  if (timeOutSlamAudio || typeof Audio === 'undefined') return;
+  timeOutSlamAudio = new Audio('/audio/sfx/time-out-slam.wav');
+  timeOutSlamAudio.preload = 'auto';
+  timeOutSlamAudio.load();
+}
+
+let paperUnrollAudio: HTMLAudioElement | null = null;
+
+function playPaperUnroll() {
+  if (!isHostMode.value || isMuted.value) return;
+  paperUnrollAudio?.pause();
+  paperUnrollAudio = new Audio('/audio/sfx/paper-unroll.mp3');
+  paperUnrollAudio.volume = 0.82;
+  paperUnrollAudio.play().catch(() => {});
+}
+
+function playTimeOutSlam() {
+  if (!isHostMode.value || isMuted.value) return;
+  preloadTimeOutSlam();
+  if (!timeOutSlamAudio) return;
+  timeOutSlamAudio.currentTime = 0;
+  timeOutSlamAudio.volume = 1;
+  duckMusic(5600);
+  void timeOutSlamAudio.play().catch(() => {});
+}
+
+type HostTvPhase = 'idle' | 'freeze' | 'collapse' | 'black' | 'on';
+const hostTvPhase = ref<HostTvPhase>('idle');
+let tvOffToken = 0;
+let hostTvOffDone: Promise<void> | null = null;
+let tvOffTimers: number[] = [];
+
+// 3D Studio Surveillance Transition state (Jackbox style camera pull-back & screen switch)
+const studioTransitionActive = ref(false);
+const studioTransitionMode = ref<'question_to_results' | 'results_to_question'>('question_to_results');
+let studioSwapCallback: (() => void) | null = null;
+let studioIgniteCallback: (() => void) | null = null;
+
+function clearTvOffTimers() {
+  tvOffToken += 1;
+  tvOffTimers.forEach((id) => window.clearTimeout(id));
+  tvOffTimers = [];
+  hostTvOffDone = null;
+  hostTvPhase.value = 'idle';
+}
+
+function beginQuestionTimeOut(onBlack: () => void) {
+  if (!isHostMode.value) {
+    onBlack();
+    return;
+  }
+  if (
+    studioTransitionActive.value
+    || hostTvPhase.value === 'freeze'
+    || hostTvPhase.value === 'collapse'
+    || hostTvPhase.value === 'black'
+  ) {
+    return;
+  }
+
+  clearTvOffTimers();
+  const token = tvOffToken;
+  hostTvPhase.value = 'freeze';
+  timer.value = 0;
+  if (game.value) {
+    game.value = { ...game.value, timer: 0 };
+  }
+
+  // Freeze frame at 0: pause question media and music immediately, then punctuate with timeout buzzer/slam.
+  try {
+    if (hostQuestionEnterVideo.value) {
+      hostQuestionEnterVideo.value.muted = true;
+      hostQuestionEnterVideo.value.pause();
+    }
+    if (hostQuestionLoopVideo.value) {
+      hostQuestionLoopVideo.value.muted = true;
+      hostQuestionLoopVideo.value.pause();
+    }
+    if (round1QuestionMusic.value) {
+      round1QuestionMusic.value.muted = true;
+      round1QuestionMusic.value.pause();
+      round1QuestionMusic.value.currentTime = 0;
+    }
+  } catch {}
+
+  if (!isMuted.value) {
+    synthTimeUpBuzzer(0.42);
+  }
+  playTimeOutSlam();
+
+  let resolveDone!: () => void;
+  hostTvOffDone = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+
+  // 1) Hold exact frozen frame for 2.0s, then power-off TV like a CRT into pitch black.
+  const FREEZE_MS = 2000;
+  const COLLAPSE_MS = 680;
+  const BLACK_HOLD_MS = 280;
+
+  tvOffTimers.push(window.setTimeout(() => {
+    if (token !== tvOffToken) return;
+    hostTvPhase.value = 'collapse';
+    if (!isMuted.value) {
+      synthCrtPowerOff(0.46);
+      synthCrtGlitch(0.24);
+    }
+
+    // 2) After 680ms CRT collapse -> hold brief pure black + fading phosphor dot
+    tvOffTimers.push(window.setTimeout(() => {
+      if (token !== tvOffToken) return;
+      hostTvPhase.value = 'black';
+
+      // 3) Immediately enter results scene and sweep CRT beam open
+      tvOffTimers.push(window.setTimeout(() => {
+        if (token !== tvOffToken) return;
+        hostQuestionClip.value = 'off';
+        questionStageReady.value = false;
+        try {
+          onBlack();
+        } catch (err) {
+          console.error('[time-out] failed to enter results', err);
+        }
+        hostTvPhase.value = 'on';
+
+        tvOffTimers.push(window.setTimeout(() => {
+          if (token !== tvOffToken) return;
+          resolveDone();
+        }, 120));
+
+        tvOffTimers.push(window.setTimeout(() => {
+          if (token !== tvOffToken) return;
+          hostTvPhase.value = 'idle';
+        }, 640));
+      }, BLACK_HOLD_MS));
+    }, COLLAPSE_MS));
+  }, FREEZE_MS));
+}
+
+let resultsTearTween: gsap.core.Timeline | null = null;
+const resultsScreenFalling = ref(false);
+
+function startStudioNextQuestion(onSwap: () => void) {
+  clearTvOffTimers();
+  const token = tvOffToken;
+  studioTransitionMode.value = 'results_to_question';
+  studioTransitionActive.value = true;
+
+  studioSwapCallback = () => {
+    if (token !== tvOffToken) return;
+    try {
+      onSwap();
+    } catch (err) {
+      console.error('[next-question] failed to enter question', err);
+    }
+  };
+}
+
+function playResultsScreenFall(onLanded: () => void) {
+  const tilt = document.querySelector('.results-screen-tilt');
+  if (!tilt) {
+    onLanded();
+    return;
+  }
+  resultsScreenFalling.value = true;
+  if (!isMuted.value) synthRelayClick(0.32);
+  resultsTearTween?.kill();
+  const drop = window.innerHeight * 1.28;
+  resultsTearTween = gsap.timeline({
+    onComplete: () => {
+      resultsTearTween = null;
+      onLanded();
+    },
+  });
+  resultsTearTween
+    .fromTo(
+      tilt,
+      { rotation: -2.4, x: 0, y: 0, transformOrigin: '50% 16%' },
+      { rotation: -8, x: 22, y: -34, duration: 0.18, ease: 'power2.out' },
+    )
+    .to(tilt, {
+      rotation: 16,
+      x: -48,
+      y: drop,
+      duration: 0.88,
+      ease: 'power3.in',
+      onStart: () => {
+        if (!isMuted.value) synthWhoosh(0.32);
+      },
+    });
+}
+
+function beginNextQuestionTransition(onSwap: () => void) {
+  if (!isHostMode.value) {
+    onSwap();
+    return;
+  }
+  if (studioTransitionActive.value) {
+    onSwap();
+    return;
+  }
+  if (resultsTearTween) return;
+  if (!document.querySelector('.results-screen-tilt')) {
+    resultsScreenFalling.value = false;
+    startStudioNextQuestion(onSwap);
+    return;
+  }
+  playResultsScreenFall(() => startStudioNextQuestion(onSwap));
+}
+
+function onStudioTransitionSwapped() {
+  if (studioSwapCallback) {
+    const cb = studioSwapCallback;
+    studioSwapCallback = null;
+    cb();
+  }
+}
+
+function onStudioTransitionIgnited() {
+  if (studioIgniteCallback) {
+    const cb = studioIgniteCallback;
+    studioIgniteCallback = null;
+    cb();
+  }
+}
+
+function onStudioTransitionCompleted() {
+  studioTransitionActive.value = false;
+  resultsScreenFalling.value = false;
+  hostTvPhase.value = 'idle';
+  studioSwapCallback = null;
+  studioIgniteCallback = null;
+}
+
+let playerJoinAudio: HTMLAudioElement | null = null;
+
+function playPlayerJoinSting() {
+  if (isMuted.value || (!isHostMode.value && !audioEnabledForPlayers)) return;
+  if (!playerJoinAudio) playerJoinAudio = new Audio('/audio/sfx/player-join.mp3');
+  playerJoinAudio.currentTime = 0;
+  playerJoinAudio.volume = 0.9;
+  duckMusic(6200);
+  void playerJoinAudio.play().catch(() => {});
+}
+
 function playSfx(name: string, volume: number = 0.7, duckDuration: number = 0) {
   // No audio for players when mainActivitiesOnlyOnHost is true
   if (isMuted.value || (!isHostMode.value && !audioEnabledForPlayers)) return;
@@ -1166,26 +1975,6 @@ function playSfx(name: string, volume: number = 0.7, duckDuration: number = 0) {
 
   playSynthesizedSfx(name, volume);
   return null;
-};
-
-// Keyboard typing sound (procedurally generated micro-clicks)
-let typewriterInterval: any = null;
-
-const startTypingSound = () => {
-  if (isMuted.value) return;
-  if (typewriterInterval) clearInterval(typewriterInterval);
-  synthTypewriter(0.14);
-  typewriterInterval = setInterval(() => {
-    if (isMuted.value) return;
-    synthTypewriter(0.14);
-  }, 105);
-};
-
-const stopTypingSound = () => {
-  if (typewriterInterval) {
-    clearInterval(typewriterInterval);
-    typewriterInterval = null;
-  }
 };
 
 // ============================================
@@ -1361,9 +2150,7 @@ const startResultsScene = async () => {
   currentScene.value = 'results';
   revealedPercentage.value = 0;
   percentDrop.value = 0;
-  percentBallShown.value = false;
-  numberPop.value = -1;
-  numberFlight.value = null;
+  radialArcPercent.value = 0;
   percentTarget.value = game.value?.currentQuestion?.correctPercentage || 0;
   isPercentageSlammed.value = false;
   stopRevealDropAudio();
@@ -1393,17 +2180,24 @@ const startResultsScene = async () => {
   }
   // Show the (still hidden-answer) reveal stage right away with drifting entry — the wait below is the suspense.
   resultsRevealReady.value = false;
+
+  if (hostTvOffDone) {
+    const pending = hostTvOffDone;
+    hostTvOffDone = null;
+    await pending;
+  }
+  if (!live()) return;
+
   nextTick(() => {
     if (!live()) return;
     resultsRevealReady.value = true;
   });
-  
+
   // If the narrator is mid-sentence ("everyone's in!" / "time's up!"), let them finish first.
   await awaitVoiceIdle(live);
   if (!live()) return;
 
   duckMusic(45000);
-  playSfx('suspense_buildup.mp3', 0.7);
 
   const roundType = game.value?.currentRoundType;
   const toPlayers = () => {
@@ -1414,13 +2208,12 @@ const startResultsScene = async () => {
   if (roundType === 'slider') {
     if (isHostMode.value) await voiceHost.playRevealSuspense();
     if (!live()) return;
-    percentBallShown.value = true;
-    await new Promise((resolve) => window.setTimeout(resolve, 420));
-    if (!live()) return;
     animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
-    window.setTimeout(() => { if (live()) toPlayers(); }, 4500);
+    window.setTimeout(() => { if (live()) toPlayers(); }, 3900);
     return;
   }
+
+  playSfx('suspense_buildup.mp3', 0.7);
 
   if (isHostMode.value) {
     void voiceHost.playRevealSuspense();
@@ -1464,11 +2257,147 @@ watch(() => game.value?.status, (newStatus, oldStatus) => {
 });
 
 let debugReconnectPreview = false;
+let debugHoldSlide = false;
+let debugQuestionPollTimer: ReturnType<typeof setInterval> | null = null;
+let debugQuestionTickTimer: ReturnType<typeof setInterval> | null = null;
+let debugQuestionTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+let debugQuestionTimerToken = 0;
+
+const stopDebugQuestionTimer = () => {
+  debugQuestionTimerToken += 1;
+  if (debugQuestionPollTimer) {
+    clearInterval(debugQuestionPollTimer);
+    debugQuestionPollTimer = null;
+  }
+  if (debugQuestionTickTimer) {
+    clearInterval(debugQuestionTickTimer);
+    debugQuestionTickTimer = null;
+  }
+  if (debugQuestionTimeoutTimer) {
+    clearTimeout(debugQuestionTimeoutTimer);
+    debugQuestionTimeoutTimer = null;
+  }
+};
+
+const startDebugQuestionTimer = (fullAnswers: GameState['answers']) => {
+  stopDebugQuestionTimer();
+  const token = debugQuestionTimerToken;
+  if (!previewActive.value || currentScene.value !== 'question') return;
+
+  const totalTimer = Math.max(1, timer.value || game.value?.timer || 18);
+  const startTickLoop = () => {
+    if (token !== debugQuestionTimerToken || !previewActive.value || currentScene.value !== 'question') {
+      return;
+    }
+    const missingIds = (game.value?.players || [])
+      .map(p => p.id)
+      .filter(id => fullAnswers[id] !== undefined && game.value?.answers?.[id] === undefined);
+
+    const midTriggerAt = Math.max(7, Math.floor(totalTimer * 0.6));
+    const lateTriggerAt = Math.max(3, Math.floor(totalTimer * 0.3));
+
+    debugQuestionTickTimer = setInterval(() => {
+      if (token !== debugQuestionTimerToken || !previewActive.value || currentScene.value !== 'question') {
+        stopDebugQuestionTimer();
+        return;
+      }
+      if (
+        hostTvPhase.value === 'freeze'
+        || hostTvPhase.value === 'collapse'
+        || hostTvPhase.value === 'black'
+      ) {
+        return;
+      }
+
+      const nextT = Math.max(0, timer.value - 1);
+      timer.value = nextT;
+      if (game.value) game.value.timer = nextT;
+
+      // Trickle waiting mock players into ГОТОВ! during the countdown so the dock updates live.
+      if (nextT === midTriggerAt && missingIds.length > 0 && game.value) {
+        const half = Math.max(1, Math.ceil(missingIds.length / 2));
+        const nextAns = { ...game.value.answers };
+        for (let i = 0; i < half; i += 1) {
+          const id = missingIds[i];
+          if (id && fullAnswers[id] !== undefined) nextAns[id] = fullAnswers[id];
+        }
+        game.value = { ...game.value, answers: nextAns };
+      } else if (nextT === lateTriggerAt && missingIds.length > 1 && game.value) {
+        const nextAns = { ...game.value.answers };
+        for (let i = 0; i < missingIds.length - 1; i += 1) {
+          const id = missingIds[i];
+          if (id && fullAnswers[id] !== undefined) nextAns[id] = fullAnswers[id];
+        }
+        game.value = { ...game.value, answers: nextAns };
+      }
+
+      if (isHostMode.value) {
+        if (nextT === 5) {
+          if (!voiceHost.isPlaying.value) void voiceHost.playTimerHurry();
+          synthTimerUrgent(0.42, 5);
+        } else if (nextT < 5 && nextT > 0) {
+          synthTimerUrgent(0.44, nextT);
+        } else if (nextT === 0) {
+          if (!voiceHost.isPlaying.value) void voiceHost.playTimesUp();
+        }
+      }
+
+      if (nextT <= 0) {
+        stopDebugQuestionTimer();
+        if (game.value) {
+          percentTarget.value = game.value.currentQuestion?.correctPercentage || 53;
+        }
+        if (isHostMode.value) {
+          beginQuestionTimeOut(() => {
+            if (!previewActive.value) return;
+            if (game.value) {
+              game.value = { ...game.value, answers: { ...fullAnswers }, status: 'ROUND_RESULTS', timer: 60 };
+            }
+            currentScene.value = 'results';
+            void startResultsScene();
+          });
+        } else {
+          if (game.value) {
+            game.value = { ...game.value, answers: { ...fullAnswers }, status: 'ROUND_RESULTS', timer: 60 };
+          }
+          currentScene.value = 'results';
+        }
+      }
+    }, 1000);
+  };
+
+  if (timerVisible.value) {
+    startTickLoop();
+    return;
+  }
+
+  // Wait for the question entrance clip + 3s reveal delay before starting the countdown.
+  debugQuestionPollTimer = setInterval(() => {
+    if (token !== debugQuestionTimerToken || !previewActive.value || currentScene.value !== 'question') {
+      stopDebugQuestionTimer();
+      return;
+    }
+    if (timerVisible.value) {
+      if (debugQuestionPollTimer) {
+        clearInterval(debugQuestionPollTimer);
+        debugQuestionPollTimer = null;
+      }
+      startTickLoop();
+    }
+  }, 120);
+};
 
 const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
   const roundType = opts?.roundType ?? 'slider';
   const play = opts?.play ?? false;
+  debugHoldSlide = false;
   flow.cancel();
+  stopDebugQuestionTimer();
+  voiceHost.stopVoice();
+  stopHostVoice();
+  stopOpeningReel();
+  stopTopicWheel(false);
+  stopHostQuestionVideos();
 
   if (scene === 'landing') {
     previewActive.value = false;
@@ -1505,20 +2434,26 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
   }
 
   previewActive.value = true;
+  clearTvOffTimers();
   showAvatarSelect.value = false;
   const mock = createMockGame(roundType, opts?.playerCount ?? 4);
   currentPlayerId.value = isHostMode.value ? 'host-debug' : 'p3';
 
   const freezeQuestionIntro = () => {
+    stopTopicWheel(false);
     mock.status = 'PLAYING';
     game.value = mock;
+    topicWheelTarget.value = resolveQuestionTopicLabel(mock);
+    topicWheelFrozen.value = true;
+    topicWheelSpinKey.value += 1;
+    categoryText.value = topicWheelTarget.value;
     currentScene.value = 'question_intro';
-    typedText.value = 'База знаний 2.0';
-    categoryText.value = mock.currentQuestion?.category || 'Вопрос';
   };
 
   const freezeQuestion = () => {
+    stopHostQuestionVideos();
     mock.status = 'PLAYING';
+    mock.questionReady = true;
     if (isHostMode.value) {
       mock.players.forEach((p, idx) => {
         if (idx % 2 === 0) delete mock.answers[p.id];
@@ -1528,13 +2463,17 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     }
     game.value = mock;
     currentScene.value = 'question';
-    timerVisible.value = true;
     timer.value = mock.timer;
     hasGuessed.value = false;
     guessPercentage.value = 50;
     higherLowerChoice.value = null;
     orderingItems.value = [0, 1, 2];
-    resetPlayerBgClip();
+    if (isHostMode.value) {
+      void startHostQuestionStage({ forceSkipIntro: true, immediateTimer: true, silent: true });
+    } else {
+      timerVisible.value = true;
+      resetPlayerBgClip();
+    }
   };
 
   const freezeResults = () => {
@@ -1549,14 +2488,16 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     nextTick(() => {
       resultsRevealReady.value = true;
     });
+    stopRevealDropAudio();
+    percentDropGen += 1;
+    if (percentDropRaf) cancelAnimationFrame(percentDropRaf);
     resultsPhase.value = 'players';
     revealedPlayerIndex.value = mock.players.length - 1;
     revealedPercentage.value = mock.currentQuestion?.correctPercentage || 53;
     percentTarget.value = revealedPercentage.value;
     percentDrop.value = 1;
-    percentBallShown.value = true;
-    numberPop.value = 1;
-    numberFlight.value = null;
+    radialArcPercent.value = revealedPercentage.value;
+    isPercentageSlammed.value = true;
     hlRevealPhase.value = 'winner';
     orderRevealIndex.value = 2;
     showPointsFor.value = [];
@@ -1583,12 +2524,38 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     case 'game_intro':
       mock.status = 'ROUND_INTRO';
       game.value = mock;
-      currentScene.value = 'game_intro';
-      gameIntroPart.value = 1;
       if (play) {
-        void playGameIntro(() => currentScene.value === 'game_intro');
+        // Same chain as a real start: cutscene, fly into the clouds, rules, fly back, then 3-2-1.
+        void flow.playSequence('openRound', canEnterQuestion);
+      } else {
+        currentScene.value = 'game_intro';
+        gameIntroPart.value = 1;
       }
       break;
+    case 'round1_rules': {
+      const round1Mock = createMockGame('slider', opts?.playerCount ?? 4);
+      round1Mock.status = 'ROUND_INTRO';
+      game.value = round1Mock;
+      debugHoldSlide = !play;
+      hostRoundOnReel.value = true;
+      currentScene.value = 'round_intro';
+      if (play) {
+        holdMusicForReel();
+        startRoundSlideCycle();
+      } else {
+        stopRoundSlideCycle();
+        currentRoundSlide.value = 0;
+      }
+      void nextTick().then(async () => {
+        if (!previewActive.value || !hostRoundOnReel.value) return;
+        await openingReelRef.value?.beginLoop(OPENING_LOOP_SRC);
+        if (!previewActive.value || !hostRoundOnReel.value) return;
+        if (play && !isMuted.value) {
+          void voiceHost.playRoundIntro(0);
+        }
+      });
+      break;
+    }
     case 'countdown':
       mock.status = 'ROUND_INTRO';
       game.value = mock;
@@ -1608,6 +2575,7 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
       break;
     case 'question_intro':
       if (play) {
+        topicWheelFrozen.value = false;
         mock.status = 'PLAYING';
         game.value = mock;
         void flow.playSequence('nextQuestion', canEnterQuestion);
@@ -1616,7 +2584,50 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
       }
       break;
     case 'question':
+      if (play) {
+        stopHostQuestionVideos();
+        const fullAnswers = { ...mock.answers };
+        mock.status = 'PLAYING';
+        mock.questionReady = true;
+        if (isHostMode.value) {
+          mock.players.forEach((p, idx) => {
+            if (idx % 2 === 0) delete mock.answers[p.id];
+          });
+        } else {
+          delete mock.answers[currentPlayerId.value];
+        }
+        game.value = mock;
+        currentScene.value = 'question';
+        timer.value = mock.timer;
+        hasGuessed.value = false;
+        guessPercentage.value = 50;
+        higherLowerChoice.value = null;
+        orderingItems.value = [0, 1, 2];
+        if (isHostMode.value) {
+          void startHostQuestionStage();
+        } else {
+          timerVisible.value = true;
+          resetPlayerBgClip();
+        }
+        startDebugQuestionTimer(fullAnswers);
+      } else {
+        freezeQuestion();
+      }
+      break;
+    case 'timeout_transition':
       freezeQuestion();
+      percentTarget.value = mock.currentQuestion?.correctPercentage || 53;
+      window.setTimeout(() => {
+        beginQuestionTimeOut(() => {
+          mock.status = 'ROUND_RESULTS';
+          game.value = { ...mock };
+          if (play) {
+            void startResultsScene();
+          } else {
+            freezeResults();
+          }
+        });
+      }, 500);
       break;
     case 'results':
       if (play) {
@@ -1672,6 +2683,14 @@ const setDebugReconnectPreview = (enabled: boolean) => {
 };
 
 const exitDebugPreview = () => {
+  debugHoldSlide = false;
+  clearTvOffTimers();
+  stopDebugQuestionTimer();
+  voiceHost.stopVoice();
+  stopHostVoice();
+  stopOpeningReel();
+  stopTopicWheel(false);
+  stopHostQuestionVideos();
   flow.go('lobby');
   previewActive.value = false;
   game.value = null;
@@ -1763,30 +2782,37 @@ interface RoundIntroFact {
   badge: string;
   headline: string;
   icon: string;
-  visualType: 'slider' | 'counter' | 'scoring' | 'ab' | 'duel' | 'order' | 'crown';
+  visualType: 'survey' | 'device' | 'slider' | 'counter' | 'scoring' | 'ab' | 'duel' | 'order' | 'crown';
 }
 
 const ROUND_FACTS: RoundIntroFact[][] = [
   // Round 0: slider (Разведка боем)
   [
     {
-      tag: 'ЦЕЛЬ',
-      badge: 'СЛАЙДЕР',
-      headline: 'Угадайте процент студентов Вышки',
-      icon: '🎯',
+      tag: 'ОПРОС ВШЭ',
+      badge: 'СТУДЕНТЫ',
+      headline: 'Мы спросили студентов Вышки об их учёбе и жизни',
+      icon: '🎓',
+      visualType: 'survey',
+    },
+    {
+      tag: 'НА ЭКРАН',
+      badge: 'ТЕЛЕФОН',
+      headline: 'Те же самые вопросы придут прямо на ваши телефоны',
+      icon: '📲',
+      visualType: 'device',
+    },
+    {
+      tag: 'СЛАЙДЕР',
+      badge: '0–100%',
+      headline: 'Двигай слайдер — угадай, какой % студентов ответил так',
+      icon: '🎚️',
       visualType: 'slider',
     },
     {
-      tag: 'ФОРМАТ',
-      badge: '4 ВОПРОСА',
-      headline: 'Двигайте ползунок на телефоне от 0 до 100%',
-      icon: '📱',
-      visualType: 'counter',
-    },
-    {
-      tag: 'ОЧКИ',
-      badge: 'ДО 1000 БАЛЛОВ',
-      headline: 'Чем ближе к правде — тем больше очков',
+      tag: 'ТОЧНОСТЬ',
+      badge: 'ОЧКИ',
+      headline: 'Чем ближе к правде — тем больше очков за знание Вышки',
       icon: '⭐',
       visualType: 'scoring',
     },
@@ -1841,8 +2867,14 @@ const ROUND_FACTS: RoundIntroFact[][] = [
   ],
 ];
 
+// Exact beat timestamps (ms from round_intro start) synced to the 48.56s Round 1 narrator + BG music track:
+// 0–8.8s title, 8.8–16.4s survey, 16.4–30.2s device, 30.2–38.6s slider, 38.6–48.6s scoring.
+const ROUND1_REEL_CUES_MS = [16400, 30200, 38600] as const;
+
 const currentRoundSlide = ref(0);
 let roundSlideTimer: number | null = null;
+let roundSlideDelayTimer: number | null = null;
+let roundSlideCueTimers: number[] = [];
 
 const currentRoundFactsList = computed(() => {
   const roundIdx = game.value?.currentRound ?? 0;
@@ -1854,27 +2886,54 @@ const activeFact = computed(() => {
   return list[currentRoundSlide.value % list.length] ?? list[0];
 });
 
-const startRoundSlideCycle = () => {
-  stopRoundSlideCycle();
-  currentRoundSlide.value = 0;
-  roundSlideTimer = window.setInterval(() => {
-    const list = currentRoundFactsList.value;
-    currentRoundSlide.value = (currentRoundSlide.value + 1) % list.length;
-  }, 5000);
-};
-
 const stopRoundSlideCycle = () => {
+  if (roundSlideDelayTimer !== null) {
+    window.clearTimeout(roundSlideDelayTimer);
+    roundSlideDelayTimer = null;
+  }
   if (roundSlideTimer !== null) {
     clearInterval(roundSlideTimer);
     roundSlideTimer = null;
   }
+  if (roundSlideCueTimers.length > 0) {
+    roundSlideCueTimers.forEach((id) => window.clearTimeout(id));
+    roundSlideCueTimers = [];
+  }
+};
+
+const resetRoundSlideTimer = () => {
+  stopRoundSlideCycle();
+  roundSlideTimer = window.setInterval(() => {
+    const list = currentRoundFactsList.value;
+    currentRoundSlide.value = (currentRoundSlide.value + 1) % list.length;
+  }, 5800);
+};
+
+const startRoundSlideCycle = () => {
+  stopRoundSlideCycle();
+  currentRoundSlide.value = 0;
+  if (hostRoundOnReel.value && (game.value?.currentRound ?? 0) === 0) {
+    const maxIdx = Math.max(0, currentRoundFactsList.value.length - 1);
+    ROUND1_REEL_CUES_MS.forEach((atMs, offset) => {
+      const targetIdx = Math.min(maxIdx, offset + 1);
+      const timerId = window.setTimeout(() => {
+        currentRoundSlide.value = targetIdx;
+      }, atMs);
+      roundSlideCueTimers.push(timerId);
+    });
+    return;
+  }
+  resetRoundSlideTimer();
 };
 
 const selectRoundSlide = (idx: number) => {
   const list = currentRoundFactsList.value;
   currentRoundSlide.value = idx % list.length;
-  startRoundSlideCycle();
-  currentRoundSlide.value = idx % list.length;
+  if (roundSlideCueTimers.length > 0) {
+    stopRoundSlideCycle();
+    return;
+  }
+  if (roundSlideTimer !== null || roundSlideDelayTimer !== null) resetRoundSlideTimer();
 };
 
 const prevRoundSlide = () => {
@@ -1887,21 +2946,44 @@ const nextRoundSlide = () => {
   selectRoundSlide((currentRoundSlide.value + 1) % list.length);
 };
 
+watch(
+  () => currentScene.value === 'results' && (isPercentageSlammed.value || percentDrop.value >= 1),
+  (on) => {
+    if (on) triggerBgGlitch();
+  },
+);
+
 watch(currentScene, (newScene) => {
-  if (newScene !== 'results') stopRevealDropAudio();
+  if (newScene !== 'results') {
+    stopRevealDropAudio();
+    if (!studioTransitionActive.value) {
+      resultsTearTween?.kill();
+      resultsTearTween = null;
+      resultsScreenFalling.value = false;
+    }
+  } else if (!resultsTearTween) {
+    resultsScreenFalling.value = false;
+  }
   if (newScene === 'round_intro') {
-    duckMusic(4000);
-    playSfx('game_start.mp3', 0.85);
-    startRoundSlideCycle();
+    if (!hostRoundOnReel.value) {
+      duckMusic(4000);
+      playSfx('game_start.mp3', 0.85);
+    }
+    if (!debugHoldSlide) {
+      startRoundSlideCycle();
+    }
   } else {
     stopRoundSlideCycle();
+    if (hostRoundOnReel.value && newScene !== 'game_intro') {
+      stopOpeningReel();
+    }
   }
 
   if (newScene === 'survey' && isHostMode.value) {
     voiceHost.playSurveyIntro();
   }
 
-  if (newScene === 'question') {
+  if (newScene === 'question' && !isHostMode.value) {
     playSfx('question_appear_v2.mp3', 0.85);
     synthWhoosh(0.22);
   }
@@ -1932,6 +3014,54 @@ onMounted(() => {
 
   if (route.query.debug === '1' || route.query.debug === 'true') {
     unlock();
+  }
+
+  if (import.meta.dev) {
+    (window as Window & {
+      __previewTimeOut?: () => void;
+      __previewNextQuestion?: () => void;
+    }).__previewTimeOut = () => {
+      stopDebugQuestionTimer();
+      previewActive.value = true;
+      isHostMode.value = true;
+      if (!game.value || !game.value.players?.length) {
+        game.value = createMockGame('slider', 4);
+      }
+      currentScene.value = 'question';
+      void startHostQuestionStage({ forceSkipIntro: true, immediateTimer: true, silent: true });
+      percentTarget.value = game.value.currentQuestion?.correctPercentage || 53;
+      beginQuestionTimeOut(() => {
+        if (game.value) {
+          game.value = { ...game.value, status: 'ROUND_RESULTS', timer: 60 };
+        }
+        void startResultsScene();
+      });
+    };
+    (window as Window & {
+      __previewTimeOut?: () => void;
+      __previewNextQuestion?: () => void;
+    }).__previewNextQuestion = () => {
+      previewActive.value = true;
+      isHostMode.value = true;
+      if (!game.value || !game.value.players?.length) {
+        game.value = createMockGame('slider', 4);
+      }
+      beginNextQuestionTransition(() => {
+        if (game.value) {
+          game.value = {
+            ...game.value,
+            status: 'PLAYING',
+            currentQuestionInRound: (game.value.currentQuestionInRound || 0) + 1,
+            timer: 45,
+          };
+          currentScene.value = 'question_intro';
+          void playQuestionIntro(() => currentScene.value === 'question_intro').then(() => {
+            currentScene.value = 'question';
+            void startHostQuestionStage();
+          }).catch(() => {});
+        }
+      });
+    };
   }
 
   debugKeyHandler = (e: KeyboardEvent) => {
@@ -2092,12 +3222,41 @@ onMounted(() => {
   socket.on('update-game', (updatedGame: GameState) => {
     if (previewActive.value) return;
     const prev = game.value;
+
+    const questionTimedOut =
+      isHostMode.value &&
+      prev?.status === 'PLAYING' &&
+      updatedGame.status === 'ROUND_RESULTS';
+    if (questionTimedOut) {
+      beginQuestionTimeOut(() => {
+        if (previewActive.value) return;
+        game.value = updatedGame;
+        timer.value = updatedGame.timer;
+        flow.applyServerPhase(prev, updatedGame, canEnterQuestion);
+      });
+      return;
+    }
+
+    const nextQuestionTransition =
+      isHostMode.value &&
+      (prev?.status === 'ROUND_RESULTS' || prev?.status === 'ROUND_LEADERBOARD') &&
+      updatedGame.status === 'PLAYING';
+    if (nextQuestionTransition) {
+      beginNextQuestionTransition(() => {
+        if (previewActive.value) return;
+        game.value = updatedGame;
+        timer.value = updatedGame.timer;
+        flow.applyServerPhase(prev, updatedGame, canEnterQuestion);
+      });
+      return;
+    }
+
     const oldPlayerCount = prev?.players.length || 0;
     const newPlayerCount = updatedGame.players.length;
     const oldAnswersCount = prev ? Object.keys(prev.answers).length : 0;
 
     if (newPlayerCount > oldPlayerCount && updatedGame.status === 'LOBBY') {
-      playSfx('player_join.mp3', 0.6);
+      playPlayerJoinSting();
       triggerOnJoinVoice();
     }
 
@@ -2133,6 +3292,13 @@ onMounted(() => {
   });
 
   socket.on('timer-update', ({ timer: t }: { timer: number }) => {
+    if (
+      hostTvPhase.value === 'freeze'
+      || hostTvPhase.value === 'collapse'
+      || hostTvPhase.value === 'black'
+    ) {
+      return;
+    }
     timer.value = t;
     if (game.value) game.value.timer = t;
     if (isHostMode.value && game.value?.status === 'PLAYING') {
@@ -2140,11 +3306,12 @@ onMounted(() => {
       // (e.g. "everyone's in!" when the server shortens the timer to 3s).
       if (t === 5) {
         if (!voiceHost.isPlaying.value) void voiceHost.playTimerHurry();
-        synthTimerUrgent(0.25);
+        synthTimerUrgent(0.42, 5);
       } else if (t < 5 && t > 0) {
-        synthTimerUrgent(0.2);
+        synthTimerUrgent(0.44, t);
       } else if (t === 0) {
         if (!voiceHost.isPlaying.value) void voiceHost.playTimesUp();
+        synthTimeUpBuzzer(0.36);
       }
     }
   });
@@ -2163,8 +3330,25 @@ onMounted(() => {
   });
 });
 
+watch(currentScene, (next, prev) => {
+  if (prev === 'question_intro' && next !== 'question_intro') {
+    stopTopicWheel(false);
+  }
+  if (prev === 'question' && next !== 'question') {
+    stopDebugQuestionTimer();
+    stopHostQuestionVideos(next !== 'question_intro');
+  }
+});
+
 // Cleanup socket listeners on unmount to prevent stacking when navigating between pages
 onUnmounted(() => {
+  clearTvOffTimers();
+  studioTransitionActive.value = false;
+  studioSwapCallback = null;
+  studioIgniteCallback = null;
+  stopDebugQuestionTimer();
+  stopTopicWheel(false);
+  stopHostQuestionVideos();
   clearReconnectWatchdog();
   stopRoundSlideCycle();
   stopStartQuestionsRetry();
@@ -2628,104 +3812,38 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
   }
 };
 
-/** The reveal track's hit is ~0.88s; the rest of the file is tail. The ball lands on that hit. */
-const DROP_IMPACT = 0.88;
-const DROP_SPAN = 1.35;
+/** Drum_roll,_intrigue hits its cymbal crash finale at ~3.10s; the radial diagram completes right on impact. */
+const RADIAL_FILL_SEC = 3.1;
+const RADIAL_RADIUS = 104;
+const RADIAL_CIRCUMFERENCE = 2 * Math.PI * RADIAL_RADIUS;
 
-const dropPose = computed(() => {
-  const t = Math.min(1, Math.max(0, percentDrop.value));
-  const target = percentTarget.value;
-  const s = t * DROP_SPAN;
-  const fallU = Math.min(1, s / DROP_IMPACT);
-  const g = 0.22 * fallU + 0.78 * fallU * fallU * fallU;
-  const falling = s < DROP_IMPACT;
-  const x = falling ? 50 + (target - 50) * g : target;
-  const dropY = -250 * (1 - g);
-  let y = dropY;
-  let scaleX = falling ? 1 - 0.18 * g : 1;
-  let scaleY = falling ? 1 + 0.55 * g : 1;
-  let rotate = falling ? -18 + 28 * g : 0;
-  let showNumber = false;
-  let slam = false;
-  if (!falling) {
-    const b = s - DROP_IMPACT;
-    const bounce = Math.sin(Math.min(b, 0.46) * 14) * Math.exp(-b * 7) * -28;
-    const squash = Math.exp(-b * 16);
-    y = bounce;
-    scaleX = 1 + 0.34 * squash;
-    scaleY = 1 - 0.38 * squash;
-    rotate = bounce * 0.15;
-    showNumber = true;
-    slam = b > 0.04;
-  }
-  const height = Math.min(1, Math.abs(Math.min(y, 0)) / 250);
-  const ghosts = falling
-    ? [0.045, 0.09].map((lag, i) => {
-        const gs = Math.max(0, s - lag);
-        const gu = Math.min(1, gs / DROP_IMPACT);
-        const gg = 0.22 * gu + 0.78 * gu * gu * gu;
-        return {
-          i,
-          x: 50 + (target - 50) * gg,
-          y: -250 * (1 - gg),
-          opacity: 0.28 - i * 0.1,
-        };
-      })
-    : [];
+const RADIAL_TICKS = Array.from({ length: 20 }, (_, idx) => {
+  const angle = (idx / 20) * Math.PI * 2 - Math.PI / 2;
+  const major = idx % 5 === 0;
+  const r1 = major ? 123 : 126;
+  const r2 = major ? 136 : 133;
   return {
-    x,
-    y,
-    scaleX,
-    scaleY,
-    rotate,
-    shadow: 0.15 + 0.7 * (1 - height),
-    shadowScale: 0.45 + 0.7 * (1 - height),
-    fill: showNumber ? target : 0,
-    showNumber,
-    slam,
-    ghosts,
+    idx,
+    major,
+    x1: 140 + r1 * Math.cos(angle),
+    y1: 140 + r1 * Math.sin(angle),
+    x2: 140 + r2 * Math.cos(angle),
+    y2: 140 + r2 * Math.sin(angle),
   };
 });
 
-function emergeEase(u: number) {
-  const c1 = 1.35;
-  const c3 = c1 + 1;
-  return 1 + c3 * (u - 1) ** 3 + c1 * (u - 1) ** 2;
-}
-
-const numberFlyStyle = computed(() => {
-  const flight = numberFlight.value;
-  const u = numberPop.value;
-  if (!flight || u < 0 || u > 1) return {};
-  const ease = emergeEase(u);
-  const arc = Math.sin(Math.min(1, u) * Math.PI) * -36;
-  const scale = Math.max(0.05, 0.08 + 0.92 * ease);
+const radialGeometry = computed(() => {
+  const pct = Math.min(100, Math.max(0, radialArcPercent.value));
+  const angleRad = (pct / 100) * Math.PI * 2 - Math.PI / 2;
   return {
-    left: `${flight.fromX + (flight.toX - flight.fromX) * ease}px`,
-    top: `${flight.fromY + (flight.toY - flight.fromY) * ease + arc}px`,
-    opacity: Math.min(1, u * 2.4),
-    transform: `translate(-50%, -50%) scale(${scale})`,
+    pct,
+    circumference: RADIAL_CIRCUMFERENCE,
+    dashOffset: RADIAL_CIRCUMFERENCE * (1 - pct / 100),
+    tipX: 140 + RADIAL_RADIUS * Math.cos(angleRad),
+    tipY: 140 + RADIAL_RADIUS * Math.sin(angleRad),
+    wedgeDeg: pct * 3.6,
   };
 });
-
-function beginNumberFlight() {
-  const ball = percentBallEl.value;
-  const home = percentNumberHomeEl.value;
-  if (!ball || !home) {
-    numberPop.value = 1;
-    numberFlight.value = null;
-    return;
-  }
-  const b = ball.getBoundingClientRect();
-  const h = home.getBoundingClientRect();
-  numberFlight.value = {
-    fromX: b.left + b.width / 2,
-    fromY: b.top + b.height / 2,
-    toX: h.left + h.width / 2,
-    toY: h.top + h.height / 2,
-  };
-  numberPop.value = 0;
-}
 
 function stopRevealDropAudio() {
   if (!revealDropAudio) return;
@@ -2736,9 +3854,9 @@ function stopRevealDropAudio() {
 function playRevealDropAudio() {
   if (isMuted.value || !isHostMode.value) return;
   stopRevealDropAudio();
-  const audio = new Audio('/audio/sfx/reveal-drop-take3.mp3');
+  const audio = new Audio('/audio/sfx/Drum_roll,_intrigue__%231-1768483551135.mp3');
   audio.preload = 'auto';
-  audio.volume = 0.9;
+  audio.volume = 0.92;
   audio.dataset.live = '0';
   audio.addEventListener('playing', () => {
     audio.dataset.live = '1';
@@ -2752,16 +3870,14 @@ const animatePercentage = (target: number) => {
   const gen = ++percentDropGen;
   percentTarget.value = safe;
   percentDrop.value = 0;
-  numberPop.value = -1;
-  numberFlight.value = null;
+  radialArcPercent.value = 0;
   revealedPercentage.value = 0;
   isPercentageSlammed.value = false;
   playRevealDropAudio();
   if (percentDropRaf) cancelAnimationFrame(percentDropRaf);
   const armed = performance.now();
-  const launchAt = DROP_IMPACT + 0.14;
-  const flightMs = 720;
-  let flightClock: number | null = null;
+  let lastTickStep = -1;
+
   const step = (now: number) => {
     if (gen !== percentDropGen) return;
     const audio = revealDropAudio;
@@ -2770,33 +3886,35 @@ const animatePercentage = (target: number) => {
       ? audio!.currentTime
       : !audio
         ? (now - armed) / 1000
-        : now - armed > 500
-          ? (now - armed - 500) / 1000
+        : now - armed > 450
+          ? (now - armed - 450) / 1000
           : 0;
-    const t = Math.min(1, Math.max(0, seconds / DROP_SPAN));
+    const t = Math.min(1, Math.max(0, seconds / RADIAL_FILL_SEC));
+    const ease = 1 - Math.pow(1 - t, 1.75);
     percentDrop.value = t;
-    if (flightClock === null && seconds >= launchAt) {
-      beginNumberFlight();
-      flightClock = now;
-    }
-    if (flightClock !== null && numberPop.value < 1) {
-      const u = Math.min(1, (now - flightClock) / flightMs);
-      numberPop.value = u >= 1 ? 1 : u;
-      if (u >= 1) {
-        numberFlight.value = null;
-        revealedPercentage.value = safe;
-        isPercentageSlammed.value = true;
+    radialArcPercent.value = ease * safe;
+    revealedPercentage.value = Math.round(ease * safe);
+
+    const tickStep = Math.floor(ease * 22);
+    if (tickStep > lastTickStep && t > 0.02 && t < 0.985) {
+      lastTickStep = tickStep;
+      if (!isMuted.value && isHostMode.value) {
+        synthRadialStep(ease, 0.11);
       }
     }
-    if (t < 1 || numberPop.value < 1) {
+
+    if (t < 1) {
       percentDropRaf = requestAnimationFrame(step);
       return;
     }
+
     percentDrop.value = 1;
-    numberPop.value = 1;
-    numberFlight.value = null;
+    radialArcPercent.value = safe;
     revealedPercentage.value = safe;
     isPercentageSlammed.value = true;
+    if (!isMuted.value && isHostMode.value) {
+      synthRadialLock(0.36);
+    }
   };
   percentDropRaf = requestAnimationFrame(step);
 };
@@ -3094,7 +4212,66 @@ const formatPlayerAnswer = (playerId: string) => {
 </script>
 
 <template>
-  <div class="min-h-screen text-white font-sans overflow-hidden relative" :class="!game && !isHostMode ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]'">
+  <div
+    class="min-h-screen text-white font-sans overflow-hidden relative"
+    :class="[
+      !game && !isHostMode ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]',
+      hostTvPhase === 'freeze' && !studioTransitionActive && 'is-frozen',
+      hostTvPhase === 'collapse' && !studioTransitionActive && 'crt-picture-off',
+    ]"
+  >
+    <Teleport to="body">
+      <!-- Jackbox Espionage Studio 3D Monitor Transition -->
+      <div v-if="resultsScreenFalling" class="results-tear-black" aria-hidden="true" />
+      <HostOpeningReel
+        v-if="isHostMode"
+        ref="openingReelRef"
+        :fact="activeFact"
+        :slide-index="currentRoundSlide"
+        :round-label="currentRoundTheme.numberLabel"
+        :round-title="currentRoundInfo.name"
+        :muted="isMuted"
+      />
+      <HostTopicWheel
+        v-if="isHostMode"
+        :active="currentScene === 'question_intro'"
+        :target-topic="topicWheelTarget"
+        :round-label="currentRoundTheme.numberLabel"
+        :round-title="currentRoundInfo.name"
+        :frozen="topicWheelFrozen"
+        :spin-key="topicWheelSpinKey"
+        :muted="isMuted"
+        @locked="categoryText = topicWheelTarget"
+      />
+      <HostStudioTransition
+        :active="studioTransitionActive"
+        :mode="studioTransitionMode"
+        :question-category="game?.currentQuestion?.category || 'ВОПРОС'"
+        :question-text="game?.currentQuestion?.text || ''"
+        :round-title="currentRoundInfo?.name || 'РАУНД 1'"
+        :round-number="(game?.currentRound ?? 0) + 1"
+        :question-number="(game?.currentQuestionInRound ?? 0) + 1"
+        :total-questions="currentRoundInfo?.questionCount || 5"
+        @swapped="onStudioTransitionSwapped"
+        @ignited="onStudioTransitionIgnited"
+        @completed="onStudioTransitionCompleted"
+      />
+
+      <!-- Fallback simple TV blackout for non-host or background safety -->
+      <div
+        v-if="hostTvPhase !== 'idle' && !studioTransitionActive"
+        class="tv-blackout"
+        :class="{
+          'is-behind': hostTvPhase === 'collapse',
+          'is-cover': hostTvPhase === 'black' || hostTvPhase === 'on',
+          'is-on': hostTvPhase === 'on',
+        }"
+        aria-hidden="true"
+      >
+        <div v-if="hostTvPhase === 'black'" class="tv-off-dot"></div>
+        <div v-if="hostTvPhase === 'on'" class="tv-on-beam"></div>
+      </div>
+    </Teleport>
     <!-- Background Image / looping player idle -->
     <div
       class="fixed inset-0 z-0 min-h-screen min-w-full"
@@ -3208,27 +4385,52 @@ const formatPlayerAnswer = (playerId: string) => {
       >
         <source src="/images/backgrounds/host_lobby_overlay.mp4" type="video/mp4">
       </video>
+      <video
+        v-if="shouldPreloadQuestionVideos"
+        ref="hostQuestionLoopVideo"
+        :src="QUESTION_LOOP_VIDEO_SRC"
+        class="absolute inset-0 z-[1] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
+        :class="isHostQuestionBg ? 'opacity-100' : 'opacity-0'"
+        :muted="isMuted || hostQuestionClip !== 'loop'"
+        loop
+        playsinline
+        webkit-playsinline
+        preload="auto"
+      />
+      <video
+        v-if="shouldPreloadQuestionVideos"
+        ref="hostQuestionEnterVideo"
+        :src="QUESTION_ENTER_VIDEO_SRC"
+        class="absolute inset-0 z-[2] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
+        :class="isHostQuestionBg && hostQuestionClip === 'enter' ? 'opacity-100' : 'opacity-0'"
+        :muted="isMuted || hostQuestionClip !== 'enter'"
+        playsinline
+        webkit-playsinline
+        preload="auto"
+        @ended="onHostQuestionEnterEnded"
+        @error="onHostQuestionEnterEnded"
+      />
       <img 
-        v-if="!isPlayerLiveBg && !isHostLobby && game"
+        v-if="!isPlayerLiveBg && !isHostLobby && !isHostQuestionBg && game"
         :src="backgroundSrc" 
         alt="" 
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover"
         :class="isPlayerScreen ? 'object-top' : 'object-center scale-[1.06] blur-[2px]'"
       >
-      <div v-if="!isPlayerScreen && !isHostLobby && game" class="absolute inset-0 center-spotlight"></div>
+      <div v-if="!isPlayerScreen && !isHostLobby && !isHostQuestionBg && game" class="absolute inset-0 center-spotlight"></div>
       <div
-        v-else-if="!isPlayerSliderQuestion && !isHostLobby && (game || isPlayerScreen)"
+        v-else-if="!isPlayerSliderQuestion && !isHostLobby && !isHostQuestionBg && (game || isPlayerScreen)"
         class="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-white/25"
       ></div>
       <div
         v-if="!isPlayerScreen && !isHostLobby && !game"
         class="absolute inset-0 home-desktop-landing-wash"
       ></div>
-      <div v-if="!isPlayerScreen && !isHostLobby && game" class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
+      <div v-if="!isPlayerScreen && !isHostLobby && !isHostQuestionBg && game" class="absolute inset-0 bg-gradient-to-b from-black/25 via-transparent to-black/35"></div>
     </div>
     
     <!-- Animated light effects (host / TV) -->
-    <div v-if="!isPlayerScreen && !isHostLobby && game" class="fixed inset-0 overflow-hidden pointer-events-none z-1">
+    <div v-if="!isPlayerScreen && !isHostLobby && !isHostQuestionBg && game" class="fixed inset-0 overflow-hidden pointer-events-none z-1">
       <div class="absolute -top-1/2 -left-1/2 w-full h-full bg-gradient-to-br from-pink-500/10 to-transparent rounded-full blur-3xl animate-pulse"></div>
       <div class="absolute -bottom-1/2 -right-1/2 w-full h-full bg-gradient-to-tl from-cyan-500/10 to-transparent rounded-full blur-3xl animate-pulse" style="animation-delay: 1s;"></div>
     </div>
@@ -3291,11 +4493,14 @@ const formatPlayerAnswer = (playerId: string) => {
        </div>
     </header>
 
-      <!-- HOST: Clean Broadcast Top Bar ("Полоска сверху" matching demo) -->
+      <!-- HOST: Clean Broadcast Top Bar ("Полоска сверху" matching demo & library theme) -->
       <Transition name="fade">
         <div
-          v-if="game && isHostMode && !isHostLobby && currentScene !== 'game_intro'"
-          class="fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 sm:px-6 py-2.5 bg-[#0b031d]/90 backdrop-blur-md border-b-2 border-white/15 shadow-[0_4px_25px_rgba(0,0,0,0.8)]"
+          v-if="game && isHostMode && !isHostLobby && currentScene !== 'game_intro' && !hostRoundOnReel && !(currentScene === 'question' && hostQuestionClip === 'enter')"
+          class="fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 sm:px-6 py-2 transition-colors duration-300"
+          :class="isHostQuestionBg
+            ? 'bg-[#0c234a] border-b-[3px] border-[#ffe14d] shadow-[0_6px_22px_rgba(8,21,48,0.28)] text-white'
+            : 'bg-[#0b031d]/90 backdrop-blur-md border-b-2 border-white/15 shadow-[0_4px_25px_rgba(0,0,0,0.8)] text-white'"
         >
           <!-- Left: Live Badge + Site URL -->
           <div class="flex items-center gap-2.5 sm:gap-3">
@@ -3303,20 +4508,34 @@ const formatPlayerAnswer = (playerId: string) => {
               <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
               <span>ЭФИР</span>
             </div>
-            <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-white">
-              <span class="text-purple-300 font-bold uppercase text-[10px] sm:text-xs tracking-wider">Играйте на:</span>
-              <span class="font-mono font-black text-yellow-300 tracking-wider">{{ currentHostDisplay }}</span>
+            <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold">
+              <span
+                class="font-bold uppercase text-[10px] sm:text-xs tracking-wider"
+                :class="isHostQuestionBg ? 'text-[#a8c4fa]' : 'text-purple-300'"
+              >Играйте на:</span>
+              <span
+                class="font-mono font-black tracking-wider"
+                :class="isHostQuestionBg ? 'text-[#ffe14d]' : 'text-yellow-300'"
+              >{{ currentHostDisplay }}</span>
             </div>
           </div>
 
           <!-- Center: HSE SPIONAGE title (hidden on small screens) -->
-          <div class="hidden md:flex items-center gap-2 text-xs font-black tracking-widest text-white/60 uppercase">
+          <div
+            class="hidden md:flex items-center gap-2 text-xs font-black tracking-[0.18em] uppercase"
+            :class="isHostQuestionBg ? 'text-white/80' : 'text-white/60'"
+          >
             <span>🕵️‍♂️ ВШЭШПИОНАЖ</span>
           </div>
 
           <!-- Right: Room Code + Sound toggle -->
           <div class="flex items-center gap-2 sm:gap-3">
-            <div class="flex items-center gap-2 bg-yellow-400 text-black px-3.5 py-1 rounded-xl font-black shadow-[0_2px_0_#000] border-2 border-black">
+            <div
+              class="flex items-center gap-2 px-3.5 py-1 rounded-xl font-black"
+              :class="isHostQuestionBg
+                ? 'bg-[#ffe14d] text-[#0c234a] shadow-[0_2px_0_#081530]'
+                : 'bg-yellow-400 text-black shadow-[0_2px_0_#000] border-2 border-black'"
+            >
               <span class="text-[10px] sm:text-xs tracking-wider uppercase font-black">КОД:</span>
               <span class="font-mono text-sm sm:text-lg font-black tracking-widest">{{ game.roomCode }}</span>
             </div>
@@ -3324,7 +4543,10 @@ const formatPlayerAnswer = (playerId: string) => {
             <button
               v-if="musicStarted"
               @click="toggleMute"
-              class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/50 backdrop-blur border border-white/20 flex items-center justify-center hover:bg-white/20 transition-all hover:scale-105"
+              class="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-all hover:scale-105"
+              :class="isHostQuestionBg
+                ? 'bg-white/10 hover:bg-white/20'
+                : 'bg-black/50 backdrop-blur border border-white/20 hover:bg-white/20'"
               :title="isMuted ? 'Включить звук' : 'Выключить звук'"
             >
               <span class="text-sm sm:text-base emo">{{ isMuted ? '🔇' : '🔊' }}</span>
@@ -3546,240 +4768,6 @@ const formatPlayerAnswer = (playerId: string) => {
           @rename="renameLobbyPlayer"
         />
 
-        <!-- VIEW: GAME INTRO (Host Only) -->
-        <Transition name="fade">
-          <div
-            v-if="currentScene === 'game_intro' && isHostMode"
-            class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-between select-none overflow-hidden"
-          >
-            <!-- Background effects -->
-            <div class="cinematic-sunburst" aria-hidden="true"></div>
-            <div class="cinematic-particles" aria-hidden="true">
-              <span v-for="i in 18" :key="i" :class="`cinematic-particle particle-${i}`"></span>
-            </div>
-
-            <!-- Top TV Banner & Skip Button -->
-            <div class="w-full max-w-6xl flex items-center justify-between px-6 pt-4 pb-2 z-30">
-              <div class="flex items-center gap-3">
-                <span class="inline-block w-3 h-3 rounded-full bg-red-500 animate-pulse"></span>
-                <span class="text-xs md:text-sm font-black tracking-widest text-white/80 uppercase">ВШЭШПИОНАЖ • ИНСТРУКТАЖ</span>
-              </div>
-
-              <!-- Host Skip Button -->
-              <button
-                v-if="isHostMode"
-                type="button"
-                class="btn-jackbox btn-yellow !py-2 !px-4 !text-xs md:!text-sm flex items-center gap-2"
-                @click="skipGameIntro"
-              >
-                <span>ПРОПУСТИТЬ ПРАВИЛА</span>
-                <span>▶▶</span>
-              </button>
-            </div>
-
-            <!-- Main Stage Content (Part 1, Part 2, Part 3) -->
-            <div class="w-full max-w-5xl px-4 flex flex-col items-center justify-center my-auto z-20 text-center">
-              <Transition name="fade" mode="out-in">
-                <!-- PART 1: SHORT ABOUT THE GAME - TIMED 1-FACT REVEAL -->
-                <div v-if="gameIntroPart === 1" key="part1" class="flex flex-col items-center w-full max-w-3xl">
-                
-                <!-- TIMED FACT TRANSITION (1 FACT AT A TIME MATCHING NARRATOR) -->
-                <Transition name="fact-fade" mode="out-in">
-                  <div
-                    :key="currentPart1FactIndex"
-                    class="flex flex-col items-center text-center w-full"
-                  >
-                    <!-- STAMP / BADGE -->
-                    <div
-                      class="cinematic-round-stamp mb-3"
-                      :style="{ borderColor: currentPart1Fact.accentColor, boxShadow: `0 5px 0 #000, 0 0 20px ${currentPart1Fact.glowColor}` }"
-                    >
-                      <span :style="{ color: currentPart1Fact.accentColor }">★</span>
-                      <span class="cinematic-stamp-text">{{ currentPart1Fact.stamp }}</span>
-                      <span :style="{ color: currentPart1Fact.accentColor }">★</span>
-                      <div class="cinematic-stamp-sub" :style="{ color: currentPart1Fact.accentColor }">
-                        {{ currentPart1Fact.tag }}
-                      </div>
-                    </div>
-
-                    <!-- HERO ICON WITH GLOW -->
-                    <div class="relative my-3">
-                      <div
-                        class="cinematic-icon-aura"
-                        :style="{ background: `radial-gradient(circle, ${currentPart1Fact.glowColor} 0%, transparent 70%)` }"
-                        aria-hidden="true"
-                      ></div>
-                      <div class="text-7xl sm:text-8xl md:text-9xl drop-shadow-2xl">
-                        <span>{{ currentPart1Fact.icon }}</span>
-                      </div>
-                    </div>
-
-                    <!-- SINGLE LARGE HEADLINE (WORDS MATCHING SPEECH) -->
-                    <div class="my-2 px-2 max-w-2xl">
-                      <h1
-                        class="cinematic-title font-black uppercase text-3xl sm:text-5xl md:text-6xl leading-tight"
-                        :style="{ textShadow: `0 2px 0 #fff, 0 4px 0 ${currentPart1Fact.accentColor}, 0 8px 0 #150524, 0 16px 30px rgba(0,0,0,0.9)` }"
-                      >
-                        {{ currentPart1Fact.title }}
-                      </h1>
-                    </div>
-
-                    <!-- PUNCHY SUBTITLE / EXPLANATION PLAQUE -->
-                    <div class="cinematic-plaque w-full max-w-xl p-4 sm:p-5 mt-4 text-center">
-                      <p class="text-base sm:text-xl font-bold text-white tracking-wide drop-shadow">
-                        {{ currentPart1Fact.subtitle }}
-                      </p>
-                    </div>
-
-                  </div>
-                </Transition>
-
-                <!-- BEAT PROGRESS SEGMENTS (5 BEATS OF PART 1) -->
-                <div class="flex items-center gap-2 w-full max-w-sm mt-6">
-                  <div
-                    v-for="(f, idx) in INTRO_PART1_FACTS"
-                    :key="idx"
-                    class="flex-1 h-2 rounded-full overflow-hidden transition-all"
-                    :class="idx === currentPart1FactIndex ? 'bg-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.8)]' : idx < currentPart1FactIndex ? 'bg-white/80' : 'bg-white/15'"
-                  ></div>
-                </div>
-
-              </div>
-
-                <!-- PART 2: HOW TO PLAY (Intro_HowToPlay_p2.mp3) - FEATURING PHONE MOCKUP -->
-                <div v-else-if="gameIntroPart === 2" key="part2" class="flex flex-col items-center w-full max-w-4xl">
-                  
-                  <div class="cinematic-round-stamp mb-4 !border-cyan-400">
-                    <span class="text-cyan-300">★</span>
-                    <span class="cinematic-stamp-text">УПРАВЛЕНИЕ</span>
-                    <span class="text-cyan-300">★</span>
-                    <div class="cinematic-stamp-sub text-cyan-300">ЧАСТЬ 2 ИЗ 3</div>
-                  </div>
-
-                  <h1 class="cinematic-title font-black uppercase text-3xl sm:text-5xl md:text-6xl lg:text-7xl leading-tight mb-4 text-cyan-300">
-                    КАК ИГРАТЬ СО СМАРТФОНА
-                  </h1>
-
-                  <div class="grid grid-cols-1 md:grid-cols-12 gap-6 items-center w-full">
-                    
-                    <!-- Left features list -->
-                    <div class="md:col-span-4 flex flex-col gap-3 text-left">
-                      <div class="cinematic-plaque !p-4">
-                        <div class="flex items-center gap-2 text-cyan-300 font-black text-xs uppercase mb-1">
-                          <span>📱</span> <span>ТЕЛЕФОН = ДЖОЙСТИК</span>
-                        </div>
-                        <div class="text-sm font-bold text-white">Все варианты и слайдеры отображаются на вашем экране</div>
-                      </div>
-
-                      <div class="cinematic-plaque !p-4">
-                        <div class="flex items-center gap-2 text-yellow-300 font-black text-xs uppercase mb-1">
-                          <span>⏱️</span> <span>БЫСТРЫЙ ОТВЕТ</span>
-                        </div>
-                        <div class="text-sm font-bold text-white">Успейте отправить ответ до окончания таймера вопроса</div>
-                      </div>
-                    </div>
-
-                    <!-- Center: ANIMATED 3D SMARTPHONE MOCKUP -->
-                    <div class="md:col-span-4 flex justify-center">
-                      <div class="phone-mockup relative w-56 h-96 bg-[#1a1030] rounded-[38px] border-4 border-white/80 p-2 shadow-[0_12px_40px_rgba(0,0,0,0.8),0_0_25px_rgba(56,189,248,0.4)] flex flex-col justify-between overflow-hidden">
-                        <!-- Phone Notch / Speaker -->
-                        <div class="w-20 h-3 bg-white/30 rounded-full mx-auto mb-2"></div>
-
-                        <!-- Phone Screen UI Demo -->
-                        <div class="flex-1 bg-[#281545] rounded-[26px] p-3 flex flex-col justify-between border border-white/15">
-                          <div class="text-[9px] font-black tracking-wider text-purple-200 uppercase text-center bg-black/40 py-1 rounded-lg">
-                            ВАШ ЭКРАН
-                          </div>
-
-                          <!-- Mini Slider Animation in phone -->
-                          <div class="my-auto py-2">
-                            <div class="text-center font-black text-xs text-yellow-300 mb-1">ДВИГАЙТЕ ПОЛЗУНОК</div>
-                            <div class="relative w-full h-3 bg-black/60 rounded-full p-0.5 border border-white/20">
-                              <div class="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 rounded-full" style="width: 68%;"></div>
-                              <div class="absolute top-1/2 -mt-2.5 -ml-2.5 w-5 h-5 rounded-full bg-yellow-400 border border-white shadow flex items-center justify-center text-[7px] font-black text-black" style="left: 68%;">
-                                68%
-                              </div>
-                            </div>
-                          </div>
-
-                          <!-- Mini Submit button in phone -->
-                          <div class="w-full py-2 bg-gradient-to-r from-pink-500 to-rose-500 rounded-xl text-center text-white font-black text-[10px] shadow">
-                            ОТПРАВИТЬ ОТВЕТ
-                          </div>
-                        </div>
-
-                        <!-- Phone Home Bar -->
-                        <div class="w-16 h-1 bg-white/40 rounded-full mx-auto mt-2"></div>
-                      </div>
-                    </div>
-
-                    <!-- Right features list -->
-                    <div class="md:col-span-4 flex flex-col gap-3 text-left">
-                      <div class="cinematic-plaque !p-4">
-                        <div class="flex items-center gap-2 text-rose-400 font-black text-xs uppercase mb-1">
-                          <span>🎯</span> <span>ТОЧНОСТЬ РЕШАЕТ</span>
-                        </div>
-                        <div class="text-sm font-bold text-white">Чем ближе вы к истине, тем больше очков зарабатываете</div>
-                      </div>
-
-                      <div class="cinematic-plaque !p-4">
-                        <div class="flex items-center gap-2 text-purple-300 font-black text-xs uppercase mb-1">
-                          <span>👀</span> <span>СМОТРИТЕ НА ЭКРАН</span>
-                        </div>
-                        <div class="text-sm font-bold text-white">Общие результаты и забавные ответы вскрываются в зале</div>
-                      </div>
-                    </div>
-
-                  </div>
-
-                </div>
-
-                <!-- PART 3: ARE YOU READY? LET'S START! (Intro_LetsStart_p3.mp3) -->
-                <div v-else-if="gameIntroPart === 3" key="part3" class="flex flex-col items-center w-full max-w-3xl">
-                  
-                  <div class="cinematic-round-stamp mb-4 !border-pink-500">
-                    <span class="text-pink-300">★</span>
-                    <span class="cinematic-stamp-text">ФИНАЛЬНЫЙ СТАРТ</span>
-                    <span class="text-pink-300">★</span>
-                    <div class="cinematic-stamp-sub text-pink-300">ЧАСТЬ 3 ИЗ 3</div>
-                  </div>
-
-                  <h1 class="cinematic-title font-black uppercase text-4xl sm:text-6xl md:text-7xl lg:text-8xl leading-tight mb-4 text-yellow-300 animate-pulse">
-                    ВЫ ГОТОВЫ? ПОГНАЛИ!
-                  </h1>
-
-                  <div class="cinematic-plaque w-full p-6 sm:p-8 text-center">
-                    <p class="text-xl sm:text-2xl md:text-3xl font-black text-white mb-6">
-                      Приготовьте свои телефоны — первый раунд начинается прямо сейчас!
-                    </p>
-
-                    <div class="flex items-center justify-center gap-4 text-3xl sm:text-5xl animate-bounce">
-                      <span>🎯</span>
-                      <span>⚖️</span>
-                      <span>👑</span>
-                    </div>
-                  </div>
-
-                </div>
-              </Transition>
-
-            </div>
-
-            <!-- Bottom Indicator Dots -->
-            <div class="w-full max-w-md pb-6 px-4 z-30 flex items-center justify-center gap-3">
-              <div
-                v-for="p in [1, 2, 3]"
-                :key="p"
-                class="flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all"
-                :class="gameIntroPart === p ? 'bg-yellow-400 text-black border-yellow-300 font-black scale-105' : 'bg-black/40 text-white/60 border-white/10 font-bold'"
-              >
-                <span class="text-xs">{{ p === 1 ? 'О ИГРЕ' : p === 2 ? 'КАК ИГРАТЬ' : 'СТАРТ' }}</span>
-              </div>
-            </div>
-
-          </div>
-        </Transition>
-
         <!-- PLAYER VIEW: Waiting during game intro (Docked bottom white sheet) -->
         <Transition name="fade">
           <div
@@ -3834,7 +4822,7 @@ const formatPlayerAnswer = (playerId: string) => {
         <!-- VIEW: ROUND INTRO (Host Only) -->
         <Transition name="fade">
           <div
-            v-if="currentScene === 'round_intro' && isHostMode"
+            v-if="currentScene === 'round_intro' && isHostMode && !hostRoundOnReel"
             class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-center select-none overflow-hidden"
             :style="{
               '--round-accent': currentRoundTheme.accentColor,
@@ -3973,7 +4961,21 @@ const formatPlayerAnswer = (playerId: string) => {
                           <span class="text-xs font-mono font-bold text-white/50">100%</span>
                         </div>
 
-                        <!-- 2. COUNTER VISUAL (4 questions) -->
+                        <!-- 2. SURVEY VISUAL (HSE student poll) -->
+                        <div v-else-if="activeFact.visualType === 'survey'" class="flex items-center justify-center gap-2 text-xs font-black">
+                          <span class="px-2.5 py-1 rounded-xl bg-pink-500 text-white border border-white/60">🎓 ОТВЕТЫ</span>
+                          <span class="px-2.5 py-1 rounded-xl bg-blue-500 text-white border border-white/60">☕ ЖИЗНЬ</span>
+                          <span class="px-2.5 py-1 rounded-xl bg-emerald-500 text-white border border-white/60">✓ СОБРАНЫ</span>
+                        </div>
+
+                        <!-- 2a. DEVICE DELIVERY VISUAL -->
+                        <div v-else-if="activeFact.visualType === 'device'" class="flex items-center justify-center gap-2 text-xs font-black">
+                          <span class="px-2.5 py-1 rounded-xl bg-pink-500 text-white border border-white/60">❓ ВОПРОС</span>
+                          <span class="text-yellow-300">→</span>
+                          <span class="px-2.5 py-1 rounded-xl bg-yellow-400 text-black border border-white/60">📲 ТЕЛЕФОН</span>
+                        </div>
+
+                        <!-- 2b. COUNTER VISUAL (4 questions) -->
                         <div v-else-if="activeFact.visualType === 'counter'" class="flex items-center justify-center gap-2.5">
                           <div
                             v-for="q in 4"
@@ -4099,31 +5101,12 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- VIEW: QUESTION INTRO (Host Only) -->
-        <Transition name="fade">
-          <div v-if="currentScene === 'question_intro' && isHostMode" class="fixed inset-0 z-40 flex flex-col items-center justify-center" style="background: rgba(0,0,0,0.95);">
-            <div class="text-center px-4">
-              <div class="font-mono text-green-400 text-2xl md:text-4xl lg:text-5xl mb-6 tracking-wide">
-                <span class="text-purple-500">&gt;</span> {{ typedText }}<span class="animate-pulse text-white">_</span>
-              </div>
-              <div v-if="categoryText" class="mt-8">
-                <div class="text-yellow-400 text-4xl md:text-6xl lg:text-7xl font-black uppercase tracking-wider drop-shadow-lg">
-                  {{ categoryText }}<span class="animate-pulse text-white">_</span>
-                </div>
-              </div>
-            </div>
-            <div v-if="typedText.length > 10" class="mt-12 flex gap-3">
-              <div class="w-4 h-4 md:w-5 md:h-5 bg-purple-500 rounded-full animate-bounce" style="animation-delay: 0ms"></div>
-              <div class="w-4 h-4 md:w-5 md:h-5 bg-pink-500 rounded-full animate-bounce" style="animation-delay: 150ms"></div>
-              <div class="w-4 h-4 md:w-5 md:h-5 bg-cyan-500 rounded-full animate-bounce" style="animation-delay: 300ms"></div>
-            </div>
-          </div>
-        </Transition>
+        <!-- VIEW: QUESTION INTRO (Host uses teleported HostTopicWheel above) -->
 
-        <!-- PLAYER VIEW: Waiting during question intro (Docked bottom white sheet) -->
+        <!-- PLAYER VIEW: Waiting during question intro / Q1 entrance (Docked bottom white sheet) -->
         <Transition name="fade">
           <div
-            v-if="currentScene === 'question_intro' && !isHostMode"
+            v-if="(currentScene === 'question_intro' || (currentScene === 'question' && !isQuestionLive)) && !isHostMode"
             class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
             <div class="player-info-sheet">
@@ -4138,7 +5121,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 Внимание!
               </h2>
               <p class="player-info-sub mb-3">
-                {{ categoryText || 'Новый вопрос' }}
+                {{ categoryText ? `Тема: ${categoryText}` : 'Крутим колесо темы...' }}
               </p>
               <div class="player-status-pill">
                 <span class="w-2 h-2 rounded-full bg-sky-500 animate-ping"></span>
@@ -4162,16 +5145,35 @@ const formatPlayerAnswer = (playerId: string) => {
           @back="onPlayerQuestionBack"
         />
 
-        <!-- VIEW: QUESTION (PLAYING) -->
+        <!-- HOST VIEW: QUESTION STAGE (Left-Center Jackbox Library Board + Bottom Dock, clear of Vorona) -->
+        <Transition name="fade">
+          <HostQuestionBoard
+            v-if="isHostMode && showQuestion && gameHasQuestion(game)"
+            :game="game"
+            :round-name="currentRoundInfo.name"
+            :round-emoji="currentRoundInfo.emoji"
+            :topic-label="resolveQuestionTopicLabel(game)"
+            :question-index="game.currentQuestionInRound"
+            :question-count="currentRoundInfo.questionCount"
+            :timer="timer"
+            :timer-total="questionTimerTotal"
+            :timer-visible="timerVisible"
+            :players="game.players"
+            :answers="game.answers"
+            :muted="isMuted"
+          />
+        </Transition>
+
+        <!-- PLAYER VIEW: QUESTION (PLAYING) -->
         <Transition name="slide">
-          <div v-if="currentScene === 'question' && gameHasQuestion(game) && !isPlayerSliderHud" class="w-full">
-            <div :class="isHostMode ? 'max-w-6xl xl:max-w-7xl mx-auto px-4 md:px-8' : 'max-w-3xl px-2 md:px-0 mx-auto'">
+          <div v-if="showQuestion && !isHostMode && gameHasQuestion(game) && !isPlayerSliderHud" class="w-full">
+            <div class="max-w-3xl px-2 md:px-0 mx-auto">
             <!-- Progress bar -->
-            <div class="mb-4 md:mb-8" :class="isHostMode ? 'max-w-3xl mx-auto' : ''">
-              <div class="flex justify-between text-xs md:text-sm text-purple-300 mb-1">
+            <div class="mb-4 md:mb-8">
+              <div class="flex justify-between text-xs md:text-sm font-bold text-purple-200 mb-1.5">
                 <span>{{ currentRoundInfo.emoji }} {{ currentRoundInfo.name }} — Вопрос {{ game.currentQuestionInRound + 1 }}/{{ currentRoundInfo.questionCount }}</span>
               </div>
-              <div class="w-full bg-black/30 h-1 md:h-2 rounded-full overflow-hidden">
+              <div class="w-full bg-black/40 h-1.5 md:h-2 rounded-full overflow-hidden">
                 <div 
                   class="bg-gradient-to-r from-pink-500 to-purple-500 h-full transition-all duration-500"
                   :style="{ width: ((questionsAnsweredSoFar + 1) / totalQuestions * 100) + '%' }"
@@ -4179,28 +5181,11 @@ const formatPlayerAnswer = (playerId: string) => {
               </div>
             </div>
 
-            <!-- ==================== ROUND 1: SLIDER ==================== -->
-            <template v-if="game.currentRoundType === 'slider'">
-              <!-- HOST: Question Card only -->
-              <Transition name="question">
-                <div v-if="showQuestion" :key="game.currentQuestion?.id || game.currentQuestionInRound" class="w-full flex justify-center mb-4 md:mb-8">
-                  <GameCardQuestion :key="game.currentQuestion?.id || game.currentQuestionInRound" class="max-w-4xl min-h-[140px] md:min-h-[180px]">
-                    <div v-if="game.currentQuestion?.category" class="inline-block bg-yellow-400 text-black px-3 py-1 rounded-full text-xs md:text-sm font-black mb-2 md:mb-3 uppercase tracking-wider shadow-sm">
-                      {{ game.currentQuestion.category }}
-                    </div>
-                    <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a] leading-snug md:leading-relaxed">
-                      {{ game.currentQuestion?.text }}
-                    </h2>
-                  </GameCardQuestion>
-                </div>
-              </Transition>
-            </template>
-
-            <!-- ==================== ROUND 2: HIGHER/LOWER ==================== -->
+            <!-- ==================== ROUND 2: HIGHER/LOWER (Player) ==================== -->
             <template v-if="game.currentRoundType === 'higher_lower'">
               <!-- PLAYER VIEW: Higher/Lower -->
               <Transition name="question">
-                <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full max-w-2xl mx-auto">
+                <div v-if="showQuestion && !hasGuessed" class="w-full max-w-2xl mx-auto">
                   <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
                     <div class="text-[#0c234a] text-lg md:text-2xl font-black">
                       Где процент ВЫШЕ?
@@ -4238,42 +5223,10 @@ const formatPlayerAnswer = (playerId: string) => {
                 </div>
               </Transition>
 
-              <!-- HOST VIEW: Higher/Lower (Exact layout from reference image) -->
-              <Transition name="question">
-                <div v-if="showQuestion && isHostMode" :key="game.currentPair?.questionA?.id || game.currentQuestionInRound" class="w-full flex flex-col items-center">
-                  <!-- Centered Top Question Card -->
-                  <GameCardQuestion :key="game.currentPair?.questionA?.id || game.currentQuestionInRound" class="mb-6 md:mb-10">
-                    <div class="text-xs md:text-sm font-black uppercase tracking-widest text-[#0c234a]/60 mb-1">
-                      {{ currentRoundInfo?.emoji }} {{ currentRoundInfo?.name }}
-                    </div>
-                    <h2 class="text-2xl md:text-3xl lg:text-4xl font-black text-[#0c234a] leading-tight">
-                      Где процент ВЫШЕ?
-                    </h2>
-                  </GameCardQuestion>
-
-                  <!-- Two Side-by-Side Answer Cards -->
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-10 w-full items-stretch">
-                    <!-- Left Answer Card: Option A -->
-                    <GameCardAnswer side="left" badge="A" badge-color="blue">
-                      <div class="text-[#0c234a] text-xl md:text-2xl lg:text-3xl font-black leading-snug">
-                        {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                    </GameCardAnswer>
-
-                    <!-- Right Answer Card: Option B -->
-                    <GameCardAnswer side="right" badge="B" badge-color="red">
-                      <div class="text-[#0c234a] text-xl md:text-2xl lg:text-3xl font-black leading-snug">
-                        {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                    </GameCardAnswer>
-                  </div>
-                </div>
-              </Transition>
-
               <!-- Player answered (Docked bottom white sheet) -->
               <Transition name="fade">
                 <div
-                  v-if="!isHostMode && hasGuessed"
+                  v-if="hasGuessed"
                   class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
                 >
                   <div class="player-info-sheet">
@@ -4295,10 +5248,10 @@ const formatPlayerAnswer = (playerId: string) => {
               </Transition>
             </template>
 
-            <!-- ==================== ROUND 3: ORDERING ==================== -->
+            <!-- ==================== ROUND 3: ORDERING (Player) ==================== -->
             <template v-if="game.currentRoundType === 'ordering'">
               <Transition name="question">
-                <div v-if="showQuestion && !isHostMode && !hasGuessed" class="w-full">
+                <div v-if="showQuestion && !hasGuessed" class="w-full">
                   <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
                     <div class="text-[#0c234a] text-lg md:text-xl font-black">
                       Расставь от БОЛЬШЕГО к меньшему
@@ -4335,34 +5288,10 @@ const formatPlayerAnswer = (playerId: string) => {
                 </div>
               </Transition>
 
-              <!-- HOST VIEW: Ordering -->
-              <Transition name="question">
-                <div v-if="showQuestion && isHostMode" :key="game.questionTriplet?.id || game.currentQuestionInRound" class="w-full flex flex-col items-center">
-                  <GameCardQuestion :key="game.questionTriplet?.id || game.currentQuestionInRound" class="mb-6 md:mb-10">
-                    <h2 class="text-xl md:text-3xl lg:text-4xl font-black text-[#0c234a]">
-                      Расставь от БОЛЬШЕГО к меньшему
-                    </h2>
-                  </GameCardQuestion>
-                  <div class="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-8 w-full items-stretch">
-                    <GameCardAnswer 
-                      v-for="(q, idx) in game.questionTriplet?.questions" 
-                      :key="idx"
-                      :side="idx % 2 === 0 ? 'left' : 'right'"
-                      :badge="String(idx + 1)"
-                      badge-color="purple"
-                    >
-                      <div class="text-[#0c234a] text-lg md:text-2xl font-black leading-snug">
-                        {{ q?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                    </GameCardAnswer>
-                  </div>
-                </div>
-              </Transition>
-
               <!-- Player answered (Docked bottom white sheet) -->
               <Transition name="fade">
                 <div
-                  v-if="!isHostMode && hasGuessed"
+                  v-if="hasGuessed"
                   class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
                 >
                   <div class="player-info-sheet">
@@ -4386,101 +5315,30 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
         </Transition>
 
-        <!-- FIXED TIMER (Bottom Left) - Show 3s after question appears -->
-        <Transition name="fade">
-          <div v-if="game && currentScene === 'question' && timerVisible && isHostMode" class="fixed bottom-4 left-4 z-50">
-            <div class="relative w-24 h-24 md:w-32 md:h-32 flex items-center justify-center">
-              <svg class="absolute inset-0 transform -rotate-90" viewBox="0 0 100 100">
-                <!-- Background circle -->
-                <circle 
-                  cx="50" cy="50" r="46" 
-                  fill="rgba(0,0,0,0.7)"
-                />
-                <!-- Track circle -->
-                <circle 
-                  cx="50" cy="50" r="42" 
-                  fill="none" 
-                  stroke="rgba(255,255,255,0.2)" 
-                  stroke-width="8"
-                />
-                <!-- Progress circle -->
-                <circle 
-                  cx="50" cy="50" r="42" 
-                  fill="none" 
-                  :stroke="timer <= 10 ? '#ef4444' : timer <= 20 ? '#f59e0b' : '#22c55e'"
-                  stroke-width="8"
-                  stroke-linecap="round"
-                  :stroke-dasharray="264"
-                  :stroke-dashoffset="264 - Math.min(1, timer / questionTimerTotal) * 264"
-                  class="transition-all duration-1000"
-                />
-              </svg>
-              <span 
-                class="relative text-3xl md:text-5xl font-black z-10"
-                :class="timer <= 10 ? 'text-red-400 animate-pulse' : 'text-white'"
-              >{{ timer }}</span>
-            </div>
-          </div>
-        </Transition>
-
-        <!-- FLOATING AVATARS (Right side) - Host Only -->
-        <Transition name="fade">
-          <div v-if="game && game.status === 'PLAYING' && showQuestion && !showIntro && isHostMode" class="fixed right-4 md:right-8 top-1/2 -translate-y-1/2 z-40 h-[85vh] w-24 flex flex-col justify-between pointer-events-none">
-            
-            <!-- Answered players (Chaotic float to top) -->
-            <div class="flex-1 flex flex-col-reverse justify-end items-center gap-3 pb-8">
-              <TransitionGroup name="pop-in">
-                <div
-                  v-for="player in answeredPlayers"
-                  :key="player.id"
-                  class="relative transform transition-all duration-500"
-                  :style="{ 
-                    transform: `rotate(${Math.random() * 12 - 6}deg) translateX(${Math.random() * 16 - 8}px)` 
-                  }"
-                >
-                  <div class="relative w-16 h-16 md:w-20 md:h-20 rounded-2xl bg-white/10 p-1 border-3 border-green-400 shadow-[0_0_20px_rgba(74,222,128,0.6)] animate-bounce-slight hover:scale-110 transition-transform overflow-hidden flex items-center justify-center">
-                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="72" />
-                    <div class="host-float-name">
-                      <ScrollingName :name="player.name" />
-                    </div>
-                  </div>
-                  <div class="absolute -top-3 -right-3 bg-green-500 text-white text-xs font-black px-2 py-1 rounded-full border-2 border-black transform rotate-12 shadow-lg z-10">
-                    ГОТОВ!
-                  </div>
-                </div>
-              </TransitionGroup>
-            </div>
-
-            <!-- Waiting players (Crowded at bottom, wanting up) -->
-            <div class="flex-none flex flex-col-reverse items-center -space-y-4 pb-4 opacity-80 filter drop-shadow-lg">
-              <TransitionGroup name="float-chaotic">
-                <div
-                  v-for="player in waitingPlayers"
-                  :key="player.id"
-                  class="relative transform transition-all duration-500 hover:z-10 hover:scale-110"
-                  :style="{ 
-                    transform: `rotate(${Math.random() * 6 - 3}deg) translateX(${Math.random() * 10 - 5}px)` 
-                  }"
-                >
-                  <div class="relative w-14 h-14 md:w-16 md:h-16 rounded-2xl bg-black/60 p-1 border-2 border-white/30 grayscale hover:grayscale-0 transition-all overflow-hidden flex items-center justify-center">
-                    <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="60" />
-                    <div class="host-float-name">
-                      <ScrollingName :name="player.name" />
-                    </div>
-                  </div>
-                  <!-- Thinking dots -->
-                  <div class="absolute -top-2 -right-1 animate-pulse text-xl">💭</div>
-                </div>
-              </TransitionGroup>
-            </div>
-          </div>
-        </Transition>
-
         <!-- VIEW: ROUND RESULTS - Epic Reveal (host only when mainActivitiesOnlyOnHost) -->
-        <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="w-full flex-1 self-stretch flex items-center justify-between gap-6 lg:gap-10 min-h-[calc(100vh-6.5rem)]">
-          
+        <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="results-terminal w-full flex-1 self-stretch min-h-[calc(100vh-6.5rem)]">
+          <div class="results-screen-tilt" :class="{ 'is-falling': resultsScreenFalling }">
+          <div class="results-crt" aria-hidden="true">
+            <div class="results-crt-photo"></div>
+            <div class="results-crt-grid"></div>
+            <div class="results-crt-lines"></div>
+            <div class="results-crt-scan"></div>
+            <div class="results-crt-tiles" :class="{ 'is-on': bgGlitchOn }">
+              <span
+                v-for="tile in bgTiles"
+                :key="tile.i"
+                class="results-crt-tile"
+                :class="tile.kind === 'seam' ? undefined : `is-${tile.kind}`"
+                :style="tile.style"
+              />
+            </div>
+            <div class="results-crt-vignette"></div>
+            <div class="results-crt-label">CH 02 · БАЗА ОТВЕТОВ</div>
+          </div>
+          <div class="results-screen-layout">
+
           <!-- LEFT: Big Results Reveal -->
-          <div class="flex-1 min-w-0 flex flex-col items-center justify-center">
+          <div class="relative z-10 flex-1 min-w-0 flex flex-col items-center justify-center">
             <Transition
               :css="false"
               @enter="onResultsDriftEnter"
@@ -4493,124 +5351,179 @@ const formatPlayerAnswer = (playerId: string) => {
                   <div class="flex flex-col items-center justify-center max-w-3xl mx-auto w-full px-4">
                     
                     <!-- QUESTION CARD AT TOP (Immediate context) -->
-                    <div class="results-question-card results-drift-card w-full max-w-2xl mb-4 p-4 sm:p-5 rounded-3xl bg-white/10 backdrop-blur-md border-2 border-white/20 shadow-xl text-center">
-                      <div class="inline-block px-3 py-0.5 rounded-full bg-yellow-400 text-black text-[11px] font-black uppercase tracking-wider mb-2 shadow-sm">
+                    <div class="results-question-card results-drift-card w-full max-w-2xl mb-4 p-5 sm:p-6 text-center">
+                      <div class="results-card-kicker">
                         {{ game.currentQuestion?.category || 'ВОПРОС РАУНДА' }}
                       </div>
-                      <p class="text-lg sm:text-2xl md:text-3xl font-black text-white tracking-wide leading-snug">
+                      <p class="results-card-title">
                         {{ game.currentQuestion?.text }}
                       </p>
                     </div>
 
-                    <!-- HERO PERCENTAGE VAULT CARD -->
+                    <!-- HERO PERCENTAGE RADIAL DIAGRAM VAULT CARD -->
                     <div
-                      class="results-vault-card relative w-full max-w-2xl p-6 sm:p-8 rounded-3xl bg-[#140827]/95 border-4 border-yellow-400/80 shadow-[0_20px_60px_rgba(0,0,0,0.9),0_0_40px_rgba(250,204,21,0.25)] flex flex-col items-center transition-[border-color,box-shadow] duration-300"
-                      :class="isPercentageSlammed ? 'border-yellow-400 shadow-[0_25px_70px_rgba(0,0,0,0.95),0_0_55px_rgba(250,204,21,0.5)]' : ''"
+                      class="results-vault-card relative w-full max-w-2xl p-6 sm:p-8 flex flex-col items-center"
+                      :class="isPercentageSlammed ? 'is-slammed' : ''"
                     >
-                      <!-- STAMP / BADGE -->
-                      <div class="flex items-center gap-2 px-4 py-1.5 rounded-full bg-yellow-400 text-black font-black text-xs sm:text-sm uppercase tracking-wider mb-2 shadow-[0_3px_0_#000]">
-                        <span>★ ПРАВИЛЬНЫЙ ОТВЕТ ★</span>
-                      </div>
+                      <div class="results-card-kicker results-card-kicker-hero">Правильный ответ</div>
 
-                      <!-- Pulsing Aura Behind Numbers -->
+                      <!-- Pulsing Aura Behind Radial Gauge -->
                       <div
                         class="cinematic-icon-aura"
-                        :style="{ background: isPercentageSlammed ? 'radial-gradient(circle, rgba(250,204,21,0.45) 0%, transparent 70%)' : 'radial-gradient(circle, rgba(168,85,247,0.3) 0%, transparent 70%)' }"
+                        :style="{ background: isPercentageSlammed ? 'radial-gradient(circle, rgba(250,204,21,0.45) 0%, transparent 70%)' : 'radial-gradient(circle, rgba(61,255,192,0.28) 0%, transparent 70%)' }"
                         aria-hidden="true"
                       ></div>
 
-                      <!-- Impact Shockwave Ring (when slammed) -->
+                      <!-- ANIMATED RADIAL DIAGRAM -->
                       <div
-                        v-if="isPercentageSlammed"
-                        class="percentage-shockwave"
-                        aria-hidden="true"
-                      ></div>
-
-                      <!-- BIG NUMBER DISPLAY. Stays in layout; the flying copy comes out of the ball. -->
-                      <div class="relative z-10 my-1 sm:my-2">
+                        class="radial-reveal-stage relative my-5 sm:my-6 flex items-center justify-center"
+                        :class="{
+                          'is-slammed': isPercentageSlammed,
+                          'is-sweeping': !isPercentageSlammed && percentDrop > 0,
+                        }"
+                      >
+                        <!-- Circular Shockwave Burst on Lock-in -->
                         <div
-                          ref="percentNumberHomeEl"
-                          class="percentage-number font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight"
-                          :style="{ opacity: numberPop >= 1 ? 1 : 0 }"
+                          v-if="isPercentageSlammed"
+                          class="percentage-shockwave-radial"
+                          aria-hidden="true"
+                        ></div>
+
+                        <!-- Subtle Conic Sector Fill inside Dial -->
+                        <div
+                          class="radial-sector-fill"
+                          :style="{
+                            background: `conic-gradient(from 0deg, rgba(61, 255, 192, 0.24) 0deg, rgba(253, 224, 71, 0.34) ${radialGeometry.wedgeDeg}deg, transparent ${radialGeometry.wedgeDeg}deg)`,
+                          }"
+                          aria-hidden="true"
+                        ></div>
+
+                        <svg
+                          viewBox="0 0 280 280"
+                          class="radial-ring-svg w-full h-full overflow-visible"
+                          aria-hidden="true"
                         >
-                          {{ percentTarget }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
-                        </div>
-                      </div>
+                          <defs>
+                            <linearGradient id="radialRevealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stop-color="#f59e0b" />
+                              <stop offset="48%" stop-color="#fde047" />
+                              <stop offset="100%" stop-color="#3dffc0" />
+                            </linearGradient>
+                          </defs>
 
-                      <!-- CHUNKY JACKBOX ARCADE GAUGE -->
-                      <div class="w-full mt-4 sm:mt-6 px-2 sm:px-6">
-                        <!-- Markers -->
-                        <div class="flex justify-between text-xs sm:text-sm font-black text-white/70 mb-2 uppercase tracking-widest font-mono">
-                          <span>0%</span>
-                          <span>25%</span>
-                          <span>50%</span>
-                          <span>75%</span>
-                          <span>100%</span>
-                        </div>
-
-                        <!-- Gauge Track -->
-                        <div class="relative w-full h-8 sm:h-10 bg-[#080214] rounded-full p-1 border-3 border-white/50 shadow-[inset_0_4px_12px_rgba(0,0,0,0.9)] overflow-visible">
-                          <!-- Filled progress bar -->
-                          <div
-                            class="h-full rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 shadow-[0_0_20px_rgba(250,204,21,0.8)]"
-                            :style="{ width: `${dropPose.fill}%` }"
-                          ></div>
-
-                          <div
-                            v-if="percentBallShown"
-                            class="absolute top-1/2 h-2.5 w-8 sm:w-10 rounded-full bg-black/80 z-10 pointer-events-none"
-                            :style="{
-                              left: `${dropPose.x}%`,
-                              opacity: dropPose.shadow,
-                              transform: `translate(-50%, 14px) scale(${dropPose.shadowScale}, 0.7)`,
-                            }"
+                          <!-- Outer Telemetry Bezel -->
+                          <circle
+                            cx="140"
+                            cy="140"
+                            r="128"
+                            fill="none"
+                            stroke="rgba(125, 211, 252, 0.2)"
+                            stroke-width="2"
+                            stroke-dasharray="4 6"
                           />
-                          <div
-                            v-for="ghost in dropPose.ghosts"
-                            v-show="percentBallShown"
-                            :key="ghost.i"
-                            class="absolute top-1/2 w-10 sm:w-12 h-10 sm:h-12 rounded-full bg-yellow-200 border-2 border-white/50 z-10 pointer-events-none"
-                            :style="{
-                              left: `${ghost.x}%`,
-                              opacity: ghost.opacity,
-                              transform: `translate(-50%, calc(-50% + ${ghost.y}px))`,
-                            }"
+
+                          <!-- Calibrated 0..100% Tick Marks -->
+                          <line
+                            v-for="tick in RADIAL_TICKS"
+                            :key="tick.idx"
+                            :x1="tick.x1"
+                            :y1="tick.y1"
+                            :x2="tick.x2"
+                            :y2="tick.y2"
+                            :stroke="tick.major ? '#7dd3fc' : 'rgba(186, 230, 253, 0.36)'"
+                            :stroke-width="tick.major ? 3 : 1.5"
+                            stroke-linecap="round"
                           />
+
+                          <!-- Engraved Arcade Track -->
+                          <circle
+                            cx="140"
+                            cy="140"
+                            :r="RADIAL_RADIUS"
+                            fill="rgba(6, 14, 24, 0.78)"
+                            stroke="#050b16"
+                            stroke-width="30"
+                          />
+                          <circle
+                            cx="140"
+                            cy="140"
+                            :r="RADIAL_RADIUS"
+                            fill="none"
+                            stroke="rgba(186, 230, 253, 0.16)"
+                            stroke-width="22"
+                          />
+
+                          <!-- Dark Outline Under Sweep Arc -->
+                          <circle
+                            v-if="radialGeometry.pct > 0.3"
+                            cx="140"
+                            cy="140"
+                            :r="RADIAL_RADIUS"
+                            fill="none"
+                            stroke="#000"
+                            stroke-width="26"
+                            stroke-linecap="round"
+                            :stroke-dasharray="radialGeometry.circumference"
+                            :stroke-dashoffset="radialGeometry.dashOffset"
+                            transform="rotate(-90 140 140)"
+                          />
+
+                          <!-- Illuminated Gradient Radial Fill Arc -->
+                          <circle
+                            v-if="radialGeometry.pct > 0.3"
+                            cx="140"
+                            cy="140"
+                            :r="RADIAL_RADIUS"
+                            fill="none"
+                            stroke="url(#radialRevealGrad)"
+                            stroke-width="20"
+                            stroke-linecap="round"
+                            :stroke-dasharray="radialGeometry.circumference"
+                            :stroke-dashoffset="radialGeometry.dashOffset"
+                            transform="rotate(-90 140 140)"
+                          />
+
+                          <!-- Leading Tip Pulse Marker -->
+                          <circle
+                            v-if="radialGeometry.pct > 0 || isPercentageSlammed"
+                            :cx="radialGeometry.tipX"
+                            :cy="radialGeometry.tipY"
+                            :r="isPercentageSlammed ? 11 : 12"
+                            fill="#fff"
+                            stroke="#0c234a"
+                            stroke-width="3.5"
+                          />
+                          <circle
+                            v-if="!isPercentageSlammed && percentDrop > 0"
+                            :cx="radialGeometry.tipX"
+                            :cy="radialGeometry.tipY"
+                            r="18"
+                            fill="rgba(253, 224, 71, 0.32)"
+                          />
+                        </svg>
+
+                        <!-- Cardinal Scale Callouts -->
+                        <span class="radial-axis radial-axis-0">0%</span>
+                        <span class="radial-axis radial-axis-25">25%</span>
+                        <span class="radial-axis radial-axis-50">50%</span>
+                        <span class="radial-axis radial-axis-75">75%</span>
+
+                        <!-- Center Live Percentage Counter -->
+                        <div class="radial-center-core">
                           <div
-                            v-if="percentBallShown"
-                            ref="percentBallEl"
-                            class="absolute top-1/2 w-10 sm:w-12 h-10 sm:h-12 z-20"
-                            :style="{
-                              left: `${dropPose.x}%`,
-                              transform: `translate(-50%, calc(-50% + ${dropPose.y}px)) rotate(${dropPose.rotate}deg)`,
-                            }"
+                            ref="percentNumberHomeEl"
+                            class="percentage-number radial-center-number font-black leading-none tracking-tight"
+                            :class="isPercentageSlammed ? 'is-slammed' : 'is-climbing'"
                           >
-                            <div class="percent-ball-pop w-full h-full">
-                              <div
-                                class="w-full h-full rounded-full bg-yellow-400 border-3 border-white flex items-center justify-center"
-                                :style="{
-                                  transform: `scale(${dropPose.scaleX}, ${dropPose.scaleY})`,
-                                  boxShadow: dropPose.slam ? '0 0 26px rgba(250,204,21,1), 0 6px 0 rgba(0,0,0,0.35)' : '0 12px 16px rgba(0,0,0,0.35)',
-                                }"
-                              >
-                                <span class="w-3.5 h-3.5 bg-black rounded-full border-2 border-yellow-300"></span>
-                              </div>
-                            </div>
+                            {{ revealedPercentage }}<span class="text-4xl sm:text-5xl align-top font-black">%</span>
+                          </div>
+                          <div class="radial-center-status">
+                            {{ isPercentageSlammed ? 'ЗАФИКСИРОВАНО' : 'АНАЛИЗ ОТВЕТОВ...' }}
                           </div>
                         </div>
                       </div>
 
                     </div>
-
-                    <Teleport to="body">
-                      <div
-                        v-if="numberFlight && numberPop >= 0 && numberPop < 1"
-                        class="percentage-number fixed z-[80] font-black text-8xl sm:text-9xl md:text-[11.5rem] leading-none tracking-tight pointer-events-none whitespace-nowrap"
-                        :style="numberFlyStyle"
-                      >
-                        {{ percentTarget }}<span class="text-5xl sm:text-7xl md:text-8xl align-top font-black">%</span>
-                      </div>
-                    </Teleport>
 
                   </div>
                 </template>
@@ -4706,7 +5619,7 @@ const formatPlayerAnswer = (playerId: string) => {
           </div>
           
           <!-- RIGHT: round standings — clean rows over soft shade (max 10 visible at once, auto-scrolls down for >10 players). -->
-          <div class="results-edge-list relative self-stretch w-full max-w-[420px] sm:max-w-[460px] lg:max-w-[500px] shrink-0 flex flex-col justify-center pointer-events-none z-20 py-4 pr-1 sm:pr-2">
+          <div class="results-edge-list relative z-10 self-stretch w-full max-w-[420px] sm:max-w-[460px] lg:max-w-[500px] shrink-0 flex flex-col justify-center pointer-events-none py-4 pr-1 sm:pr-2">
             <div class="results-edge-shade" aria-hidden="true"></div>
 
             <div
@@ -4715,11 +5628,22 @@ const formatPlayerAnswer = (playerId: string) => {
               :class="resultsRankedPlayers.length > 10 ? 'max-h-[580px]' : 'flex-1 justify-center'"
               :style="resultsRankedPlayers.length > 10 ? { maskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)', WebkitMaskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)' } : {}"
             >
+              <div :class="resultsRankedPlayers.length <= 10 ? 'my-auto' : ''">
+              <div
+                class="results-db-head"
+                :style="{ gridTemplateColumns: resultsBoard.columns }"
+              >
+                <span>#</span>
+                <span></span>
+                <span>ИГРОК</span>
+                <span>ОТВЕТ</span>
+                <span>ОЧКИ</span>
+              </div>
               <TransitionGroup
                 name="player-reveal"
                 tag="div"
                 class="flex flex-col"
-                :class="[resultsBoard.rowGap, resultsRankedPlayers.length <= 10 ? 'my-auto' : 'my-0']"
+                :class="resultsBoard.rowGap"
               >
                 <div
                   v-for="(player, index) in resultsRankedPlayers"
@@ -4802,7 +5726,10 @@ const formatPlayerAnswer = (playerId: string) => {
                   </div>
                 </div>
               </TransitionGroup>
+              </div>
             </div>
+          </div>
+          </div>
           </div>
         </div>
 
@@ -4962,6 +5889,7 @@ const formatPlayerAnswer = (playerId: string) => {
                 :auto-breakout="true"
                 :is-host="true"
                 :muted="isMuted"
+                @celebrate="duckMusic(11000)"
                 @menu="returnToMenu"
               />
             </div>
@@ -5907,29 +6835,321 @@ body {
 }
 
 /* Player reveal animation (results) */
+/* Results screen stays the same layout, drawn as the TV we just pushed into:
+   phosphor grid behind a database readout. */
+.results-screen-tilt {
+  position: fixed;
+  z-index: 5;
+  inset: -7%;
+  transform: rotate(-2.4deg);
+  transform-origin: 50% 46%;
+  pointer-events: none;
+}
+
+.results-screen-tilt.is-falling {
+  z-index: 8;
+  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.72);
+}
+
+.results-tear-black {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  background: #000;
+  pointer-events: none;
+}
+
+.results-screen-layout {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  width: 100vw;
+  height: 100vh;
+  box-sizing: border-box;
+  padding: 5.6rem 2.6rem 1.4rem 2.2rem;
+  transform: translate(-50%, -50%);
+}
+
+.results-crt {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: #06101f;
+  overflow: hidden;
+}
+
+.results-crt-photo {
+  position: absolute;
+  inset: 0;
+  background: #06101f url('/images/backgrounds/results_archive.jpg') center / cover no-repeat;
+  filter: brightness(0.72) saturate(0.9);
+}
+
+.results-crt-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(186, 230, 253, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(186, 230, 253, 0.04) 1px, transparent 1px);
+  background-size: 56px 56px, 56px 56px;
+}
+
+.results-crt-lines {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.22) 0px,
+    rgba(0, 0, 0, 0.22) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  opacity: 0.55;
+}
+
+.results-crt-scan {
+  position: absolute;
+  left: -4%;
+  right: -4%;
+  height: 16%;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.28) 0 1px,
+      rgba(255, 70, 150, 0.22) 1px 2px,
+      rgba(120, 255, 255, 0.2) 2px 3px,
+      transparent 3px 6px
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(255, 255, 255, 0.08) 30%,
+      rgba(255, 255, 255, 0.55) 47%,
+      rgba(186, 250, 255, 0.4) 50%,
+      rgba(255, 90, 170, 0.28) 56%,
+      transparent 100%
+    );
+  mix-blend-mode: screen;
+  opacity: 0.8;
+  animation: results-scan 4.6s linear infinite;
+}
+
+.results-crt-scan::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 46%;
+  height: 3px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 14px rgba(186, 250, 255, 0.9), 0 0 2px rgba(255, 255, 255, 0.9);
+}
+
+.results-crt-tiles {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: repeat(7, 1fr);
+}
+
+.results-crt-tile {
+  box-shadow: inset 0 0 0 1px rgba(186, 230, 253, 0.11);
+}
+
+.results-crt-tile.is-shift {
+  background-image: url('/images/backgrounds/results_archive.jpg');
+  background-size: 1200% 700%;
+  background-position: calc(var(--c) * 9.0909%) calc(var(--r) * 16.6667%);
+  opacity: 0;
+}
+
+.results-crt-tiles.is-on .is-dim {
+  animation: tile-dim 0.64s ease both;
+}
+
+.results-crt-tiles.is-on .is-shift {
+  animation: tile-shift 0.52s steps(2, end) both;
+}
+
+@keyframes tile-dim {
+  0%, 100% { background-color: transparent; }
+  28%, 70% { background-color: rgba(2, 6, 16, 0.84); }
+}
+
+@keyframes tile-shift {
+  0%, 100% { opacity: 0; }
+  18%, 78% {
+    opacity: 1;
+    background-position:
+      calc(var(--c) * 9.0909% + var(--dx))
+      calc(var(--r) * 16.6667% + var(--dy));
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 70, 160, 0.85),
+      inset 0 0 0 2px rgba(120, 255, 255, 0.35);
+    filter: saturate(1.8) contrast(1.35) hue-rotate(16deg);
+  }
+}
+
+.results-crt-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, transparent 52%, rgba(4, 8, 20, 0.42) 100%);
+  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.34);
+}
+
+.results-crt-label {
+  position: absolute;
+  right: 28px;
+  bottom: 18px;
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: rgba(125, 211, 252, 0.72);
+}
+
+.results-crt-label::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 1px;
+  background: #34d399;
+  box-shadow: 0 0 8px #34d399;
+  animation: results-cursor 1.1s steps(1) infinite;
+}
+
+@keyframes results-scan {
+  from { transform: translateY(-140%); }
+  to { transform: translateY(740%); }
+}
+
+@keyframes results-cursor {
+  0%, 45% { opacity: 1; }
+  50%, 100% { opacity: 0.2; }
+}
+
+.results-terminal .results-question-card,
+.results-terminal .results-vault-card {
+  background: rgba(6, 14, 24, 0.88);
+  border-radius: 22px;
+  backdrop-filter: blur(8px);
+}
+
+.results-terminal .results-question-card {
+  border: 2px solid rgba(186, 210, 230, 0.42);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
+}
+
+.results-card-kicker {
+  margin-bottom: 8px;
+  color: #5eead4;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.results-card-kicker-hero {
+  margin-bottom: 4px;
+  color: #fff;
+  font-size: 15px;
+  letter-spacing: 0.22em;
+}
+
+.results-card-title {
+  color: #fff;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+@media (min-width: 768px) {
+  .results-card-title { font-size: 34px; }
+}
+
+.results-terminal .results-vault-card {
+  border: 4px solid #3dffc0;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 0 28px rgba(61, 255, 192, 0.35),
+    0 22px 48px rgba(0, 0, 0, 0.5);
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+.results-terminal .results-vault-card.is-slammed {
+  border-color: #7dffe0;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 0 42px rgba(61, 255, 192, 0.7),
+    0 22px 48px rgba(0, 0, 0, 0.5);
+}
+
+.results-db-head {
+  display: grid;
+  align-items: end;
+  gap: 0 0.75rem;
+  margin-bottom: 6px;
+  padding: 0 4px 8px;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.4);
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: rgba(125, 211, 252, 0.75);
+}
+
+.results-db-head span:nth-child(1),
+.results-db-head span:nth-child(4),
+.results-db-head span:nth-child(5) {
+  text-align: right;
+}
+
+.results-terminal .results-edge-row {
+  border-bottom: 1px solid rgba(56, 189, 248, 0.14);
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
 /* Results: right-edge standings without a card. A soft left→right shade keeps text readable
    over the busy background; rows get a micro text-shadow for the same reason. */
 .results-edge-shade {
   position: fixed;
-  top: 0;
-  bottom: 0;
-  right: 0;
-  width: min(860px, 55vw);
+  top: -8%;
+  bottom: -22%;
+  right: -10%;
+  width: min(1100px, 74vw);
   pointer-events: none;
   z-index: 0;
-  background: linear-gradient(
-    90deg,
-    rgba(6, 2, 18, 0) 0%,
-    rgba(6, 2, 18, 0.45) 24%,
-    rgba(6, 2, 18, 0.78) 55%,
-    rgba(6, 2, 18, 0.92) 82%,
-    rgba(6, 2, 18, 0.98) 100%
-  );
+  background:
+    linear-gradient(
+      to top left,
+      rgba(2, 6, 16, 0.97) 0%,
+      rgba(2, 6, 16, 0.92) 24%,
+      rgba(2, 6, 16, 0.7) 48%,
+      rgba(2, 6, 16, 0) 74%
+    ),
+    linear-gradient(
+      90deg,
+      rgba(3, 8, 18, 0) 0%,
+      rgba(3, 8, 18, 0.46) 22%,
+      rgba(3, 10, 24, 0.86) 100%
+    );
 }
 
 /* Ensure no unwanted browser vertical scrollbar tracks on results screen / host display */
 body:has(.results-edge-list) {
-  overflow-y: hidden !important;
+  overflow: hidden !important;
 }
 
 .results-edge-row {
@@ -6219,6 +7439,192 @@ body:has(.results-edge-list) {
 .cinematic-reveal-stage {
   background: radial-gradient(circle at 50% 45%, #2a1352 0%, #140728 55%, #07020e 100%);
   perspective: 1000px;
+}
+
+.cinematic-reveal-stage.is-story {
+  background: #000;
+}
+
+.story-open {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 70vh;
+  gap: 2.2rem;
+}
+
+.story-line {
+  position: relative;
+  z-index: 2;
+  margin: 0;
+  max-width: 16ch;
+  font-family: Caveat, cursive;
+  font-size: clamp(2.6rem, 6vw, 4.8rem);
+  font-weight: 600;
+  line-height: 1.05;
+  color: rgba(255, 255, 255, 0.92);
+  animation: story-line-in 0.9s ease;
+}
+
+.story-line.is-sky {
+  position: fixed;
+  top: 5.5vh;
+  left: 0;
+  right: 0;
+  max-width: min(72vw, 36rem);
+  margin: 0 auto;
+  font-size: clamp(1.7rem, 3.4vw, 2.7rem);
+  line-height: 1.12;
+  text-align: center;
+}
+
+.story-line.is-sky.is-high {
+  top: 1.2vh;
+  max-width: min(42vw, 20rem);
+  font-size: clamp(1.2rem, 2.3vw, 1.8rem);
+  line-height: 1.05;
+}
+
+.story-line.is-sky.is-crow {
+  top: 8vh;
+  max-width: min(78vw, 40rem);
+}
+
+.story-line.is-crow {
+  max-width: 22ch;
+  font-family: inherit;
+  font-size: clamp(1.5rem, 3.2vw, 2.35rem);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #f6f1e6;
+}
+
+.story-crow {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  pointer-events: none;
+  animation: story-line-in 1.1s ease;
+}
+
+.story-skip {
+  position: fixed;
+  z-index: 2;
+  top: 1.1rem;
+  right: 1.3rem;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.38);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.story-skip.is-left {
+  right: auto;
+  left: 1.3rem;
+}
+
+.story-skip:hover {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.brief-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 62vh;
+  width: min(920px, 92vw);
+}
+
+.brief-line {
+  max-width: 14em;
+  text-align: center;
+}
+
+.brief-sub {
+  margin: 0;
+  max-width: 22em;
+  font-family: Caveat, cursive;
+  font-size: clamp(1.7rem, 3.2vw, 2.5rem);
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.brief-play {
+  flex-direction: row;
+  gap: clamp(1.5rem, 4vw, 4rem);
+  align-items: center;
+}
+
+.brief-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  text-align: left;
+}
+
+.brief-copy .brief-line,
+.brief-copy .brief-sub {
+  text-align: left;
+}
+
+.brief-phone {
+  width: min(15rem, 34vh);
+  height: auto;
+  flex: none;
+  animation: intro-phone-float 3.4s ease-in-out infinite;
+}
+
+@media (max-width: 800px) {
+  .brief-play {
+    flex-direction: column;
+  }
+
+  .brief-copy,
+  .brief-copy .brief-line,
+  .brief-copy .brief-sub {
+    align-items: center;
+    text-align: center;
+  }
+}
+
+.brief-dots {
+  display: flex;
+  gap: 0.55rem;
+  z-index: 2;
+  padding-bottom: 1.3rem;
+}
+
+.brief-dots i {
+  width: 1.35rem;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.brief-dots i.is-on {
+  background: #ff4d9a;
+}
+
+@keyframes intro-phone-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8px); }
+}
+
+@keyframes story-line-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }
 
 /* 1. Flash Overlay */
@@ -6627,6 +8033,113 @@ body:has(.results-edge-list) {
   filter: drop-shadow(0 0 30px rgba(250, 204, 21, 0.4));
 }
 
+.radial-reveal-stage {
+  width: 244px;
+  height: 244px;
+}
+
+@media (min-width: 640px) {
+  .radial-reveal-stage {
+    width: 300px;
+    height: 300px;
+  }
+}
+
+.radial-sector-fill {
+  position: absolute;
+  inset: 13%;
+  border-radius: 9999px;
+  pointer-events: none;
+  opacity: 0.92;
+  mix-blend-mode: screen;
+}
+
+.radial-ring-svg {
+  position: relative;
+  z-index: 2;
+  filter: drop-shadow(0 0 18px rgba(61, 255, 192, 0.28));
+}
+
+.radial-reveal-stage.is-slammed .radial-ring-svg {
+  filter: drop-shadow(0 0 28px rgba(253, 224, 71, 0.65));
+}
+
+.radial-axis {
+  position: absolute;
+  z-index: 4;
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: rgba(186, 230, 253, 0.85);
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95);
+  pointer-events: none;
+}
+
+.radial-axis-0 { top: -12px; left: 50%; transform: translateX(-50%); }
+.radial-axis-25 { right: -26px; top: 50%; transform: translateY(-50%); }
+.radial-axis-50 { bottom: -14px; left: 50%; transform: translateX(-50%); }
+.radial-axis-75 { left: -26px; top: 50%; transform: translateY(-50%); }
+
+.radial-center-core {
+  position: absolute;
+  inset: 22%;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.radial-center-number {
+  font-size: 4rem;
+  font-variant-numeric: tabular-nums;
+  transition: transform 0.28s cubic-bezier(0.22, 1.35, 0.36, 1), filter 0.25s ease;
+}
+
+@media (min-width: 640px) {
+  .radial-center-number {
+    font-size: 5.2rem;
+  }
+}
+
+.radial-center-number.is-climbing {
+  color: #a5f3fc;
+  filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.55));
+}
+
+.radial-center-number.is-slammed {
+  animation: radial-slam-pop 0.45s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+}
+
+.radial-center-status {
+  margin-top: 4px;
+  font-family: ui-monospace, 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  color: #5eead4;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+}
+
+.percentage-shockwave-radial {
+  position: absolute;
+  inset: 4px;
+  border-radius: 9999px;
+  border: 5px solid rgba(61, 255, 192, 0.9);
+  pointer-events: none;
+  z-index: 6;
+  animation: shockwave-burst 0.85s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+}
+
+@keyframes radial-slam-pop {
+  0% { transform: scale(0.84); }
+  55% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
 .percentage-shockwave {
   position: absolute;
   inset: -12px;
@@ -6661,6 +8174,106 @@ body:has(.results-edge-list) {
     transform: scale(1.15);
     opacity: 0;
     border-width: 1px;
+  }
+}
+
+/* Host time-out: first freeze every animation for 2s, then collapse picture like a CRT into black. */
+.is-frozen,
+.is-frozen * {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+.crt-picture-off {
+  z-index: 80;
+  transform-origin: 50% 50%;
+  animation: crt-picture-off 0.68s cubic-bezier(0.45, 0, 0.2, 1) forwards;
+}
+
+@keyframes crt-picture-off {
+  0% {
+    transform: scale3d(1, 1, 1);
+    filter: brightness(1);
+  }
+  16% {
+    transform: scale3d(1, 1.04, 1);
+    filter: brightness(1.85);
+  }
+  52% {
+    transform: scale3d(1, 0.0032, 1);
+    filter: brightness(3.2);
+  }
+  100% {
+    transform: scale3d(0, 0.0032, 1);
+    filter: brightness(4);
+  }
+}
+
+.tv-blackout {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  pointer-events: none;
+}
+
+.tv-blackout.is-behind {
+  z-index: 20;
+}
+
+.tv-blackout.is-cover {
+  z-index: 500;
+}
+
+.tv-blackout.is-on {
+  animation: tv-black-lift 0.64s ease-in forwards;
+}
+
+.tv-off-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 10px 3px rgba(190, 245, 255, 0.95);
+  animation: tv-dot-fade 0.4s ease-out forwards;
+}
+
+.tv-on-beam {
+  position: absolute;
+  inset: 0;
+  background: #f4fdff;
+  transform-origin: center;
+  animation: crt-on-beam 0.64s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+}
+
+@keyframes tv-dot-fade {
+  0% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.15); }
+}
+
+@keyframes crt-on-beam {
+  0% { transform: scale(0, 0.002); opacity: 1; }
+  38% { transform: scale(1, 0.002); opacity: 1; }
+  100% { transform: scale(1, 1); opacity: 0; }
+}
+
+@keyframes tv-black-lift {
+  0%, 42% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crt-picture-off {
+    animation: none;
+    opacity: 0;
+  }
+  .tv-off-dot,
+  .tv-on-beam,
+  .tv-blackout.is-on {
+    animation: none;
   }
 }
 </style>
