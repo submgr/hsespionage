@@ -648,7 +648,7 @@ const stopGameIntroAudio = () => {
   }
 };
 
-const OPENING_INTRO_SRC = '/video/game-intro.mp4';
+const OPENING_INTRO_SRC = '/video/game-intro.webm';
 const OPENING_ENTER_SRC = '/video/round-enter.mp4';
 const OPENING_LOOP_SRC = '/video/round-loop.mp4';
 const OPENING_EXIT_SRC = '/video/round-exit.mp4';
