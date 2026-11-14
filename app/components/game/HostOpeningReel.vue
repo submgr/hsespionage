@@ -276,7 +276,15 @@ const skip = () => {
   finishCurrent()
 }
 
+const isFadingOut = ref(false)
+let fadeOutTimer: number | null = null
+
 const stop = () => {
+  if (fadeOutTimer !== null) {
+    window.clearTimeout(fadeOutTimer)
+    fadeOutTimer = null
+  }
+  isFadingOut.value = false
   stopped = true
   generation += 1
   loopExitArmed = false
@@ -300,6 +308,23 @@ const stop = () => {
     video.load()
   }
   phase.value = 'off'
+}
+
+const fadeOutAndStop = (durationMs = 850) => {
+  if (phase.value === 'off' || stopped) {
+    stop()
+    return Promise.resolve()
+  }
+  isFadingOut.value = true
+  return new Promise<void>((resolve) => {
+    if (fadeOutTimer !== null) window.clearTimeout(fadeOutTimer)
+    fadeOutTimer = window.setTimeout(() => {
+      fadeOutTimer = null
+      isFadingOut.value = false
+      stop()
+      resolve()
+    }, durationMs)
+  })
 }
 
 const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop'>, isCurrent: () => boolean) => {
@@ -419,11 +444,15 @@ const exitLoop = async (src: string, isCurrent: () => boolean) => {
   await playOnce(src, 'out', isCurrent)
 }
 
-defineExpose({ playOnce, beginLoop, exitLoop, stop, skip })
+defineExpose({ playOnce, beginLoop, exitLoop, stop, skip, fadeOutAndStop })
 </script>
 
 <template>
-  <div v-if="phase !== 'off'" class="opening-reel">
+  <div
+    v-if="phase !== 'off'"
+    class="opening-reel"
+    :class="{ 'is-fading-out': isFadingOut }"
+  >
     <div class="opening-reel-frame">
       <video
         ref="videoRef"
@@ -825,6 +854,14 @@ defineExpose({ playOnce, beginLoop, exitLoop, stop, skip })
   align-items: center;
   justify-content: center;
   background: #fff;
+  opacity: 1;
+  transition: opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+
+.opening-reel.is-fading-out {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .opening-reel-frame {

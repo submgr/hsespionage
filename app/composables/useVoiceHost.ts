@@ -262,9 +262,31 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
   const playGameGoodbye = (onDuck?: (d: boolean) => void) =>
     playFromPool('game_goodbye', ['game_goodbye_1.mp3'], onDuck);
 
+  const getActiveAudio = () => activeAudio;
+
+  const fadeOutVoice = (durationMs = 1000): Promise<void> => {
+    const audio = activeAudio;
+    if (!audio) return Promise.resolve();
+    const startVol = audio.volume;
+    const startAt = performance.now();
+    return new Promise((resolve) => {
+      const id = window.setInterval(() => {
+        const p = Math.min(1, (performance.now() - startAt) / durationMs);
+        audio.volume = Math.max(0, startVol * (1 - p));
+        if (p >= 1) {
+          window.clearInterval(id);
+          stopVoice();
+          resolve();
+        }
+      }, 30);
+    });
+  };
+
   return {
     isPlaying,
     currentFile,
+    getActiveAudio,
+    fadeOutVoice,
     whenIdle,
     playVoice,
     stopVoice,
