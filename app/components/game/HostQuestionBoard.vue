@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { GameState, Player } from '~~/server/utils/gameState';
 import PlayerGameAvatar from '~/components/player/GameAvatar.vue';
 import { playTypewriterKey, preloadTypewriterKeys } from '~/utils/soundSynthesizer';
+import { topicColor as topicColorFor, topicTextColor as topicTextColorFor } from '~/utils/topicColors';
 
 type KeyKind = 'char' | 'space' | 'punct' | 'enter';
 
@@ -29,34 +30,8 @@ const props = defineProps<{
   muted?: boolean;
 }>();
 
-const TOPIC_COLOR_MAP: Record<string, string> = {
-  учеба: '#2563eb',
-  кампус: '#009dff',
-  привычки: '#f59e0b',
-  психология: '#8b5cf6',
-  карьера: '#10b981',
-  дружба: '#ff2e8c',
-  эмоции: '#f43f5e',
-  социальное: '#7c3aed',
-  наука: '#06b6d4',
-  технологии: '#2563eb',
-  дедлайны: '#ef4444',
-  поддержка: '#14b8a6',
-  общее: '#ffe14d',
-  сравнение: '#f59e0b',
-  сортировка: '#ff2e8c',
-};
-
-const topicColor = computed(() => {
-  const key = (props.topicLabel || '').trim().toLowerCase().replace(/ё/g, 'е');
-  return TOPIC_COLOR_MAP[key] || '#ff2e8c';
-});
-
-const topicTextColor = computed(() =>
-  topicColor.value.toLowerCase() === '#ffe14d' || topicColor.value.toLowerCase() === '#f59e0b'
-    ? '#0c234a'
-    : '#ffffff',
-);
+const topicColor = computed(() => topicColorFor(props.topicLabel));
+const topicTextColor = computed(() => topicTextColorFor(topicColor.value));
 
 const stripPromptPrefix = (raw?: string) =>
   (raw || '').replace('Какой процент студентов ', '').replace(/\?$/, '');

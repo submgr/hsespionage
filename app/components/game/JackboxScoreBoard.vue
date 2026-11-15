@@ -20,7 +20,7 @@ const props = withDefaults(defineProps<{
   /** Host muted the sound: skip narrator lines (timeline still runs). */
   muted?: boolean;
 }>(), {
-  title: 'scores',
+  title: 'счёт',
   subtitle: 'Раунд 1',
   roomCode: '',
   isFinal: false,
@@ -731,7 +731,9 @@ onUnmounted(() => {
 .winner-score-num {
   font-size: 38px;
   font-weight: 900;
-  font-family: 'Courier New', Courier, monospace;
+  font-family: 'Unbounded', 'Rubik', sans-serif;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
   color: #facc15;
   line-height: 1.05;
 }
@@ -1230,7 +1232,9 @@ onUnmounted(() => {
 
 .nameplate-score {
   font-weight: 900;
-  font-family: 'Courier New', Courier, monospace;
+  font-family: 'Unbounded', 'Rubik', sans-serif;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
   color: #facc15;
   line-height: 1.05;
 }

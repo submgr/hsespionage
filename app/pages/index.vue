@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { GameState, Player, Question, RoundType, QuestionPair, QuestionTriplet, ROUNDS } from '~/server/utils/gameState';
 import { bindDebugRuntime } from '~/debug/registry';
+import { topicColor as topicColorFor, topicTextColor as topicTextColorFor } from '~/utils/topicColors';
 import { createMockGame } from '~/debug/mockGame';
 import type { ApplySceneOptions, DebugScene } from '~/debug/types';
 import type { AvatarSelection } from '~/utils/avatar';
@@ -47,7 +48,7 @@ useHead({
   link: [
     {
       rel: 'stylesheet',
-      href: 'https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Rubik:wght@600;700;800;900&display=swap',
+      href: 'https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Unbounded:wght@700;800;900&family=Rubik:wght@600;700;800;900&display=swap',
     },
   ],
 });
@@ -1477,6 +1478,8 @@ const triggerBgGlitch = async () => {
 };
 const resultsPhase = ref<'percentage' | 'players' | 'points'>('percentage');
 const revealedPlayerIndex = ref(-1);
+/** Player currently featured (big card + chart callout) while the top three are introduced one by one. */
+const spotlightId = ref<string | null>(null);
 const resultsRevealReady = ref(false);
 // Staged reveal for higher/lower and ordering
 const hlRevealPhase = ref<'suspense' | 'showA' | 'showB' | 'winner'>('suspense');
@@ -1496,13 +1499,21 @@ const getDisplayScore = (playerId: string) => {
 const resultsListScrollEl = ref<HTMLElement | null>(null);
 const timer = ref(30);
 
-// Ranked players list for results sidebar (sorted by total score, then by round gain)
+// Results list order: whoever guessed this question best comes first.
 const resultsRankedPlayers = computed(() => {
-  if (!game.value?.players) return [];
-  return [...game.value.players].sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return getScoreDiff(b.id) - getScoreDiff(a.id);
-  });
+  const g = game.value;
+  if (!g?.players) return [];
+  const target = g.currentQuestion?.correctPercentage;
+  const miss = (p: Player) => {
+    const v = g.answers?.[p.id];
+    if (g.currentRoundType !== 'slider' || typeof target !== 'number') return 0;
+    return typeof v === 'number' && Number.isFinite(v) ? Math.abs(v - target) : Number.POSITIVE_INFINITY;
+  };
+  return [...g.players].sort((a, b) =>
+    miss(a) - miss(b)
+    || getScoreDiff(b.id) - getScoreDiff(a.id)
+    || b.score - a.score,
+  );
 });
 
 const resultsBoard = computed(() => {
@@ -2179,6 +2190,12 @@ function scheduleNextLobbyVoice() {
 // percentage_reveal.mp3 is 9.5s — the answer reveal phase should last ~9.5s total
 // Generation token: every results scene invalidates timers/awaits of the previous one.
 let resultsGen = 0;
+/** Entrance build (~1.5s) plus two seconds of stillness before the chart starts filling. */
+const RESULTS_SETTLE_MS = 3500;
+/** Hold on the locked answer before the player list starts. */
+const RESULTS_LIST_DELAY_MS = 3000;
+/** How long each of the three best guessers holds the spotlight. */
+const RESULTS_SPOTLIGHT_MS = 2200;
 
 const startResultsScene = async () => {
   const token = ++resultsGen;
@@ -2195,6 +2212,7 @@ const startResultsScene = async () => {
   if (percentDropRaf) cancelAnimationFrame(percentDropRaf);
   resultsPhase.value = 'percentage';
   revealedPlayerIndex.value = -1;
+  spotlightId.value = null;
   hlRevealPhase.value = 'suspense';
   orderRevealIndex.value = -1;
   showPointsFor.value = [];
@@ -2229,6 +2247,8 @@ const startResultsScene = async () => {
     if (!live()) return;
     resultsRevealReady.value = true;
   });
+  const shownAt = performance.now();
+  const pause = (ms: number) => new Promise<void>((r) => window.setTimeout(r, Math.max(0, ms)));
 
   // If the narrator is mid-sentence ("everyone's in!" / "time's up!"), let them finish first.
   await awaitVoiceIdle(live);
@@ -2245,8 +2265,13 @@ const startResultsScene = async () => {
   if (roundType === 'slider') {
     if (isHostMode.value) await voiceHost.playRevealSuspense();
     if (!live()) return;
-    animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
-    window.setTimeout(() => { if (live()) toPlayers(); }, 3900);
+    // Let the room read the question and the empty chart before anything moves.
+    await pause(RESULTS_SETTLE_MS - (performance.now() - shownAt));
+    if (!live()) return;
+    await animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
+    if (!live()) return;
+    await pause(RESULTS_LIST_DELAY_MS);
+    if (live()) toPlayers();
     return;
   }
 
@@ -3417,31 +3442,39 @@ onUnmounted(() => {
 });
 
 // Fast, High-Energy Staggered Reveal (~1.2 - 1.5s total for any player count up to 32)
-const revealPlayersSequentially = (totalPlayers: number, live: () => boolean = () => true) => {
-  const stepDelay = Math.max(35, Math.min(120, Math.floor(1200 / Math.max(1, totalPlayers))));
-  let currentIndex = 0;
+const revealPlayersSequentially = async (totalPlayers: number, live: () => boolean = () => true) => {
+  const pause = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+  const ranked = resultsRankedPlayers.value;
+  const answered = (p?: Player) => p !== undefined && game.value?.answers?.[p.id] != null;
+  let index = 0;
 
-  const revealNext = () => {
+  // The three best guessers get the stage one at a time: big card + their mark on the chart.
+  while (index < Math.min(3, totalPlayers) && answered(ranked[index])) {
+    revealedPlayerIndex.value = index;
+    spotlightId.value = ranked[index]!.id;
+    playSfx('player_slide_in.mp3', 0.6);
+    await pause(RESULTS_SPOTLIGHT_MS);
     if (!live()) return;
-    if (currentIndex >= totalPlayers) {
-      // All cards in! Pause 600ms before points surge
-      window.setTimeout(() => {
-        if (!live()) return;
-        resultsPhase.value = 'points';
-        void revealPointsWave(live);
-      }, 600);
-      return;
-    }
+    spotlightId.value = null;
+    await pause(380);
+    if (!live()) return;
+    index++;
+  }
 
-    revealedPlayerIndex.value = currentIndex;
-    if (currentIndex % 4 === 0 || totalPlayers <= 6) {
-      playSfx('player_slide_in.mp3', 0.5);
-    }
-    currentIndex++;
-    window.setTimeout(revealNext, stepDelay);
-  };
+  // Everyone else files in quickly.
+  const rest = totalPlayers - index;
+  const stepDelay = Math.max(35, Math.min(120, Math.floor(1200 / Math.max(1, rest))));
+  for (let n = 0; index < totalPlayers; index++, n++) {
+    revealedPlayerIndex.value = index;
+    if (n % 4 === 0 || rest <= 6) playSfx('player_slide_in.mp3', 0.5);
+    await pause(stepDelay);
+    if (!live()) return;
+  }
 
-  revealNext();
+  await pause(600);
+  if (!live()) return;
+  resultsPhase.value = 'points';
+  void revealPointsWave(live);
 };
 
 let activeDriftTimeline: gsap.core.Timeline | null = null;
@@ -3462,18 +3495,15 @@ const onResultsDriftEnter = (el: Element, done: () => void) => {
   playSfx('player_slide_in.mp3', 0.65);
   synthWhoosh(0.18);
 
-  const questionCard = el.querySelector('.results-question-card') as HTMLElement | null;
-  const vaultCard = el.querySelector('.ss-hero-card, .results-vault-card') as HTMLElement | null;
+  const vaultCard = el.querySelector('.rs-hero') as HTMLElement | null;
   const otherCards = el.querySelectorAll('.results-drift-card, .ss-hl-card, .ss-order-row');
 
+  let staged: Element[] = [];
   const tl = gsap.timeline({
     onComplete: () => {
       // Clear inline transform/filter to let reactive layouts / hover stay crisp
-      if (vaultCard) {
-        gsap.set(vaultCard, { clearProps: 'transform,willChange,filter' });
-      }
-      if (questionCard) {
-        gsap.set(questionCard, { clearProps: 'transform,willChange' });
+      if (staged.length) {
+        gsap.set(staged, { clearProps: 'transform,opacity,willChange' });
       }
       done();
     },
@@ -3481,54 +3511,27 @@ const onResultsDriftEnter = (el: Element, done: () => void) => {
   activeDriftTimeline = tl;
 
   if (vaultCard) {
-    // 1. Question card at top: quick banking flick from top-left
-    if (questionCard) {
-      gsap.set(questionCard, {
-        transformOrigin: '50% 50%',
-        willChange: 'transform, opacity',
-      });
+    // Staged build: headline rises, the chart spins up, then the number lands.
+    const head = vaultCard.querySelectorAll('.rs-kicker, .rs-question');
+    const pie = vaultCard.querySelector('.rs-pie');
+    const readout = vaultCard.querySelector('.rs-readout');
+    staged = [...head, pie, readout].filter(Boolean) as Element[];
+    gsap.set(staged, { willChange: 'transform, opacity' });
+    // The CRT power-on sweep is still covering the screen for ~0.5s when this fires; build after it clears.
+    const t0 = 0.5;
+
+    tl.fromTo(head, { y: 28, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: 'power3.out', stagger: 0.09 }, t0);
+    if (pie) {
       tl.fromTo(
-        questionCard,
-        {
-          x: -680,
-          y: -50,
-          rotation: -11,
-          scale: 0.88,
-          opacity: 0,
-        },
-        {
-          keyframes: [
-            { x: 22, y: -4, rotation: 2.2, scale: 1.015, opacity: 1, duration: 0.44, ease: 'power3.out' },
-            { x: -5, y: 1, rotation: -0.8, scale: 0.995, duration: 0.18, ease: 'power1.inOut' },
-            { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
-          ],
-        },
-        0
+        pie,
+        { scale: 0.55, rotation: -50, opacity: 0, transformOrigin: '50% 50%' },
+        { scale: 1, rotation: 0, opacity: 1, duration: 0.75, ease: 'back.out(1.5)' },
+        t0 + 0.2,
       );
     }
-
-    // 2. Hero Vault Card (where players placed their answers):
-    // Smooth, snappy, punchy Survey Scramble scale-in (no awkward rotation)
-    gsap.set(vaultCard, {
-      transformOrigin: '50% 50%',
-      willChange: 'transform, opacity, filter',
-    });
-
-    tl.fromTo(
-      vaultCard,
-      {
-        y: 28,
-        scale: 0.94,
-        opacity: 0,
-      },
-      {
-        keyframes: [
-          { y: -5, scale: 1.018, opacity: 1, duration: 0.36, ease: 'power3.out' },
-          { y: 0, scale: 1, duration: 0.16, ease: 'power1.out' },
-        ],
-      },
-      0
-    );
+    if (readout) {
+      tl.fromTo(readout, { x: 50, opacity: 0 }, { x: 0, opacity: 1, duration: 0.45, ease: 'power3.out' }, t0 + 0.55);
+    }
   } else if (otherCards.length > 0) {
     // For higher_lower pair cards or ordering cards
     gsap.set(otherCards, {
@@ -3792,6 +3795,10 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
   if (allRanked.length > 10) {
     await autoScrollLeaderboard(live);
     if (!live()) return;
+    // Rest on the best guessers, not the bottom of the list.
+    await new Promise((r) => window.setTimeout(r, 900));
+    if (!live()) return;
+    resultsListScrollEl.value?.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   if (!isHostMode.value) return;
@@ -3821,169 +3828,151 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
 
 /** Drum_roll,_intrigue hits its cymbal crash finale at ~3.10s; the radial diagram completes right on impact. */
 const RADIAL_FILL_SEC = 3.1;
-const RADIAL_RADIUS = 104;
-const RADIAL_CIRCUMFERENCE = 2 * Math.PI * RADIAL_RADIUS;
 
-const RADIAL_TICKS = Array.from({ length: 20 }, (_, idx) => {
-  const angle = (idx / 20) * Math.PI * 2 - Math.PI / 2;
-  const major = idx % 5 === 0;
-  const r1 = major ? 123 : 126;
-  const r2 = major ? 136 : 133;
-  return {
-    idx,
-    major,
-    x1: 140 + r1 * Math.cos(angle),
-    y1: 140 + r1 * Math.sin(angle),
-    x2: 140 + r2 * Math.cos(angle),
-    y2: 140 + r2 * Math.sin(angle),
-  };
+// Results pie (round 1). Everything lives in a 760×760 viewBox; avatars sit on rings outside the disc.
+const PIE_VB = 760;
+const PIE_C = PIE_VB / 2;
+const PIE_R = 230;
+const PIE_EXPLODE = 22;
+const PIE_DENSE_THRESHOLD = 12;
+
+const pieAt = (pct: number, r: number) => {
+  const a = (pct / 100) * Math.PI * 2 - Math.PI / 2;
+  return { x: PIE_C + r * Math.cos(a), y: PIE_C + r * Math.sin(a) };
+};
+
+const PIE_TICKS = [25, 50, 75].map((pct) => {
+  const a = pieAt(pct, PIE_R - 14);
+  const b = pieAt(pct, PIE_R - 2);
+  return { pct, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
 });
 
-const RADIAL_SPOKES = Array.from({ length: 10 }, (_, idx) => {
-  const angle = (idx / 10) * Math.PI * 2 - Math.PI / 2;
-  return {
-    idx,
-    x2: 140 + 100 * Math.cos(angle),
-    y2: 140 + 100 * Math.sin(angle),
-  };
-});
-
-const radialGeometry = computed(() => {
+const pieGeometry = computed(() => {
   const pct = Math.min(100, Math.max(0, radialArcPercent.value));
-  const angleRad = (pct / 100) * Math.PI * 2 - Math.PI / 2;
-  return {
-    pct,
-    circumference: RADIAL_CIRCUMFERENCE,
-    dashOffset: RADIAL_CIRCUMFERENCE * (1 - pct / 100),
-    tipX: 140 + RADIAL_RADIUS * Math.cos(angleRad),
-    tipY: 140 + RADIAL_RADIUS * Math.sin(angleRad),
-    needleX: 140 + 114 * Math.cos(angleRad),
-    needleY: 140 + 114 * Math.sin(angleRad),
-    wedgeDeg: pct * 3.6,
-  };
+  const end = pieAt(pct, PIE_R);
+  const start = pieAt(0, PIE_R);
+  const large = pct > 50 ? 1 : 0;
+  const wedge = pct >= 99.95
+    ? `M ${PIE_C} ${PIE_C - PIE_R} A ${PIE_R} ${PIE_R} 0 1 1 ${PIE_C - 0.01} ${PIE_C - PIE_R} Z`
+    : `M ${PIE_C} ${PIE_C} L ${start.x} ${start.y} A ${PIE_R} ${PIE_R} 0 ${large} 1 ${end.x} ${end.y} Z`;
+  // Slide the answer wedge out along its bisector once it locks.
+  const mid = ((pct / 2) / 100) * Math.PI * 2 - Math.PI / 2;
+  const explode = pct > 0 && pct < 99.95
+    ? { x: Math.cos(mid) * PIE_EXPLODE, y: Math.sin(mid) * PIE_EXPLODE }
+    : { x: 0, y: 0 };
+  return { pct, wedge, tip: end, explode };
 });
-
-const radialPlayerPins = computed(() => {
-  const g = game.value;
-  if (!g || g.currentRoundType !== 'slider') return [];
-  const ranked = resultsRankedPlayers.value;
-  const rawPins: {
-    id: string;
-    name: string;
-    avatar?: Player['avatar'];
-    guess: number;
-    rankedIdx: number;
-    angleDeg: number;
-    leftPct: number;
-    topPct: number;
-    tier: 'perfect' | 'close' | 'miss';
-  }[] = [];
-
-  ranked.forEach((p, rankedIdx) => {
-    const val = g.answers[p.id];
-    if (typeof val !== 'number' || !Number.isFinite(val)) return;
-    const guess = Math.min(100, Math.max(0, Math.round(val)));
-    const diff = getScoreDiff(p.id);
-    const tier: 'perfect' | 'close' | 'miss' =
-      diff >= 1000 ? 'perfect' : diff >= 600 ? 'close' : 'miss';
-    rawPins.push({
-      id: p.id,
-      name: p.name,
-      avatar: p.avatar,
-      guess,
-      rankedIdx,
-      angleDeg: (guess / 100) * 360 - 90,
-      leftPct: 50,
-      topPct: 50,
-      tier,
-    });
-  });
-
-  const byAngle = [...rawPins].sort((a, b) => a.guess - b.guess);
-  const limited = byAngle.slice(0, 12);
-  let lastGuess = -99;
-  let staggerLayer = 0;
-  limited.forEach((pin) => {
-    if (Math.abs(pin.guess - lastGuess) < 9 || Math.abs(pin.guess - lastGuess - 100) < 9) {
-      staggerLayer = (staggerLayer + 1) % 2;
-    } else {
-      staggerLayer = 0;
-    }
-    lastGuess = pin.guess;
-    const radiusPct = staggerLayer === 0 ? 48.5 : 55.5;
-    const rad = (pin.angleDeg * Math.PI) / 180;
-    pin.leftPct = 50 + radiusPct * Math.cos(rad);
-    pin.topPct = 50 + radiusPct * Math.sin(rad);
-  });
-  return limited;
-});
-
-const SS_CONFETTI = [
-  { id: 1, left: '7%', top: '12%', size: '14px', rot: '18deg', delay: '0s' },
-  { id: 2, left: '21%', top: '7%', size: '10px', rot: '-24deg', delay: '1.2s' },
-  { id: 3, left: '48%', top: '5%', size: '13px', rot: '45deg', delay: '0.6s' },
-  { id: 4, left: '54%', top: '14%', size: '9px', rot: '-12deg', delay: '1.8s' },
-  { id: 5, left: '86%', top: '10%', size: '15px', rot: '32deg', delay: '0.4s' },
-  { id: 6, left: '92%', top: '24%', size: '11px', rot: '-35deg', delay: '1.5s' },
-  { id: 7, left: '12%', top: '84%', size: '12px', rot: '22deg', delay: '2.1s' },
-  { id: 8, left: '60%', top: '88%', size: '10px', rot: '-15deg', delay: '0.9s' },
-];
 
 const surveyTrackPins = computed(() => {
   const g = game.value;
   if (!g || g.currentRoundType !== 'slider') return [];
-  const ranked = resultsRankedPlayers.value;
-  const rawPins: {
+  const pins: {
     id: string;
     name: string;
     avatar?: Player['avatar'];
     guess: number;
     rankedIdx: number;
-    leftPct: number;
     tier: 'perfect' | 'close' | 'miss';
-    staggerRow: number;
+    ring: number;
   }[] = [];
 
-  ranked.forEach((p, rankedIdx) => {
+  resultsRankedPlayers.value.forEach((p, rankedIdx) => {
     const val = g.answers?.[p.id];
     if (typeof val !== 'number' || !Number.isFinite(val)) return;
     const guess = Math.min(100, Math.max(0, Math.round(val)));
     const diff = getScoreDiff(p.id);
-    const tier: 'perfect' | 'close' | 'miss' =
-      diff >= 1000 ? 'perfect' : diff >= 600 ? 'close' : 'miss';
-    // Constrain left position between 5% and 95%
-    const leftPct = 5 + (guess / 100) * 90;
-    rawPins.push({
+    pins.push({
       id: p.id,
       name: p.name,
       avatar: p.avatar,
       guess,
       rankedIdx,
-      leftPct,
-      tier,
-      staggerRow: 0,
+      tier: diff >= 1000 ? 'perfect' : diff >= 600 ? 'close' : 'miss',
+      ring: 0,
     });
   });
+  return pins.sort((a, b) => a.guess - b.guess);
+});
 
-  const sorted = [...rawPins].sort((a, b) => a.guess - b.guess);
-  let lastPos = -999;
-  let currentRow = 0;
-  sorted.forEach((pin, i) => {
-    if (Math.abs(pin.guess - lastPos) < 12) {
-      currentRow = (currentRow + 1) % 2;
-      // If two guesses are very close horizontally (< 5%), gently spread them slightly
-      if (Math.abs(pin.guess - lastPos) < 5 && i > 0) {
-        pin.leftPct = Math.min(94, pin.leftPct + 2.4);
-        sorted[i - 1].leftPct = Math.max(6, sorted[i - 1].leftPct - 2.4);
-      }
-    } else {
-      currentRow = 0;
+const pieDense = computed(() => surveyTrackPins.value.length > PIE_DENSE_THRESHOLD);
+
+/** Avatars around the disc at their guess angle; neighbours that would overlap move to an outer ring. */
+const piePins = computed(() => {
+  const dense = pieDense.value;
+  const size = dense ? 44 : 60;
+  const base = PIE_R + PIE_EXPLODE + 14 + size / 2;
+  const step = size + 6;
+  const rings = 3;
+  const lastAngle: number[] = [];
+  return surveyTrackPins.value.map((pin) => {
+    const angle = (pin.guess / 100) * Math.PI * 2;
+    let ring = -1;
+    for (let k = 0; k < rings; k++) {
+      const r = base + k * step;
+      const need = (size + 4) / r;
+      if (lastAngle[k] === undefined || angle - lastAngle[k]! >= need) { ring = k; break; }
     }
-    pin.staggerRow = currentRow;
-    lastPos = pin.guess;
+    if (ring === -1) ring = lastAngle.indexOf(Math.min(...lastAngle));
+    lastAngle[ring] = angle;
+    const r = base + ring * step;
+    const at = pieAt(pin.guess, r);
+    const rim = pieAt(pin.guess, PIE_R + 4);
+    const stemEnd = pieAt(pin.guess, r - size / 2);
+    return {
+      ...pin,
+      ring,
+      leftPct: (at.x / PIE_VB) * 100,
+      topPct: (at.y / PIE_VB) * 100,
+      sizePct: (size / PIE_VB) * 100,
+      rim,
+      stemEnd,
+    };
   });
+});
 
-  return sorted;
+/** Chart callout for the spotlighted player: an arc on the rim from their guess to the real answer. */
+const pieSpotlight = computed(() => {
+  const pin = piePins.value.find(p => p.id === spotlightId.value);
+  if (!pin) return null;
+  const target = percentTarget.value;
+  const delta = pin.guess - target;
+  const r = PIE_R + PIE_EXPLODE + 8;
+  const from = pieAt(pin.guess, r);
+  const to = pieAt(target, r);
+  const large = Math.abs(delta) > 50 ? 1 : 0;
+  return {
+    id: pin.id,
+    delta,
+    arc: delta === 0 ? '' : `M ${from.x} ${from.y} A ${r} ${r} 0 ${large} ${delta < 0 ? 1 : 0} ${to.x} ${to.y}`,
+    mark: pieAt(pin.guess, PIE_R),
+    center: pieAt(pin.guess, 0),
+  };
+});
+
+const sliderRoundStats = computed(() => {
+
+  const g = game.value;
+  if (!g || g.currentRoundType !== 'slider') return null;
+  const target = percentTarget.value;
+  const guesses = g.players
+    .map(p => ({ p, v: g.answers?.[p.id] }))
+    .filter((x): x is { p: Player; v: number } => typeof x.v === 'number' && Number.isFinite(x.v));
+  if (!guesses.length) return null;
+  const dist = (v: number) => Math.abs(Math.round(v) - target);
+  const best = Math.min(...guesses.map(x => dist(x.v)));
+  const closest = guesses.filter(x => dist(x.v) === best);
+  return {
+    closest: closest.slice(0, 2).map(x => x.p),
+    closestGuess: Math.round(closest[0]!.v),
+    exact: best === 0,
+    average: Math.round(guesses.reduce((sum, x) => sum + x.v, 0) / guesses.length),
+  };
+});
+
+const resultsTopic = computed(() => {
+  const label = resolveQuestionTopicLabel(game.value);
+  const color = topicColorFor(label);
+  return { label, color, text: topicTextColorFor(color) };
 });
 
 function stopRevealDropAudio() {
@@ -4006,7 +3995,8 @@ function playRevealDropAudio() {
   audio.play().catch(() => {});
 }
 
-const animatePercentage = (target: number) => {
+/** Fills the chart to `target`, accelerating into the cymbal hit. Resolves when the answer locks. */
+const animatePercentage = (target: number) => new Promise<void>((resolve) => {
   const safe = Math.min(100, Math.max(0, Math.round(target)));
   const gen = ++percentDropGen;
   percentTarget.value = safe;
@@ -4020,7 +4010,7 @@ const animatePercentage = (target: number) => {
   let lastTickStep = -1;
 
   const step = (now: number) => {
-    if (gen !== percentDropGen) return;
+    if (gen !== percentDropGen) { resolve(); return; }
     const audio = revealDropAudio;
     const live = Boolean(audio && audio.dataset.live === '1');
     const seconds = live
@@ -4031,7 +4021,8 @@ const animatePercentage = (target: number) => {
           ? (now - armed - 450) / 1000
           : 0;
     const t = Math.min(1, Math.max(0, seconds / RADIAL_FILL_SEC));
-    const ease = 1 - Math.pow(1 - t, 1.75);
+    // Starts slow and keeps speeding up, stopping dead on the answer.
+    const ease = Math.pow(t, 2.3);
     percentDrop.value = t;
     radialArcPercent.value = ease * safe;
     revealedPercentage.value = Math.round(ease * safe);
@@ -4056,9 +4047,10 @@ const animatePercentage = (target: number) => {
     if (!isMuted.value && isHostMode.value) {
       synthRadialLock(0.36);
     }
+    resolve();
   };
   percentDropRaf = requestAnimationFrame(step);
-};
+});
 
 // Actions — createGame removed, now handled by /create page
 
@@ -4550,7 +4542,7 @@ const formatPlayerAnswer = (playerId: string) => {
         v-if="shouldPreloadQuestionVideos"
         ref="hostQuestionLoopVideo"
         :src="QUESTION_LOOP_VIDEO_SRC"
-        class="absolute inset-0 z-[1] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
+        class="question-bg-video absolute inset-0 z-[1] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
         :class="isHostQuestionBg ? 'opacity-100' : 'opacity-0'"
         :muted="isMuted || hostQuestionClip !== 'loop'"
         loop
@@ -4562,7 +4554,7 @@ const formatPlayerAnswer = (playerId: string) => {
         v-if="shouldPreloadQuestionVideos"
         ref="hostQuestionEnterVideo"
         :src="QUESTION_ENTER_VIDEO_SRC"
-        class="absolute inset-0 z-[2] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
+        class="question-bg-video absolute inset-0 z-[2] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
         :class="isHostQuestionBg && hostQuestionClip === 'enter' ? 'opacity-100' : 'opacity-0'"
         :muted="isMuted || hostQuestionClip !== 'enter'"
         playsinline
@@ -5479,10 +5471,10 @@ const formatPlayerAnswer = (playerId: string) => {
         <!-- VIEW: ROUND RESULTS - The Jackbox Survey Scramble Authentic Presentation -->
         <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="results-terminal w-full flex-1 self-stretch min-h-[calc(100vh-5rem)]">
           <div class="results-screen-tilt" :class="{ 'is-falling': resultsScreenFalling }">
-          <div class="results-crt" aria-hidden="true">
-            <div class="results-crt-photo"></div>
-            <div class="results-studio-rays"></div>
-            <div class="results-studio-halftone"></div>
+          <div class="results-backdrop" :class="{ 'is-ready': resultsRevealReady }" aria-hidden="true">
+            <div class="results-backdrop-blob is-a"></div>
+            <div class="results-backdrop-blob is-b"></div>
+            <div class="results-backdrop-grain"></div>
             <div class="results-crt-tiles" :class="{ 'is-on': bgGlitchOn }">
               <span
                 v-for="tile in bgTiles"
@@ -5492,391 +5484,176 @@ const formatPlayerAnswer = (playerId: string) => {
                 :style="tile.style"
               />
             </div>
-            <div class="results-crt-vignette"></div>
-
-            <!-- Floating Survey Scramble Confetti -->
-            <div class="ss-confetti-field" aria-hidden="true">
-              <span
-                v-for="c in SS_CONFETTI"
-                :key="c.id"
-                class="ss-confetti-particle"
-                :style="{
-                  left: c.left,
-                  top: c.top,
-                  width: c.size,
-                  height: `calc(${c.size} * 0.72)`,
-                  transform: `rotate(${c.rot})`,
-                  animationDelay: c.delay
-                }"
-              />
-            </div>
-
-            <!-- Top Left Game Logo and Subtitle (Survey Scramble Style) -->
-            <div class="ss-header-brand" aria-hidden="true">
-              <div class="ss-brand-titles">
-                <span class="ss-brand-micro">THE JACKBOX</span>
-                <span class="ss-brand-main">SURVEY SCRAMBLE</span>
-              </div>
-              <p class="ss-brand-motto">
-                Все ответы и догадки внесены в базу данных. Честно-честно.
-              </p>
-            </div>
-
-            <!-- Survey Scramble Bottom Circuit Rail -->
-            <div class="ss-bottom-circuit-bar" aria-hidden="true">
-              <div class="ss-circuit-live">
-                <span class="ss-circuit-dot"></span>
-                <span class="ss-circuit-live-text">LIVE · ЭФИР ОПРОСА</span>
-              </div>
-              <div class="ss-circuit-line-wrap">
-                <svg class="ss-circuit-line-svg" viewBox="0 0 900 24" preserveAspectRatio="none">
-                  <path d="M 0 14 L 320 14 L 338 6 L 580 6 L 598 18 L 900 18" stroke="#00f5b8" stroke-width="2.5" fill="none" opacity="0.65" stroke-linecap="round" />
-                  <path d="M 100 20 L 260 20 L 274 10 L 490 10 L 504 20 L 820 20" stroke="#ffe14d" stroke-width="1.8" fill="none" opacity="0.5" stroke-linecap="round" />
-                </svg>
-              </div>
-              <div class="ss-circuit-room">
-                <span class="ss-room-sub">ВХОД В ИГРУ:</span>
-                <span class="ss-room-val">{{ game.roomCode || 'HSE' }}</span>
-              </div>
-            </div>
           </div>
           <div class="results-screen-layout">
 
-          <!-- LEFT: Survey Scramble Hero Stage Vault -->
+          <!-- LEFT: answer reveal -->
           <div class="relative z-10 flex-1 min-w-0 flex flex-col items-center justify-center">
             <Transition
               :css="false"
               @enter="onResultsDriftEnter"
               @leave="onResultsDriftLeave"
             >
-              <div v-if="resultsRevealReady" class="text-center w-full flex flex-col items-center justify-center">
-                
-                <!-- SLIDER: Jackbox Survey Scramble Hero Vault Stage -->
+              <div v-if="resultsRevealReady" class="w-full flex flex-col items-center justify-center">
+
+                <!-- SLIDER -->
                 <template v-if="game.currentRoundType === 'slider'">
-                  <div class="ss-hero-card w-full max-w-2xl relative flex flex-col items-center">
-                    
-                    <!-- Top Question Header -->
-                    <div class="ss-hero-top w-full flex flex-col items-center px-4 pt-4 pb-2">
-                      <div class="ss-topic-pill">
-                        {{ game.currentQuestion?.category || 'УЧЁБА' }}
-                      </div>
-                      <h2 class="ss-question-text">
-                        {{ game.currentQuestion?.text }}
-                      </h2>
+                  <div class="rs-hero">
+                    <div class="rs-kicker">
+                      <span class="rs-kicker-dot" :style="{ background: resultsTopic.color }"></span>
+                      {{ resultsTopic.label }}
                     </div>
+                    <h2 class="rs-question">{{ game.currentQuestion?.text }}</h2>
 
-                    <!-- Dial Section -->
-                    <div class="ss-dial-section relative flex flex-col items-center w-full my-1">
-                      <div class="ss-answer-pill">
-                        Правильный ответ
-                      </div>
-
-                      <!-- Radial Reveal Stage -->
-                      <div
-                        class="radial-reveal-stage relative flex items-center justify-center"
-                        :class="{
-                          'is-slammed': isPercentageSlammed,
-                          'is-sweeping': !isPercentageSlammed && percentDrop > 0,
-                        }"
-                      >
-                        <!-- Shockwave Burst on Slam -->
-                        <div
-                          v-if="isPercentageSlammed"
-                          class="percentage-shockwave-radial"
-                          aria-hidden="true"
-                        ></div>
-
-                        <!-- Conic Fill Wedge -->
-                        <div
-                          class="radial-sector-fill"
-                          :style="{
-                            background: isPercentageSlammed
-                              ? `conic-gradient(from 0deg, #00f5b8 0deg, #ffe14d ${radialGeometry.wedgeDeg * 0.7}deg, #ff9f1c ${radialGeometry.wedgeDeg}deg, transparent ${radialGeometry.wedgeDeg}deg)`
-                              : `conic-gradient(from 0deg, #00f5b8 0deg, #38bdf8 ${radialGeometry.wedgeDeg}deg, transparent ${radialGeometry.wedgeDeg}deg)`,
-                          }"
-                          aria-hidden="true"
-                        ></div>
-
-                        <svg
-                          viewBox="0 0 280 280"
-                          class="radial-ring-svg w-full h-full overflow-visible"
-                          aria-hidden="true"
-                        >
-                          <defs>
-                            <linearGradient id="ssRadialGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                              <stop offset="0%" stop-color="#00f5b8" />
-                              <stop offset="60%" stop-color="#ffe14d" />
-                              <stop offset="100%" stop-color="#ff9f1c" />
-                            </linearGradient>
-                          </defs>
-
-                          <!-- Recessed Dark Dial Face -->
-                          <circle
-                            cx="140"
-                            cy="140"
-                            r="122"
-                            fill="#071828"
-                            stroke="#00f5b8"
-                            stroke-width="3"
-                            stroke-opacity="0.3"
-                          />
-
-                          <!-- Spokes -->
+                    <div class="rs-stage">
+                      <div class="rs-pie" :class="{ 'is-locked': isPercentageSlammed, 'is-dense': pieDense }">
+                        <svg :viewBox="`0 0 ${PIE_VB} ${PIE_VB}`" class="rs-pie-svg" aria-hidden="true">
+                          <circle :cx="PIE_C" :cy="PIE_C" :r="PIE_R" class="rs-pie-base" />
+                          <g
+                            class="rs-pie-wedge-g"
+                            :style="{ transform: isPercentageSlammed ? `translate(${pieGeometry.explode.x}px, ${pieGeometry.explode.y}px)` : 'none' }"
+                          >
+                            <path v-if="pieGeometry.pct > 0" :d="pieGeometry.wedge" class="rs-pie-wedge" />
+                          </g>
                           <line
-                            v-for="spoke in RADIAL_SPOKES"
-                            :key="spoke.idx"
-                            x1="140"
-                            y1="140"
-                            :x2="spoke.x2"
-                            :y2="spoke.y2"
-                            stroke="rgba(0, 245, 184, 0.15)"
-                            stroke-width="1.5"
-                            stroke-dasharray="3 4"
-                          />
-
-                          <!-- Calibration Ticks -->
-                          <line
-                            v-for="tick in RADIAL_TICKS"
-                            :key="tick.idx"
-                            :x1="tick.x1"
-                            :y1="tick.y1"
-                            :x2="tick.x2"
-                            :y2="tick.y2"
-                            :stroke="tick.major ? '#00f5b8' : 'rgba(0, 245, 184, 0.4)'"
-                            :stroke-width="tick.major ? 3 : 1.5"
-                            stroke-linecap="round"
-                          />
-
-                          <!-- Outer Track Channel -->
-                          <circle
-                            cx="140"
-                            cy="140"
-                            :r="RADIAL_RADIUS"
-                            fill="none"
-                            stroke="#04101d"
-                            stroke-width="26"
+                            v-for="t in PIE_TICKS"
+                            :key="t.pct"
+                            :x1="t.x1" :y1="t.y1" :x2="t.x2" :y2="t.y2"
+                            class="rs-pie-tick"
                           />
                           <circle
-                            cx="140"
-                            cy="140"
-                            :r="RADIAL_RADIUS"
-                            fill="none"
-                            stroke="rgba(0, 245, 184, 0.12)"
-                            stroke-width="16"
+                            v-if="pieGeometry.pct > 0 && !isPercentageSlammed"
+                            :cx="pieGeometry.tip.x" :cy="pieGeometry.tip.y" r="9"
+                            class="rs-pie-tip"
                           />
-
-                          <!-- Sweeping Neon Arc -->
-                          <circle
-                            v-if="radialGeometry.pct > 0.3"
-                            cx="140"
-                            cy="140"
-                            :r="RADIAL_RADIUS"
-                            fill="none"
-                            stroke="#000000"
-                            stroke-width="22"
-                            stroke-linecap="round"
-                            :stroke-dasharray="radialGeometry.circumference"
-                            :stroke-dashoffset="radialGeometry.dashOffset"
-                            transform="rotate(-90 140 140)"
-                          />
-                          <circle
-                            v-if="radialGeometry.pct > 0.3"
-                            cx="140"
-                            cy="140"
-                            :r="RADIAL_RADIUS"
-                            fill="none"
-                            stroke="url(#ssRadialGrad)"
-                            stroke-width="16"
-                            stroke-linecap="round"
-                            :stroke-dasharray="radialGeometry.circumference"
-                            :stroke-dashoffset="radialGeometry.dashOffset"
-                            transform="rotate(-90 140 140)"
-                          />
-
-                          <!-- Pointer Needle -->
-                          <line
-                            x1="140"
-                            y1="140"
-                            :x2="radialGeometry.needleX"
-                            :y2="radialGeometry.needleY"
-                            stroke="#04101d"
-                            stroke-width="7"
-                            stroke-linecap="round"
-                          />
-                          <line
-                            x1="140"
-                            y1="140"
-                            :x2="radialGeometry.needleX"
-                            :y2="radialGeometry.needleY"
-                            stroke="#ffe14d"
-                            stroke-width="3"
-                            stroke-linecap="round"
-                          />
-
-                          <!-- Jewel Tip Marker -->
-                          <circle
-                            v-if="radialGeometry.pct > 0 || isPercentageSlammed"
-                            :cx="radialGeometry.tipX"
-                            :cy="radialGeometry.tipY"
-                            :r="isPercentageSlammed ? 11 : 12"
-                            fill="#ffe14d"
-                            stroke="#04101d"
-                            stroke-width="4"
-                          />
+                          <template v-if="pieSpotlight">
+                            <line
+                              :key="`ray-${pieSpotlight.id}`"
+                              :x1="pieSpotlight.center.x" :y1="pieSpotlight.center.y"
+                              :x2="pieSpotlight.mark.x" :y2="pieSpotlight.mark.y"
+                              class="rs-pie-spot-ray"
+                              pathLength="1"
+                            />
+                            <path
+                              v-if="pieSpotlight.arc"
+                              :key="`arc-${pieSpotlight.id}`"
+                              :d="pieSpotlight.arc"
+                              class="rs-pie-spot-arc"
+                              pathLength="1"
+                            />
+                          </template>
+                          <template v-for="pin in piePins" :key="`stem-${pin.id}`">
+                            <line
+                              v-if="isPercentageSlammed && revealedPlayerIndex >= pin.rankedIdx"
+                              :x1="pin.rim.x" :y1="pin.rim.y" :x2="pin.stemEnd.x" :y2="pin.stemEnd.y"
+                              class="rs-pie-stem"
+                            />
+                          </template>
                         </svg>
 
-                        <!-- Scale Markers 0%, 25%, 50%, 75% -->
-                        <span class="ss-radial-tick ss-radial-0">0%</span>
-                        <span class="ss-radial-tick ss-radial-25">25%</span>
-                        <span class="ss-radial-tick ss-radial-50">50%</span>
-                        <span class="ss-radial-tick ss-radial-75">75%</span>
-
-                        <!-- Center Hero Medallion -->
-                        <div class="radial-center-core">
-                          <div
-                            class="ss-center-medallion"
-                            :class="isPercentageSlammed ? 'is-slammed' : 'is-climbing'"
-                          >
-                            <span class="ss-medallion-digits">
-                              {{ revealedPercentage }}<span class="ss-medallion-pct">%</span>
-                            </span>
-                            <span v-if="isPercentageSlammed" class="ss-medallion-sub">
-                              ЗАФИКСИРОВАНО
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <!-- Survey Scramble Horizontal Guess Track -->
-                    <div class="ss-track-dock w-full px-4 pt-1 pb-4">
-                      <div class="ss-track-top-bar">
-                        <span class="ss-track-top-flag">
-                          ★ {{ percentTarget }}% ЦЕЛЬ ОПРОСА
-                        </span>
-                      </div>
-
-                      <!-- Neon Circuit Track with Goal Flag & Player Pins -->
-                      <div class="ss-track-rail-container relative">
-                        <!-- Base Track Rail -->
-                        <div class="ss-rail-base">
-                          <div
-                            class="ss-rail-fill"
-                            :style="{ width: `${isPercentageSlammed ? percentTarget : radialGeometry.pct}%` }"
-                          ></div>
-                        </div>
-
-                        <!-- Rail Calibration Dots (0, 25, 50, 75, 100) -->
-                        <div class="ss-rail-nodes" aria-hidden="true">
-                          <span class="ss-rail-node" style="left: 5%;"><i>0%</i></span>
-                          <span class="ss-rail-node" style="left: 27.5%;"><i>25%</i></span>
-                          <span class="ss-rail-node" style="left: 50%;"><i>50%</i></span>
-                          <span class="ss-rail-node" style="left: 72.5%;"><i>75%</i></span>
-                          <span class="ss-rail-node" style="left: 95%;"><i>100%</i></span>
-                        </div>
-
-                        <!-- Goal Target Flag Marker -->
                         <div
-                          v-if="isPercentageSlammed"
-                          class="ss-goal-flag"
-                          :style="{ left: `${5 + (percentTarget / 100) * 90}%` }"
+                          v-for="pin in piePins"
+                          :key="pin.id"
+                          v-show="isPercentageSlammed && revealedPlayerIndex >= pin.rankedIdx"
+                          class="rs-pie-pin"
+                          :class="[`tier-${pin.tier}`, { 'is-spot': spotlightId === pin.id, 'is-dimmed': spotlightId && spotlightId !== pin.id, 'is-upper': pin.topPct < 42 }]"
+                          :style="{ left: `${pin.leftPct}%`, top: `${pin.topPct}%`, width: `${pin.sizePct}%` }"
                         >
-                          <div class="ss-goal-pin-pole"></div>
-                          <div class="ss-goal-banner">
-                            ★ {{ percentTarget }}%
-                          </div>
+                          <span class="rs-pie-pin-face">
+                            <PlayerGameAvatar :avatar="pin.avatar" :alt="pin.name" :size="pieDense ? 38 : 52" />
+                          </span>
+                          <span v-if="spotlightId === pin.id" class="rs-pie-pin-tag">
+                            <b>{{ pin.guess }}%</b>
+                            <i>{{ pin.guess === percentTarget ? 'в точку' : `${pin.guess > percentTarget ? '+' : '−'}${Math.abs(pin.guess - percentTarget)}` }}</i>
+                          </span>
                         </div>
+                      </div>
 
-                        <!-- Staggered Player Guess Pins -->
-                        <div class="ss-track-pins-layer">
-                          <div
-                            v-for="pin in surveyTrackPins"
-                            :key="pin.id"
-                            v-show="isPercentageSlammed && revealedPlayerIndex >= pin.rankedIdx"
-                            class="ss-track-pin"
-                            :class="[
-                              `tier-${pin.tier}`,
-                              `row-${pin.staggerRow}`
-                            ]"
-                            :style="{ left: `${pin.leftPct}%` }"
-                          >
-                            <div class="ss-pin-stem"></div>
-                            <div class="ss-pin-avatar">
-                              <PlayerGameAvatar :avatar="pin.avatar" :alt="pin.name" :size="30" />
-                            </div>
-                            <div class="ss-pin-badge">
-                              <span class="ss-pin-guess">{{ pin.guess }}%</span>
-                              <span class="ss-pin-name">{{ pin.name }}</span>
-                            </div>
-                          </div>
+                      <div class="rs-readout">
+                        <div class="rs-number" :class="{ 'is-locked': isPercentageSlammed }">
+                          {{ revealedPercentage }}<span class="rs-number-pct">%</span>
                         </div>
+                        <Transition name="rs-fade-up">
+                          <dl v-if="isPercentageSlammed && sliderRoundStats" class="rs-stats">
+                            <div v-if="sliderRoundStats.closest.length" class="rs-stat">
+                              <dt>{{ sliderRoundStats.exact ? 'В точку' : 'Ближе всех' }}</dt>
+                              <dd>
+                                {{ sliderRoundStats.closest.map(p => p.name).join(', ') }}
+                                <span class="rs-stat-dim">{{ sliderRoundStats.closestGuess }}%</span>
+                              </dd>
+                            </div>
+                            <div class="rs-stat">
+                              <dt>Среднее по залу</dt>
+                              <dd>{{ sliderRoundStats.average }}%</dd>
+                            </div>
+                          </dl>
+                        </Transition>
                       </div>
                     </div>
                   </div>
                 </template>
-                
-                <!-- HIGHER/LOWER: Survey Scramble Dark Glass Cards -->
+
+                <!-- HIGHER/LOWER -->
                 <template v-if="game.currentRoundType === 'higher_lower'">
-                  <div class="w-full flex justify-center mb-6">
-                    <div class="ss-hl-header">
-                      <div class="text-white text-xl md:text-3xl font-black uppercase tracking-wider">
-                        {{ hlRevealPhase === 'winner' ? '🏆 Победитель!' : 'Кто больше...' }}
+                  <div class="rs-ribbon-row is-centered mb-5">
+                    <div class="rs-ribbon-shadow">
+                      <div class="rs-ribbon is-lg">
+                        {{ hlRevealPhase === 'winner' ? 'Выше процент у…' : 'Где процент выше?' }}
                       </div>
                     </div>
                   </div>
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-10 max-w-5xl mx-auto w-full items-stretch">
-                    <!-- Option A -->
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 max-w-5xl mx-auto w-full items-stretch px-4">
                     <Transition name="reveal-card">
                       <div v-if="hlRevealPhase !== 'suspense'" class="w-full">
                         <div
-                          class="ss-hl-card p-6 flex flex-col items-center text-center justify-between min-h-[220px]"
+                          class="ss-hl-card"
                           :class="[
                             hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'A' ? 'is-winner' : '',
                             hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'A' ? 'is-loser' : ''
                           ]"
                         >
-                          <div class="text-5xl md:text-6xl lg:text-7xl font-black mb-3 text-[#00f5b8]">
-                            {{ game.currentPair?.questionA?.correctPercentage }}%
-                          </div>
-                          <div class="text-white text-lg md:text-xl font-bold leading-snug">
+                          <span class="rs-hl-letter">A</span>
+                          <div class="rs-hl-pct">{{ game.currentPair?.questionA?.correctPercentage }}%</div>
+                          <div class="rs-hl-text">
                             {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
                           </div>
                         </div>
                       </div>
                     </Transition>
-                    <!-- Option B -->
                     <Transition name="reveal-card">
                       <div v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'" class="w-full">
                         <div
-                          class="ss-hl-card p-6 flex flex-col items-center text-center justify-between min-h-[220px]"
+                          class="ss-hl-card"
                           :class="[
                             hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'B' ? 'is-winner' : '',
                             hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'B' ? 'is-loser' : ''
                           ]"
                         >
-                          <div class="text-5xl md:text-6xl lg:text-7xl font-black mb-3 text-[#ff2e8c]">
-                            {{ game.currentPair?.questionB?.correctPercentage }}%
-                          </div>
-                          <div class="text-white text-lg md:text-xl font-bold leading-snug">
+                          <span class="rs-hl-letter">B</span>
+                          <div class="rs-hl-pct">{{ game.currentPair?.questionB?.correctPercentage }}%</div>
+                          <div class="rs-hl-text">
                             {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
                           </div>
                         </div>
                       </div>
                     </Transition>
                     <div v-if="hlRevealPhase === 'showA'" class="w-full">
-                      <div class="ss-hl-card is-placeholder p-6 flex flex-col items-center justify-center min-h-[220px]">
-                        <div class="text-5xl md:text-6xl lg:text-7xl font-black text-white/30 animate-pulse">?%</div>
+                      <div class="ss-hl-card is-placeholder">
+                        <span class="rs-hl-letter">B</span>
+                        <div class="rs-hl-pct">?</div>
                       </div>
                     </div>
                   </div>
                 </template>
-                
-                <!-- ORDERING: Survey Scramble Rows -->
+
+                <!-- ORDERING -->
                 <template v-if="game.currentRoundType === 'ordering'">
-                  <div class="ss-order-header mb-5">
-                    Правильный порядок
+                  <div class="rs-ribbon-row is-centered mb-5">
+                    <div class="rs-ribbon-shadow">
+                      <div class="rs-ribbon is-lg">Правильный порядок</div>
+                    </div>
                   </div>
-                  <div class="space-y-3.5 max-w-xl w-full mx-auto px-3">
+                  <div class="flex flex-col gap-4 max-w-2xl w-full mx-auto px-4">
                     <TransitionGroup name="order-reveal">
                       <div
                         v-for="(qIdx, pos) in game.questionTriplet?.correctOrder"
@@ -5885,8 +5662,8 @@ const formatPlayerAnswer = (playerId: string) => {
                         class="ss-order-row"
                         :class="pos === 0 ? 'is-top' : ''"
                       >
-                        <div class="ss-order-rank" :class="`r-${pos}`">{{ pos + 1 }}</div>
-                        <div class="flex-1 text-left text-white font-extrabold text-base sm:text-lg leading-snug">
+                        <div class="ss-order-rank">{{ pos + 1 }}</div>
+                        <div class="rs-order-text">
                           {{ game.questionTriplet?.questions[qIdx]?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
                         </div>
                         <div class="ss-order-pct">
@@ -5896,116 +5673,81 @@ const formatPlayerAnswer = (playerId: string) => {
                     </TransitionGroup>
                   </div>
                 </template>
-                
+
               </div>
             </Transition>
           </div>
-          
-          <!-- RIGHT: Survey Scramble Standings Cards -->
-          <div class="results-edge-list relative z-10 self-stretch w-full max-w-[430px] sm:max-w-[470px] lg:max-w-[500px] shrink-0 flex flex-col justify-center pointer-events-none py-2 pr-1 sm:pr-2">
+
+          <!-- RIGHT: this question's results, best guess first -->
+          <div class="results-edge-list relative z-10 self-stretch w-full max-w-[480px] sm:max-w-[520px] lg:max-w-[556px] shrink-0 flex flex-col justify-center pointer-events-none py-2">
+            <div v-show="revealedPlayerIndex >= 0" class="rs-kicker mb-1 ml-10 shrink-0">Кто угадал лучше</div>
             <div
               ref="resultsListScrollEl"
-              class="relative z-10 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar py-2 px-1 flex flex-col"
-              :class="resultsRankedPlayers.length > 10 ? 'max-h-[580px]' : 'flex-1 justify-center'"
+              class="relative z-10 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar pt-5 pb-2 px-9 flex flex-col"
+              :class="resultsRankedPlayers.length > 10 ? 'max-h-[600px]' : ''"
               :style="resultsRankedPlayers.length > 10 ? { maskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)', WebkitMaskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)' } : {}"
             >
-              <div :class="resultsRankedPlayers.length <= 10 ? 'my-auto' : ''">
-                <div class="ss-standings-banner mb-3">
-                  <div class="flex items-center gap-2">
-                    <span class="ss-banner-dot"></span>
-                    <span class="ss-standings-title">ИТОГИ ВОПРОСА</span>
-                  </div>
-                  <span class="ss-standings-sub">{{ resultsRankedPlayers.length }} ИГР.</span>
-                </div>
-
-                <TransitionGroup
-                  name="player-reveal"
-                  tag="div"
-                  class="flex flex-col"
-                  :class="resultsBoard.rowGap"
+              <TransitionGroup
+                name="player-reveal"
+                tag="div"
+                class="flex flex-col"
+                :class="resultsBoard.rowGap"
+              >
+                <div
+                  v-for="(player, index) in resultsRankedPlayers"
+                  :key="player.id"
+                  v-show="index <= revealedPlayerIndex"
+                  class="rs-row"
+                  :class="[
+                    index === 0 && getScoreDiff(player.id) > 0 ? 'is-leader' : '',
+                    spotlightId === player.id ? 'is-spotlight' : '',
+                    scoreSlammed[player.id] ? 'is-score-slammed' : '',
+                    resultsRankedPlayers.length > 6 ? 'is-compact' : '',
+                  ]"
                 >
-                  <div
-                    v-for="(player, index) in resultsRankedPlayers"
-                    :key="player.id"
-                    v-show="index <= revealedPlayerIndex"
-                    class="ss-player-card grid items-center gap-x-2.5 sm:gap-x-3"
-                    :class="[
-                      index === 0 && player.score > 0 ? 'is-leader' : '',
-                      scoreSlammed[player.id] ? 'is-score-slammed' : '',
-                      `rank-${index + 1}`
-                    ]"
-                    :style="{ gridTemplateColumns: resultsBoard.columns }"
-                  >
-                    <!-- Rank Sticker -->
-                    <div
-                      class="ss-rank-badge font-black font-mono tabular-nums select-none"
-                      :class="[
-                        resultsBoard.rank,
-                        index === 0 ? 'is-r1' : index === 1 ? 'is-r2' : index === 2 ? 'is-r3' : 'is-rn',
-                      ]"
-                    >
-                      {{ index + 1 }}
-                    </div>
+                  <div class="rs-row-card grid items-center gap-x-3" :style="{ gridTemplateColumns: resultsBoard.columns }">
+                    <div class="rs-rank tabular-nums" :class="resultsBoard.rank">{{ index + 1 }}</div>
 
-                    <!-- Avatar Squircle -->
-                    <div
-                      class="ss-row-avatar rounded-xl overflow-hidden flex items-center justify-center shrink-0"
-                      :class="resultsBoard.avatar"
-                    >
+                    <div class="rs-row-avatar shrink-0" :class="resultsBoard.avatar">
                       <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="resultsBoard.avatarSize" />
                     </div>
 
-                    <!-- Name + Accuracy Stamp -->
                     <div class="min-w-0 overflow-hidden text-left flex flex-col justify-center">
-                      <div class="font-black text-white leading-tight truncate" :class="resultsBoard.name">
+                      <div class="rs-name truncate" :class="resultsBoard.name">
                         <ScrollingName :name="player.name" />
                       </div>
-                      <div v-if="resultsBoard.showMeta" class="mt-0.5 flex items-center">
-                        <span
-                          class="ss-accuracy-pill uppercase tracking-wider font-black"
-                          :class="[resultsBoard.meta, getAccuracyStampTone(player.id)]"
-                        >
-                          {{ getAccuracyLabel(player.id) }}
-                        </span>
+                      <div class="rs-verdict" :class="[resultsBoard.meta, getAccuracyStampTone(player.id)]">
+                        {{ getAccuracyLabel(player.id) }}
                       </div>
                     </div>
 
-                    <!-- Player Guess Pill -->
                     <span
-                      class="ss-guess-chip font-black font-mono text-center whitespace-nowrap"
-                      :class="[
-                        resultsBoard.answer,
-                        formatPlayerAnswer(player.id) === '—' ? 'is-empty' : '',
-                      ]"
+                      class="rs-guess tabular-nums text-right whitespace-nowrap"
+                      :class="[resultsBoard.answer, formatPlayerAnswer(player.id) === '—' ? 'is-empty' : '']"
                     >
                       {{ formatPlayerAnswer(player.id) }}
                     </span>
 
-                    <!-- Score + Floating Comic Points Sticker -->
-                    <div class="relative flex items-center justify-end pl-1 min-w-[66px] sm:min-w-[78px]">
+                    <div class="relative flex items-center justify-end min-w-[66px] sm:min-w-[78px]">
                       <Transition name="points-badge">
                         <span
                           v-if="activePointsBadge[player.id]"
-                          class="ss-points-pop font-black font-mono pointer-events-none z-30 select-none whitespace-nowrap"
+                          class="rs-points tabular-nums pointer-events-none select-none whitespace-nowrap"
                           :class="getScoreDiff(player.id) >= 1000 ? 'is-jackpot' : getScoreDiff(player.id) > 0 ? 'is-gain' : 'is-zero'"
                         >
                           +{{ getScoreDiff(player.id) }}
                         </span>
                       </Transition>
-
                       <span
-                        class="ss-row-score font-black font-mono text-right whitespace-nowrap tabular-nums transition-transform duration-200"
-                        :class="[
-                          resultsBoard.score,
-                          scoreSlammed[player.id] ? 'scale-115 is-slammed' : '',
-                        ]"
+                        class="rs-score tabular-nums text-right whitespace-nowrap"
+                        :class="[resultsBoard.score, scoreSlammed[player.id] ? 'is-slammed' : '']"
                       >
                         {{ getDisplayScore(player.id) }}
                       </span>
                     </div>
                   </div>
-                </TransitionGroup>
-              </div>
+                </div>
+              </TransitionGroup>
             </div>
           </div>
           </div>
@@ -6041,7 +5783,7 @@ const formatPlayerAnswer = (playerId: string) => {
             <div v-if="isHostMode" class="w-full">
               <JackboxScoreBoard
                 :players="game?.players || []"
-                :title="'scores'"
+                :title="'счёт'"
                 :subtitle="`Раунд ${(game?.currentRound || 0) + 1}`"
                 :room-code="game?.roomCode"
                 :is-host="true"
@@ -6083,62 +5825,51 @@ const formatPlayerAnswer = (playerId: string) => {
           <div v-if="currentScene === 'survey'" class="w-full flex flex-col items-center justify-center">
             
             <!-- HOST VIEW: Progress & Player readiness -->
-            <div v-if="isHostMode" class="w-full max-w-3xl text-center px-4">
-              <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-purple-500/20 border border-purple-400/30 text-purple-200 text-xs sm:text-sm font-black uppercase tracking-wider mb-4">
-                <span>📝</span>
-                <span>Финальный опросник исследования</span>
-              </div>
-              <h1 class="text-3xl sm:text-5xl font-black text-white mb-3 tracking-tight">
-                Перед тем как узнать победителей...
-              </h1>
-              <p class="text-base sm:text-lg text-purple-200/90 font-medium mb-8 max-w-xl mx-auto">
-                Ответьте на несколько коротких вопросов на своих телефонах. Ваши ответы помогут сделать университет ещё лучше!
+            <div v-if="isHostMode" class="survey-host w-full max-w-3xl text-center px-4">
+              <div class="survey-host-kicker">Финальный опрос исследования</div>
+              <h1 class="survey-host-title">Перед тем как узнать победителей…</h1>
+              <p class="survey-host-lead">
+                Ответьте на несколько коротких вопросов на своих телефонах. Ваши ответы помогут сделать университет лучше.
               </p>
 
-              <!-- Progress bar on host screen -->
-              <div class="game-card p-6 sm:p-8 mb-8 border-2 border-purple-400/40">
-                <div class="flex items-center justify-between mb-3 text-sm sm:text-base font-black">
-                  <span class="text-white">Готовность участников</span>
-                  <span class="text-emerald-400 font-mono">{{ surveyCompletedCount }} / {{ game?.players.length || 0 }} ответили</span>
+              <div class="survey-host-card">
+                <div class="survey-host-count">
+                  <span class="survey-host-count-num">{{ surveyCompletedCount }}<i>/{{ game?.players.length || 0 }}</i></span>
+                  <span class="survey-host-count-label">ответили</span>
                 </div>
-                <div class="w-full h-4 sm:h-5 bg-black/50 rounded-full overflow-hidden p-0.5 border border-white/10 mb-6">
+                <div class="survey-host-bar">
                   <div
-                    class="h-full bg-gradient-to-r from-purple-500 via-pink-500 to-emerald-400 rounded-full transition-all duration-500"
+                    class="survey-host-bar-fill"
                     :style="{ width: `${game?.players.length ? Math.round((surveyCompletedCount / game.players.length) * 100) : 0}%` }"
                   ></div>
                 </div>
 
-                <!-- Players readiness cloud (adaptive for up to 32 players) -->
-                <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2.5 max-h-64 overflow-y-auto custom-scrollbar p-1">
+                <div class="survey-host-grid custom-scrollbar">
                   <div
                     v-for="p in game?.players"
                     :key="p.id"
-                    class="flex flex-col items-center p-2 rounded-xl transition-all duration-300 border"
-                    :class="game?.surveyReady?.[p.id] ? 'bg-emerald-500/15 border-emerald-400/50 shadow-[0_0_12px_rgba(16,185,129,0.3)]' : 'bg-black/30 border-white/10 opacity-70'"
+                    class="survey-host-chip"
+                    :class="{ 'is-ready': game?.surveyReady?.[p.id] }"
                   >
-                    <div class="relative w-10 h-10 rounded-lg overflow-hidden bg-white/10 mb-1 flex items-center justify-center">
-                      <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="36" />
-                      <span v-if="game?.surveyReady?.[p.id]" class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-black">✓</span>
+                    <div class="survey-host-avatar">
+                      <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="44" />
+                      <span v-if="game?.surveyReady?.[p.id]" class="survey-host-check" aria-label="готов">
+                        <svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6 9.5 3.6" /></svg>
+                      </span>
                     </div>
-                    <span class="text-[10px] font-bold max-w-full w-full text-white">
-                      <ScrollingName :name="p.name" />
-                    </span>
-                    <span class="text-[9px] font-bold" :class="game?.surveyReady?.[p.id] ? 'text-emerald-400' : 'text-purple-300/60'">
-                      {{ game?.surveyReady?.[p.id] ? 'ГОТОВ' : 'Думает...' }}
-                    </span>
+                    <span class="survey-host-name"><ScrollingName :name="p.name" /></span>
                   </div>
                 </div>
               </div>
 
-              <!-- Host action button -->
               <div class="flex justify-center">
                 <button
                   type="button"
-                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl shadow-[0_0_30px_rgba(250,204,21,0.4)] disabled:opacity-60 disabled:cursor-wait"
+                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl disabled:opacity-60 disabled:cursor-wait"
                   :disabled="surveyFinishing"
                   @click="finishSurveyAndShowResults"
                 >
-                  {{ surveyFinishing ? '🎙 Подводим итоги...' : 'Показать победителей 🏆' }}
+                  {{ surveyFinishing ? 'Подводим итоги…' : 'Показать победителей' }}
                 </button>
               </div>
             </div>
@@ -6161,7 +5892,7 @@ const formatPlayerAnswer = (playerId: string) => {
             <div v-if="isHostMode" class="w-full">
               <JackboxScoreBoard
                 :players="game?.players || []"
-                :title="'scores'"
+                :title="'счёт'"
                 :subtitle="'ФИНАЛ'"
                 :room-code="game?.roomCode"
                 :is-final="true"
@@ -6234,13 +5965,10 @@ input, select, textarea {
   font-size: 16px !important; /* Prevents iOS zoom on focus */
 }
 
-/* OpenMoji Font - Playful hand-drawn emojis */
-@font-face {
-  font-family: 'OpenMoji';
-  src: url('https://cdn.jsdelivr.net/npm/openmoji@15.0/font/OpenMoji-Color.woff2') format('woff2');
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
+/* Crop the source clips' bottom-right corner (generator watermark). Anchored top-right so the host stays in frame. */
+.question-bg-video {
+  transform: scale(1.085);
+  transform-origin: 100% 0%;
 }
 
 /* Apply OpenMoji to emoji containers - use a wrapper span */
@@ -7148,52 +6876,85 @@ body {
   padding: 4.5rem 2.25rem 1.25rem 2.25rem;
 }
 
-.results-crt {
+/* ===================================================
+   RESULTS SCREEN — broadcast style: no cards, type + one big chart.
+   One display face (condensed italic), Rubik for small labels.
+   =================================================== */
+.results-terminal {
+  --rs-bg: #170f3d;
+  --rs-disc: #3a2a94;
+  --rs-accent: #ff2e8c;
+  --rs-pink: #ff2e8c;
+  --rs-green: #3ddc97;
+  --rs-white: #ffffff;
+  --rs-dim: rgba(255, 255, 255, 0.58);
+  --rs-faint: rgba(255, 255, 255, 0.14);
+  --rs-display: 'Rubik', 'Montserrat', system-ui, sans-serif;
+  --rs-num: 'Unbounded', 'Rubik', system-ui, sans-serif;
+  font-family: 'Rubik', 'Montserrat', system-ui, sans-serif;
+  color: var(--rs-white);
+}
+
+.results-backdrop {
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  background: radial-gradient(circle at 45% 42%, #0d2842 0%, #06182c 50%, #020b16 100%);
   overflow: hidden;
+  background: linear-gradient(140deg, #24155c 0%, var(--rs-bg) 55%, #0f0a2c 100%);
 }
 
-.results-crt-photo {
+/* Two slow colour fields: cool blue behind the chart, magenta in the far corner. */
+.results-backdrop-blob {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  filter: blur(90px);
+  will-change: transform;
+}
+
+.results-backdrop:not(.is-ready) .results-backdrop-blob {
+  opacity: 0;
+}
+
+.results-backdrop-blob {
+  transition: opacity 1.4s ease;
+}
+
+.results-backdrop-blob.is-a {
+  left: -22vmax;
+  bottom: -34vmax;
+  background: #3b4bdb;
+  opacity: 0.4;
+  animation: rs-blob-a 26s ease-in-out infinite alternate;
+}
+
+.results-backdrop-blob.is-b {
+  right: -26vmax;
+  top: -36vmax;
+  background: #b5179e;
+  opacity: 0.3;
+  animation: rs-blob-b 32s ease-in-out infinite alternate;
+}
+
+@keyframes rs-blob-a {
+  to { transform: translate(9vmax, -6vmax) scale(1.12); }
+}
+@keyframes rs-blob-b {
+  to { transform: translate(-8vmax, 7vmax) scale(0.9); }
+}
+
+/* Fine film grain so the gradients don't band on projectors/TVs. */
+.results-backdrop-grain {
   position: absolute;
   inset: 0;
-  background: url('/images/backgrounds/results_archive.jpg') center / cover no-repeat;
-  opacity: 0.14;
-  filter: brightness(0.5) saturate(1.1);
-  mix-blend-mode: luminosity;
+  opacity: 0.22;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
-.results-studio-rays {
-  position: absolute;
-  left: 34%;
-  top: 52%;
-  width: 150vmax;
-  height: 150vmax;
-  transform: translate(-50%, -50%);
-  background: repeating-conic-gradient(
-    from 0deg,
-    rgba(255, 225, 77, 0.05) 0deg 10deg,
-    transparent 10deg 22deg
-  );
-  animation: studio-rays-spin 42s linear infinite;
-}
-
-@keyframes studio-rays-spin {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
-.results-studio-halftone {
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1.25px, transparent 1.25px);
-  background-size: 18px 18px;
-  opacity: 0.45;
-}
-
+/* Slam flash (fires once on lock) */
 .results-crt-tiles {
   position: absolute;
   inset: 0;
@@ -7201,17 +6962,6 @@ body {
   display: grid;
   grid-template-columns: repeat(12, 1fr);
   grid-template-rows: repeat(7, 1fr);
-}
-
-.results-crt-tile {
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
-}
-
-.results-crt-tile.is-shift {
-  background-image: url('/images/backgrounds/results_archive.jpg');
-  background-size: 1200% 700%;
-  background-position: calc(var(--c) * 9.0909%) calc(var(--r) * 16.6667%);
-  opacity: 0;
 }
 
 .results-crt-tiles.is-on .is-dim {
@@ -7224,811 +6974,731 @@ body {
 
 @keyframes tile-dim {
   0%, 100% { background-color: transparent; }
-  28%, 70% { background-color: rgba(12, 35, 74, 0.72); }
+  28%, 70% { background-color: rgba(15, 10, 44, 0.45); }
 }
 
 @keyframes tile-shift {
-  0%, 100% { opacity: 0; }
-  18%, 78% {
-    opacity: 1;
-    background-position:
-      calc(var(--c) * 9.0909% + var(--dx))
-      calc(var(--r) * 16.6667% + var(--dy));
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 46, 140, 0.8),
-      inset 0 0 0 2px rgba(255, 225, 77, 0.55);
-    filter: saturate(1.8) contrast(1.25);
-  }
+  0%, 100% { background-color: transparent; }
+  18%, 78% { background-color: rgba(255, 255, 255, 0.07); }
 }
 
-.results-crt-vignette {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at center, transparent 48%, rgba(4, 10, 28, 0.62) 100%);
-}
-
-.results-crt-label {
-  position: absolute;
-  left: 24px;
-  bottom: 16px;
-  padding: 5px 12px;
-  background: #0c234a;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  color: #ffffff;
-  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.35);
-}
-
-.results-crt-label::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 7px;
-  border-radius: 999px;
-  background: #ff2e8c;
-  box-shadow: 0 0 8px #ff2e8c;
-  animation: results-cursor 1.1s steps(1) infinite;
-}
-
-@keyframes results-cursor {
-  0%, 45% { opacity: 1; }
-  50%, 100% { opacity: 0.25; }
-}
-
-/* ===================================================
-   THE JACKBOX SURVEY SCRAMBLE ART DIRECTION
-   =================================================== */
-
-/* Floating Confetti Field */
-.ss-confetti-field {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
-  overflow: hidden;
-}
-
-.ss-confetti-particle {
-  position: absolute;
-  background: #ffe14d;
-  border-radius: 2px;
-  box-shadow: 0 0 10px rgba(255, 225, 77, 0.45);
-  animation: ss-confetti-drift 5.5s ease-in-out infinite alternate;
-}
-
-@keyframes ss-confetti-drift {
-  0% { transform: translateY(0) rotate(0deg); opacity: 0.7; }
-  50% { transform: translateY(-12px) rotate(8deg); opacity: 0.95; }
-  100% { transform: translateY(6px) rotate(-6deg); opacity: 0.75; }
-}
-
-/* Header Brand in Top Left (Survey Scramble Logo Style) */
-.ss-header-brand {
-  position: absolute;
-  top: 56px;
-  left: 28px;
-  z-index: 4;
-  display: flex;
-  flex-direction: column;
-  pointer-events: none;
-}
-
-.ss-brand-titles {
-  display: flex;
-  flex-direction: column;
-  line-height: 0.95;
-}
-
-.ss-brand-micro {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.16em;
-  color: #ffe14d;
-  text-transform: uppercase;
-}
-
-.ss-brand-main {
-  font-size: 22px;
-  font-weight: 900;
-  font-style: italic;
-  letter-spacing: 0.05em;
-  color: #00f5b8;
-  text-shadow: 0 0 16px rgba(0, 245, 184, 0.55);
-}
-
-.ss-brand-motto {
-  margin: 5px 0 0 0;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.65);
-  max-width: 320px;
-  line-height: 1.25;
-}
-
-/* LEFT COLUMN: SURVEY SCRAMBLE HERO VAULT STAGE */
-.ss-hero-card {
-  background: rgba(6, 20, 34, 0.88);
-  backdrop-filter: blur(18px);
-  border: 3px solid #00f5b8;
-  box-shadow: 0 0 28px rgba(0, 245, 184, 0.35), inset 0 0 20px rgba(0, 245, 184, 0.06);
-  border-radius: 24px;
-  padding: 12px 14px 10px;
-}
-
-.ss-topic-pill {
-  display: inline-block;
-  padding: 3px 14px;
-  background: #ff2e8c;
-  color: #ffffff;
-  border: 2px solid #00f5b8;
-  border-radius: 9999px;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  box-shadow: 0 0 12px rgba(255, 46, 140, 0.5);
-}
-
-.ss-question-text {
-  margin: 8px 0 0 0;
-  color: #ffffff;
-  font-size: clamp(1.08rem, 1.7vw, 1.48rem);
-  font-weight: 900;
-  line-height: 1.25;
-  text-align: center;
-  text-wrap: balance;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
-}
-
-.ss-answer-pill {
-  display: inline-block;
-  padding: 3px 16px;
-  background: #04101d;
-  color: #00f5b8;
-  border: 2px solid #00f5b8;
-  border-radius: 8px;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  box-shadow: 0 0 10px rgba(0, 245, 184, 0.35);
-  margin-bottom: 6px;
-}
-
-.ss-center-medallion {
-  width: 124px;
-  height: 124px;
-  border-radius: 9999px;
-  background: #04101d;
-  border: 4px solid #00f5b8;
-  box-shadow: 0 0 24px rgba(0, 245, 184, 0.45), inset 0 0 16px rgba(0, 245, 184, 0.15);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.25s cubic-bezier(0.22, 1.35, 0.36, 1), border-color 0.25s ease;
-}
-
-.ss-center-medallion.is-slammed {
-  border-color: #ffe14d;
-  box-shadow: 0 0 30px rgba(255, 225, 77, 0.65), inset 0 0 20px rgba(255, 225, 77, 0.2);
-  animation: ss-slam-pop 0.45s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
-}
-
-.ss-medallion-digits {
-  font-size: clamp(2.6rem, 4vw, 3.4rem);
-  font-weight: 900;
-  line-height: 1;
-  font-family: ui-monospace, monospace;
-  color: #ffe14d;
-  text-shadow: 0 0 16px rgba(255, 225, 77, 0.65);
-}
-
-.ss-center-medallion.is-climbing .ss-medallion-digits {
-  color: #ffffff;
-}
-
-.ss-medallion-pct {
-  font-size: 0.52em;
-  vertical-align: top;
-  margin-left: 1px;
-  color: #00f5b8;
-}
-
-.ss-medallion-sub {
-  font-size: 9px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-  color: #00f5b8;
-  text-transform: uppercase;
-  margin-top: 2px;
-}
-
-.ss-radial-tick {
-  position: absolute;
-  z-index: 4;
-  padding: 2px 7px;
-  background: #04101d;
-  border: 1.5px solid #00f5b8;
-  border-radius: 7px;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.04em;
-  color: #00f5b8;
-  box-shadow: 0 0 8px rgba(0, 245, 184, 0.35);
-  pointer-events: none;
-}
-
-.ss-radial-0 { top: -14px; left: 50%; transform: translateX(-50%); }
-.ss-radial-25 { right: -28px; top: 50%; transform: translateY(-50%); }
-.ss-radial-50 { bottom: -14px; left: 50%; transform: translateX(-50%); }
-.ss-radial-75 { left: -28px; top: 50%; transform: translateY(-50%); }
-
-/* SURVEY SCRAMBLE HORIZONTAL PLAYER GUESS TRACK */
-.ss-track-dock {
-  border-top: 1.5px solid rgba(0, 245, 184, 0.2);
-  margin-top: 6px;
-}
-
-.ss-track-top-bar {
+/* ---------- Shared type ---------- */
+.rs-kicker {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  margin-bottom: 30px;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rs-dim);
 }
 
-.ss-track-top-flag {
-  font-size: 11.5px;
-  font-weight: 900;
-  letter-spacing: 0.12em;
-  color: #ffe14d;
-  text-shadow: 0 0 10px rgba(255, 225, 77, 0.6);
-  padding: 2px 10px;
-  background: rgba(255, 225, 77, 0.1);
-  border: 1px solid rgba(255, 225, 77, 0.35);
-  border-radius: 6px;
-}
-
-.ss-track-rail-container {
-  height: 128px;
-  margin: 0 10px;
-}
-
-.ss-rail-base {
-  position: relative;
-  height: 8px;
-  border-radius: 9999px;
-  background: rgba(0, 245, 184, 0.12);
-  border: 1.5px solid rgba(0, 245, 184, 0.35);
-  overflow: hidden;
-}
-
-.ss-rail-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: linear-gradient(90deg, #00f5b8, #ffe14d);
-  box-shadow: 0 0 12px #00f5b8;
-  border-radius: 9999px;
-  transition: width 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.ss-rail-nodes {
-  position: absolute;
-  top: 4px;
-  left: 0;
-  right: 0;
-  pointer-events: none;
-}
-
-.ss-rail-node {
-  position: absolute;
-  top: 0;
-  transform: translate(-50%, -50%);
+.rs-kicker-dot {
   width: 10px;
   height: 10px;
-  border-radius: 9999px;
-  background: #04101d;
-  border: 2px solid #00f5b8;
-  box-shadow: 0 0 6px #00f5b8;
+  border-radius: 999px;
 }
 
-.ss-rail-node i {
-  position: absolute;
-  top: 13px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-style: normal;
-  font-size: 9px;
+.rs-headline {
+  font-family: var(--rs-display);
   font-weight: 800;
-  color: rgba(0, 245, 184, 0.7);
-  font-family: monospace;
+  font-size: clamp(2rem, 3vw, 3rem);
+  line-height: 1;
+  color: var(--rs-white);
+  text-align: center;
 }
 
-.ss-goal-flag {
-  position: absolute;
-  top: -34px;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  z-index: 10;
+/* ---------- Slider hero ---------- */
+.rs-hero {
+  width: min(100%, 1180px);
+  padding-left: 1.5vw;
   pointer-events: none;
-  animation: ss-goal-pop 0.4s cubic-bezier(0.2, 1.4, 0.3, 1) both;
+  text-align: left;
 }
 
-@keyframes ss-goal-pop {
-  0% { transform: translateX(-50%) scale(0.3) translateY(12px); opacity: 0; }
-  100% { transform: translateX(-50%) scale(1) translateY(0); opacity: 1; }
-}
-
-.ss-goal-pin-pole {
-  width: 2px;
-  height: 14px;
-  background: #ffe14d;
-  box-shadow: 0 0 6px #ffe14d;
-}
-
-.ss-goal-banner {
-  padding: 2px 8px;
-  background: #ffe14d;
-  color: #04101d;
-  border: 1.5px solid #ffffff;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 900;
-  box-shadow: 0 0 14px rgba(255, 225, 77, 0.85);
-  white-space: nowrap;
-}
-
-.ss-track-pins-layer {
+.rs-question {
   position: relative;
-  width: 100%;
+  z-index: 1;
+  margin: 12px 0 0;
+  max-width: 26ch;
+  font-family: var(--rs-display);
+  font-weight: 700;
+  font-size: clamp(2rem, 2.9vw, 3.1rem);
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  color: var(--rs-white);
+  text-wrap: balance;
 }
 
-.ss-track-pin {
-  position: absolute;
-  top: 10px;
-  transform: translateX(-50%);
+.rs-stage {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  z-index: 8;
-  pointer-events: none;
-  animation: ss-pin-drop 0.4s cubic-bezier(0.22, 1.4, 0.36, 1) both;
+  gap: 2vw;
+  margin-top: 0.5vh;
 }
 
-.ss-track-pin.row-1 {
-  top: 68px;
+.rs-pie {
+  position: relative;
+  isolation: isolate;
+  flex-shrink: 0;
+  width: clamp(420px, 54vh, 600px);
+  aspect-ratio: 1;
+  margin-left: -4%;
 }
 
-.ss-pin-stem {
-  width: 2px;
-  height: 6px;
-  background: #00f5b8;
-  box-shadow: 0 0 4px #00f5b8;
+/* Ripples radiating from the chart — the screen's one background motif. */
+.rs-pie::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 50%;
+  width: 330%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle, transparent 0 68px, rgba(255, 255, 255, 0.075) 68px 70px);
+  -webkit-mask-image: radial-gradient(circle, #000 18%, transparent 68%);
+  mask-image: radial-gradient(circle, #000 18%, transparent 68%);
 }
 
-.ss-track-pin.row-1 .ss-pin-stem {
-  height: 64px;
-  margin-top: -58px;
-  background: #ffe14d;
-  box-shadow: 0 0 4px #ffe14d;
+.rs-pie.is-locked::before {
+  animation: rs-ripple 0.9s cubic-bezier(0.2, 0.8, 0.3, 1) both;
 }
 
-.ss-pin-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 9999px;
+@keyframes rs-ripple {
+  0% { transform: translate(-50%, -50%) scale(0.94); opacity: 1; }
+  35% { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+
+.rs-pie-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.rs-pie-base {
+  fill: var(--rs-disc);
+}
+
+.rs-pie-tick {
+  stroke: rgba(23, 15, 61, 0.45);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.rs-pie-wedge {
+  fill: var(--rs-accent);
+}
+
+.rs-pie-wedge-g {
+  transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.4);
+}
+
+.rs-pie-tip {
+  fill: var(--rs-white);
+}
+
+.rs-pie-stem {
+  stroke: rgba(255, 255, 255, 0.35);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.rs-pie-pin {
+  position: absolute;
+  z-index: 2;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  animation: rs-pin-pop 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  transition: opacity 0.3s ease;
+}
+
+.rs-pie-pin-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
   overflow: hidden;
-  border: 2px solid #00f5b8;
-  background: #04101d;
-  box-shadow: 0 0 10px rgba(0, 245, 184, 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
+  background: #4a3aa8;
+  box-shadow: 0 0 0 3px var(--rs-white), 0 6px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.4), box-shadow 0.3s ease;
 }
 
-.ss-track-pin.tier-perfect .ss-pin-avatar {
-  border-color: #ffe14d;
-  box-shadow: 0 0 14px rgba(255, 225, 77, 0.9);
+.rs-pie-pin.tier-perfect .rs-pie-pin-face {
+  box-shadow: 0 0 0 4px var(--rs-accent), 0 6px 14px rgba(0, 0, 0, 0.35);
 }
 
-.ss-pin-badge {
+.rs-pie-pin.tier-miss .rs-pie-pin-face {
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.45), 0 6px 14px rgba(0, 0, 0, 0.35);
+}
+
+.rs-pie.is-dense .rs-pie-pin-face { box-shadow: 0 0 0 2px var(--rs-white); }
+.rs-pie.is-dense .rs-pie-pin.tier-perfect .rs-pie-pin-face { box-shadow: 0 0 0 3px var(--rs-accent); }
+.rs-pie.is-dense .rs-pie-pin.tier-miss .rs-pie-pin-face { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45); }
+
+/* Spotlight: the featured player's mark grows and explains itself. */
+.rs-pie-pin.is-spot {
+  z-index: 5;
+}
+
+.rs-pie-pin.is-spot .rs-pie-pin-face {
+  transform: scale(1.55);
+  box-shadow: 0 0 0 4px var(--rs-white), 0 10px 26px rgba(0, 0, 0, 0.5);
+}
+
+.rs-pie-pin.is-dimmed {
+  opacity: 0.35;
+}
+
+.rs-pie-pin-tag {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 22px);
+  transform: translateX(-50%);
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin-top: 1px;
-}
-
-.ss-pin-guess {
-  background: #04101d;
-  color: #ffe14d;
-  border: 1.5px solid #ffe14d;
-  border-radius: 5px;
-  padding: 0 5px;
-  font-size: 10px;
-  font-weight: 900;
-  line-height: 1.2;
-  font-family: monospace;
-}
-
-.ss-pin-name {
-  font-size: 9.5px;
-  font-weight: 800;
-  color: #ffffff;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  max-width: 62px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 16px 9px;
+  border-radius: 12px;
+  background: var(--rs-white);
+  color: #1b1140;
   white-space: nowrap;
-  margin-top: 1px;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  animation: rs-tag-in 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.15s both;
 }
 
-@keyframes ss-pin-drop {
-  0% { opacity: 0; transform: translateX(-50%) scale(0.2); }
-  70% { opacity: 1; transform: translateX(-50%) scale(1.15); }
+.rs-pie-pin.is-upper .rs-pie-pin-tag {
+  top: auto;
+  bottom: calc(100% + 22px);
+}
+
+.rs-pie-pin-tag b {
+  font-family: var(--rs-num);
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.rs-pie-pin-tag i {
+  font-style: normal;
+  font-size: 22px;
+  font-weight: 800;
+  color: #db1a72;
+}
+
+@keyframes rs-tag-in {
+  0% { opacity: 0; transform: translateX(-50%) scale(0.7); }
   100% { opacity: 1; transform: translateX(-50%) scale(1); }
 }
 
-@keyframes ss-slam-pop {
-  0% { transform: scale(0.85); }
-  55% { transform: scale(1.14); }
+.rs-pie-spot-ray {
+  stroke: var(--rs-white);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: rs-draw 0.4s ease-out both;
+}
+
+.rs-pie-spot-arc {
+  fill: none;
+  stroke: var(--rs-white);
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: rs-draw 0.55s ease-out 0.35s both;
+}
+
+@keyframes rs-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes rs-pin-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+.rs-readout {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.rs-number {
+  display: flex;
+  align-items: flex-start;
+  font-family: var(--rs-num);
+  font-weight: 900;
+  font-size: clamp(6.5rem, 9.6vw, 10.5rem);
+  line-height: 0.9;
+  letter-spacing: -0.05em;
+  color: var(--rs-white);
+  font-variant-numeric: tabular-nums;
+  transform-origin: 0% 70%;
+  transition: color 0.2s ease;
+}
+
+.rs-number.is-locked {
+  color: var(--rs-accent);
+  animation: rs-lock 0.42s cubic-bezier(0.2, 0.9, 0.25, 1.3) both;
+}
+
+.rs-number-pct {
+  margin-top: 0.08em;
+  margin-left: 0.03em;
+  font-size: 0.42em;
+}
+
+@keyframes rs-lock {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.07); }
   100% { transform: scale(1); }
 }
 
-/* HIGHER/LOWER & ORDERING DARK GLASS CARDS */
-.ss-hl-header {
-  padding: 8px 26px;
-  background: rgba(6, 20, 34, 0.88);
-  border: 2.5px solid #00f5b8;
-  border-radius: 14px;
-  box-shadow: 0 0 20px rgba(0, 245, 184, 0.35);
+.rs-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 28px 0 0 0.4em;
+}
+
+.rs-stat dt {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rs-dim);
+}
+
+.rs-stat dd {
+  margin: 2px 0 0;
+  font-family: var(--rs-display);
+  font-weight: 800;
+  font-size: clamp(1.8rem, 2.4vw, 2.5rem);
+  line-height: 1.05;
+  color: var(--rs-white);
+  white-space: nowrap;
+}
+
+.rs-stat-dim {
+  margin-left: 0.2em;
+  color: var(--rs-accent);
+}
+
+.rs-fade-up-enter-active {
+  transition: opacity 0.35s ease 0.15s, transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1) 0.15s;
+}
+.rs-fade-up-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+/* ---------- Higher / lower + ordering (white cards read fine on the dark stage) ---------- */
+.rs-ribbon-row {
+  display: flex;
+  align-items: center;
+}
+.rs-ribbon-row.is-centered { justify-content: center; }
+.rs-ribbon {
+  font-family: var(--rs-display);
+  font-weight: 800;
+  font-size: clamp(2.2rem, 3.2vw, 3.4rem);
+  line-height: 1;
+  color: var(--rs-white);
 }
 
 .ss-hl-card {
-  background: rgba(6, 20, 34, 0.88);
-  backdrop-filter: blur(14px);
-  border: 2px solid rgba(0, 245, 184, 0.4);
-  border-radius: 20px;
-  box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
-  transition: all 0.35s ease;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 230px;
+  padding: 30px 32px 28px;
+  border-radius: 6px;
+  background: var(--rs-disc);
+  color: var(--rs-white);
+  text-align: left;
+  transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.3s ease;
 }
 
 .ss-hl-card.is-winner {
-  border-color: #00f5b8;
-  box-shadow: 0 0 30px rgba(0, 245, 184, 0.6), inset 0 0 18px rgba(0, 245, 184, 0.15);
-  transform: scale(1.03);
+  background: var(--rs-accent);
+  color: #ffffff;
+  transform: scale(1.04);
 }
 
 .ss-hl-card.is-loser {
-  opacity: 0.45;
-  filter: grayscale(0.5);
+  opacity: 0.5;
+  transform: scale(0.97);
 }
 
-.ss-order-header {
-  display: inline-block;
-  padding: 8px 24px;
-  background: rgba(6, 20, 34, 0.88);
-  color: #ffe14d;
-  border: 2.5px solid #ffe14d;
-  border-radius: 12px;
-  font-size: clamp(1.1rem, 1.8vw, 1.5rem);
+.ss-hl-card.is-placeholder {
+  background: var(--rs-faint);
+}
+
+.rs-hl-letter {
+  font-family: var(--rs-display);
+  font-weight: 800;
+  font-size: 22px;
+  opacity: 0.7;
+}
+
+.rs-hl-pct {
+  font-family: var(--rs-num);
   font-weight: 900;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  box-shadow: 0 0 22px rgba(255, 225, 77, 0.4);
+  font-size: clamp(3.4rem, 5.2vw, 5rem);
+  line-height: 0.9;
+}
+
+.rs-hl-text {
+  font-size: clamp(1.05rem, 1.4vw, 1.35rem);
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .ss-order-row {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 18px;
-  background: rgba(6, 22, 38, 0.88);
-  backdrop-filter: blur(12px);
-  border: 2px solid rgba(0, 245, 184, 0.35);
-  border-radius: 16px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-}
-
-.ss-order-row.is-top {
-  border-color: #ffe14d;
-  box-shadow: 0 0 24px rgba(255, 225, 77, 0.4);
+  gap: 20px;
+  padding: 14px 22px;
+  border-radius: 6px;
+  background: var(--rs-disc);
 }
 
 .ss-order-rank {
-  flex: none;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  border: 2px solid #00f5b8;
-  font-size: 18px;
+  flex-shrink: 0;
+  width: 44px;
+  font-family: var(--rs-display);
   font-weight: 900;
-  color: #04101d;
-  background: #00f5b8;
+  font-size: 40px;
+  line-height: 1;
+  color: var(--rs-dim);
 }
 
-.ss-order-rank.r-0 { background: #ffe14d; border-color: #ffe14d; color: #04101d; }
-.ss-order-rank.r-1 { background: #00f5b8; border-color: #00f5b8; color: #04101d; }
-.ss-order-rank.r-2 { background: #ff2e8c; border-color: #ff2e8c; color: #ffffff; }
+.ss-order-row.is-top {
+  background: var(--rs-accent);
+}
+.ss-order-row.is-top .ss-order-rank,
+.ss-order-row.is-top .rs-order-text,
+.ss-order-row.is-top .ss-order-pct {
+  color: #ffffff;
+}
+
+.rs-order-text {
+  flex: 1;
+  text-align: left;
+  color: var(--rs-white);
+  font-size: clamp(1rem, 1.3vw, 1.2rem);
+  font-weight: 700;
+  line-height: 1.3;
+}
 
 .ss-order-pct {
-  flex: none;
-  padding: 4px 12px;
-  border-radius: 8px;
-  background: #04101d;
-  border: 1.5px solid #ffe14d;
-  color: #ffe14d;
-  font-family: ui-monospace, monospace;
-  font-size: 20px;
+  flex-shrink: 0;
+  font-family: var(--rs-num);
   font-weight: 900;
+  font-size: clamp(1.6rem, 2vw, 2.1rem);
+  color: var(--rs-white);
 }
 
-/* RIGHT COLUMN: SURVEY SCRAMBLE STANDINGS CARDS */
-.ss-standings-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 14px;
-  background: rgba(6, 20, 36, 0.9);
-  backdrop-filter: blur(14px);
-  border: 2px solid #00f5b8;
+/* ---------- Results list (white cards) ---------- */
+.rs-row {
+  --navy: #1b1140;
+  filter: drop-shadow(0 5px 0 rgba(8, 4, 28, 0.75));
+}
+
+.rs-row-card {
+  position: relative;
+  isolation: isolate;
+  padding: 10px 18px 10px 14px;
+}
+
+.rs-row-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #ffffff;
+  clip-path: polygon(0.6% 3%, 99.4% 0, 100% 92%, 99% 100%, 0 97%);
+}
+
+/* Spotlight: one of the three best guessers gets a bigger card for a moment. */
+.rs-row {
+  transition: margin 0.35s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.rs-row-card {
+  transform-origin: 50% 50%;
+  transition: transform 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+}
+
+.rs-row.is-spotlight {
+  position: relative;
+  z-index: 3;
+  margin-block: 16px;
+}
+
+.rs-row.is-spotlight .rs-row-card {
+  transform: scale(1.13);
+}
+
+.rs-row.is-compact .rs-row-card {
+  padding: 6px 14px 6px 12px;
+}
+
+.rs-row.is-leader .rs-row-card::before {
+  background: var(--rs-accent);
+}
+
+.rs-row.is-score-slammed .rs-row-card {
+  animation: rs-row-bump 0.3s ease-out;
+}
+
+@keyframes rs-row-bump {
+  0% { transform: translateX(0); }
+  40% { transform: translateX(-6px); }
+  100% { transform: translateX(0); }
+}
+
+.rs-rank {
+  font-weight: 900;
+  color: var(--navy);
+  text-align: center;
+}
+
+.rs-row-avatar {
   border-radius: 12px;
-  box-shadow: 0 0 16px rgba(0, 245, 184, 0.3);
-}
-
-.ss-banner-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: #00f5b8;
-  box-shadow: 0 0 8px #00f5b8;
-  animation: ss-pulse-glow 1.4s ease-in-out infinite alternate;
-}
-
-@keyframes ss-pulse-glow {
-  0% { opacity: 0.6; transform: scale(0.9); }
-  100% { opacity: 1; transform: scale(1.1); }
-}
-
-.ss-standings-title {
-  color: #00f5b8;
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 0.14em;
-}
-
-.ss-standings-sub {
-  padding: 2px 8px;
-  background: #ff2e8c;
-  color: #ffffff;
-  border-radius: 6px;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-}
-
-.ss-player-card {
-  background: rgba(6, 22, 38, 0.85);
-  backdrop-filter: blur(14px);
-  border: 1.5px solid rgba(0, 245, 184, 0.35);
-  border-radius: 14px;
-  padding: 7px 12px 7px 10px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
-}
-
-.ss-player-card.is-leader {
-  border: 2px solid #ffe14d;
-  box-shadow: 0 0 20px rgba(255, 225, 77, 0.35), inset 0 0 14px rgba(255, 225, 77, 0.1);
-  background: rgba(14, 28, 48, 0.92);
-}
-
-.ss-player-card.is-score-slammed {
-  transform: scale(1.02);
-}
-
-.ss-rank-badge {
-  width: 28px;
-  height: 28px;
-  margin: 0 auto;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  border: 2px solid;
-  font-size: 13.5px;
-  font-weight: 900;
-}
-
-.ss-rank-badge.is-r1 { background: #ffe14d; color: #04101d; border-color: #ffffff; box-shadow: 0 0 10px rgba(255, 225, 77, 0.6); }
-.ss-rank-badge.is-r2 { background: #00f5b8; color: #04101d; border-color: #ffffff; box-shadow: 0 0 8px rgba(0, 245, 184, 0.5); }
-.ss-rank-badge.is-r3 { background: #ff2e8c; color: #ffffff; border-color: #ffffff; box-shadow: 0 0 8px rgba(255, 46, 140, 0.5); }
-.ss-rank-badge.is-rn { background: #04101d; color: #00f5b8; border-color: rgba(0, 245, 184, 0.4); }
-
-.ss-row-avatar {
-  border: 2px solid #00f5b8;
-  background: #04101d;
-}
-
-.ss-accuracy-pill {
-  display: inline-block;
-  padding: 1px 7px;
-  border-radius: 5px;
-  font-size: 10px;
-  line-height: 1.35;
-}
-
-.ss-accuracy-pill.is-great {
-  background: #10b981;
-  color: #ffffff;
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
-}
-
-.ss-accuracy-pill.is-good {
-  background: #00f5b8;
-  color: #04101d;
-  font-weight: 900;
-  box-shadow: 0 0 8px rgba(0, 245, 184, 0.5);
-}
-
-.ss-accuracy-pill.is-mid {
-  background: #f59e0b;
-  color: #04101d;
-}
-
-.ss-accuracy-pill.is-miss {
-  background: rgba(255, 255, 255, 0.15);
-  color: #cbd5e1;
-}
-
-.ss-accuracy-pill.is-none {
-  background: #fee2e2;
-  color: #b91c1c;
-}
-
-.ss-guess-chip {
-  padding: 3px 8px;
-  border-radius: 7px;
-  background: #04101d;
-  color: #00f5b8;
-  border: 1.5px solid #00f5b8;
-  font-size: 13px;
-}
-
-.ss-guess-chip.is-empty {
-  background: rgba(255, 255, 255, 0.05);
-  color: #64748b;
-  border-color: rgba(255, 255, 255, 0.15);
-}
-
-.ss-points-pop {
-  position: absolute;
-  top: -14px;
-  right: 0;
-  padding: 2px 7px;
-  border-radius: 6px;
-  border: 2px solid #04101d;
-  font-size: 12px;
-  font-weight: 900;
-  line-height: 1.2;
-  transform: rotate(-6deg);
-  box-shadow: 0 0 10px rgba(255, 225, 77, 0.8);
-  background: #ffe14d;
-  color: #04101d;
-}
-
-.ss-points-pop.is-jackpot {
-  background: #ffe14d;
-  color: #04101d;
-}
-
-.ss-points-pop.is-gain {
-  background: #00f5b8;
-  color: #04101d;
-}
-
-.ss-points-pop.is-zero {
-  background: rgba(255, 255, 255, 0.15);
-  color: #cbd5e1;
-}
-
-.ss-row-score {
-  color: #ffffff;
-  font-size: 19px;
-  letter-spacing: -0.02em;
-}
-
-.ss-row-score.is-slammed {
-  color: #ffe14d;
-  text-shadow: 0 0 12px rgba(255, 225, 77, 0.6);
-}
-
-/* BOTTOM CIRCUIT RAIL (Survey Scramble Detail) */
-.ss-bottom-circuit-bar {
-  position: absolute;
-  bottom: 12px;
-  left: 24px;
-  right: 24px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.ss-circuit-live {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 14px;
-  background: rgba(4, 16, 29, 0.85);
-  border: 1.5px solid #00f5b8;
-  border-radius: 9999px;
-  box-shadow: 0 0 12px rgba(0, 245, 184, 0.3);
-}
-
-.ss-circuit-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: #ff2e8c;
-  box-shadow: 0 0 8px #ff2e8c;
-  animation: results-cursor 1.1s steps(1) infinite;
-}
-
-.ss-circuit-live-text {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.12em;
-  color: #ffffff;
-}
-
-.ss-circuit-line-wrap {
-  flex: 1;
-  height: 24px;
-  margin: 0 20px;
   overflow: hidden;
-}
-
-.ss-circuit-line-svg {
-  width: 100%;
-  height: 100%;
-}
-
-.ss-circuit-room {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 5px 16px;
-  background: rgba(4, 16, 29, 0.85);
-  border: 1.5px solid #00f5b8;
-  border-radius: 9999px;
-  box-shadow: 0 0 14px rgba(0, 245, 184, 0.35);
+  align-items: center;
+  justify-content: center;
+  background: #efecfa;
 }
 
-.ss-room-sub {
-  font-size: 10px;
+.rs-name {
   font-weight: 800;
+  line-height: 1.15;
+  color: var(--navy);
+}
+
+.rs-verdict {
+  margin-top: 2px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+
+.rs-verdict.is-great { color: #db1a72; }
+.rs-verdict.is-good { color: #4338ca; }
+.rs-verdict.is-mid { color: #b45309; }
+.rs-verdict.is-miss,
+.rs-verdict.is-none { color: #8d89a6; }
+
+.rs-guess {
+  font-weight: 700;
+  color: rgba(27, 17, 64, 0.55);
+}
+
+.rs-guess.is-empty {
+  color: #b9b6cc;
+}
+
+.rs-score {
+  font-weight: 900;
+  color: var(--navy);
+  display: inline-block;
+}
+
+.rs-row.is-leader .rs-rank,
+.rs-row.is-leader .rs-name,
+.rs-row.is-leader .rs-score,
+.rs-row.is-leader .rs-verdict { color: #ffffff; }
+.rs-row.is-leader .rs-guess { color: rgba(255, 255, 255, 0.8); }
+.rs-row.is-leader .rs-row-avatar { background: rgba(255, 255, 255, 0.85); }
+
+.rs-score.is-slammed {
+  animation: rs-score-pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+}
+
+@keyframes rs-score-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+
+.rs-points {
+  position: absolute;
+  right: -6px;
+  top: -18px;
+  z-index: 30;
+  padding: 3px 10px 4px;
+  font-size: 14px;
+  font-weight: 900;
+  clip-path: polygon(4% 0, 100% 6%, 96% 100%, 0 94%);
+}
+
+.rs-points.is-gain { background: #4338ca; color: #ffffff; }
+.rs-points.is-jackpot { background: var(--navy); color: #ffffff; }
+.rs-points.is-zero { background: #cfcce0; color: var(--navy); }
+
+/* ---------- Survey (host): white card, same family as lobby cards ---------- */
+.survey-host {
+  padding-top: 3.5rem;
+}
+
+.survey-host-kicker {
+  font-size: 14px;
+  font-weight: 700;
   letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: rgba(255, 255, 255, 0.7);
 }
 
-.ss-room-val {
-  font-size: 18px;
-  font-weight: 900;
-  letter-spacing: 0.08em;
-  color: #00f5b8;
-  text-shadow: 0 0 10px rgba(0, 245, 184, 0.7);
+.survey-host-title {
+  margin: 10px 0 12px;
+  font-size: clamp(2rem, 3.4vw, 3.4rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+  text-wrap: balance;
+}
+
+.survey-host-lead {
+  max-width: 34rem;
+  margin: 0 auto 28px;
+  font-size: clamp(1rem, 1.2vw, 1.2rem);
+  font-weight: 500;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.survey-host-card {
+  margin-bottom: 28px;
+  padding: 26px 30px 24px;
+  border-radius: 24px;
+  background: #ffffff;
+  color: #0c234a;
+  box-shadow: 0 18px 40px rgba(8, 21, 48, 0.35);
+  text-align: left;
+}
+
+.survey-host-count {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.survey-host-count-num {
+  font-family: 'Unbounded', 'Rubik', sans-serif;
+  font-size: 44px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.survey-host-count-num i {
+  font-style: normal;
+  color: rgba(12, 35, 74, 0.35);
+}
+
+.survey-host-count-label {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(12, 35, 74, 0.55);
+}
+
+.survey-host-bar {
+  height: 12px;
+  margin: 14px 0 22px;
+  border-radius: 999px;
+  background: #e6eaf2;
+  overflow: hidden;
+}
+
+.survey-host-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #ff2e8c;
+  transition: width 0.5s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.survey-host-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 12px 8px;
+  max-height: 17rem;
+  overflow-y: auto;
+}
+
+.survey-host-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  opacity: 0.45;
+  transition: opacity 0.3s ease;
+}
+
+.survey-host-chip.is-ready {
+  opacity: 1;
+}
+
+.survey-host-avatar {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: #eef2f8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.survey-host-check {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #10b981;
+  border: 2px solid #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.survey-host-check svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.survey-host-name {
+  width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  color: #0c234a;
 }
 
 /* Ensure no unwanted browser vertical scrollbar tracks on results screen / host display */
@@ -8911,64 +8581,6 @@ body:has(.results-edge-list) {
     0 12px 0 #120326,
     0 18px 30px rgba(0, 0, 0, 0.95);
   filter: drop-shadow(0 0 30px rgba(250, 204, 21, 0.4));
-}
-
-.radial-reveal-stage {
-  width: clamp(210px, 30vh, 258px);
-  height: clamp(210px, 30vh, 258px);
-  margin: 6px auto;
-}
-
-.radial-sector-fill {
-  position: absolute;
-  inset: 14.5%;
-  border-radius: 9999px;
-  pointer-events: none;
-  opacity: 0.85;
-}
-
-.radial-ring-svg {
-  position: relative;
-  z-index: 2;
-  filter: drop-shadow(0 0 16px rgba(0, 245, 184, 0.35));
-}
-
-.radial-reveal-stage.is-slammed .radial-ring-svg {
-  filter: drop-shadow(0 0 24px rgba(255, 225, 77, 0.65));
-}
-
-.radial-center-core {
-  position: absolute;
-  inset: 26%;
-  z-index: 6;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.percentage-shockwave-radial {
-  position: absolute;
-  inset: -6px;
-  border-radius: 9999px;
-  border: 5px solid #00f5b8;
-  box-shadow: 0 0 30px #00f5b8, inset 0 0 20px #00f5b8;
-  pointer-events: none;
-  z-index: 7;
-  animation: shockwave-burst 0.8s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
-}
-
-@keyframes radial-slam-pop {
-  0% { transform: scale(0.84); }
-  55% { transform: scale(1.16); }
-  100% { transform: scale(1); }
-}
-
-@keyframes guess-pin-pop {
-  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.2); }
-  70% { opacity: 1; transform: translate(-50%, -50%) scale(1.15); }
-  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
 .percentage-shockwave {
