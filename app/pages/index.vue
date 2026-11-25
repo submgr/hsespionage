@@ -3,18 +3,28 @@ import type { GameState, Player, Question, RoundType, QuestionPair, QuestionTrip
 import { bindDebugRuntime } from '~/debug/registry';
 import { topicColor as topicColorFor, topicTextColor as topicTextColorFor } from '~/utils/topicColors';
 import { createMockGame } from '~/debug/mockGame';
-import type { ApplySceneOptions, DebugScene } from '~/debug/types';
+import type { ApplySceneOptions, DebugRoundType, DebugScene } from '~/debug/types';
 import type { AvatarSelection } from '~/utils/avatar';
 import { decodeAvatarSelection, emptySelection, encodeAvatarSelection, selectionFromPreset } from '~/utils/avatar';
 import { gameHasQuestion, useGameFlow } from '~/composables/useGameFlow';
 import HostLobby from '~/components/host/HostLobby.vue';
 import ResearchSurveyCard, { type SurveyAnswers } from '~/components/player/ResearchSurveyCard.vue';
 import JackboxScoreBoard from '~/components/game/JackboxScoreBoard.vue';
-import HostStudioTransition from '~/components/game/HostStudioTransition.vue';
 import HostOpeningReel from '~/components/game/HostOpeningReel.vue';
 import HostTopicWheel from '~/components/game/HostTopicWheel.vue';
 import HostQuestionBoard from '~/components/game/HostQuestionBoard.vue';
+import HomeLanding from '~/components/landing/HomeLanding.vue';
+import HostRoundIntro from '~/components/host/HostRoundIntro.vue';
+import HostSurveyProgress from '~/components/host/HostSurveyProgress.vue';
+import HostTopBar from '~/components/host/HostTopBar.vue';
+import HostRoundResults from '~/components/host/HostRoundResults.vue';
+import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
+import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
+import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
 import ScrollingName from '~/components/player/ScrollingName.vue';
+import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
+import PlayerWaitSheet from '~/components/player/PlayerWaitSheet.vue';
+import PlayerTopicTicker from '~/components/player/PlayerTopicTicker.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
 import { voicePoolAsync } from '~/utils/voiceCues';
 import {
@@ -206,11 +216,10 @@ const discardSavedSession = () => {
   isReconnecting.value = false;
 };
 
-const nameInputRef = ref<HTMLInputElement | null>(null);
-const roomInputRef = ref<HTMLInputElement | null>(null);
+const landingRef = ref<{ focusRoom: () => void } | null>(null);
 
 const focusRoomInput = () => {
-  roomInputRef.value?.focus();
+  landingRef.value?.focusRoom();
 };
 
 const dismissStaleSession = (message?: string) => {
@@ -364,8 +373,7 @@ const topicWheelFrozen = ref(false);
 const topicWheelSpinKey = ref(0);
 const wheelHoldsMusic = ref(false);
 
-const TOPIC_WHEEL_SPIN_MS = 5300;
-const TOPIC_WHEEL_HOLD_MS = 3800;
+// Wheel timeline (intro → spin → hold) lives in utils/topicWheel so host, phones and the wheel agree.
 const TOPIC_WHEEL_FADE_MS = 1100;
 const TOPIC_WHEEL_VOLUME = 0.56;
 
@@ -499,16 +507,16 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
     topicWheelTimers.push(id);
   };
 
-  schedule(TOPIC_WHEEL_SPIN_MS, () => {
+  schedule(TOPIC_WHEEL_LOCK_AT_MS, () => {
     categoryText.value = target;
   });
 
-  const fadeStartMs = TOPIC_WHEEL_SPIN_MS + Math.max(0, TOPIC_WHEEL_HOLD_MS - TOPIC_WHEEL_FADE_MS);
+  const fadeStartMs = TOPIC_WHEEL_TOTAL_MS - TOPIC_WHEEL_FADE_MS;
   schedule(fadeStartMs, () => {
     fadeTopicWheelAudio(TOPIC_WHEEL_FADE_MS);
   });
 
-  schedule(TOPIC_WHEEL_SPIN_MS + TOPIC_WHEEL_HOLD_MS, () => {
+  schedule(TOPIC_WHEEL_TOTAL_MS, () => {
     stopTopicWheel(true);
     resolve();
   });
@@ -1448,25 +1456,6 @@ let revealDropAudio: HTMLAudioElement | null = null;
 const isPercentageSlammed = ref(false);
 const bgGlitchOn = ref(false);
 let bgGlitchTimer = 0;
-const BG_TILE_COLS = 12;
-const BG_TILE_ROWS = 7;
-const bgTiles = Array.from({ length: BG_TILE_COLS * BG_TILE_ROWS }, (_, i) => {
-  const c = i % BG_TILE_COLS;
-  const r = Math.floor(i / BG_TILE_COLS);
-  const n = (c * 5 + r * 3) % 11;
-  const kind = n === 0 || n === 4 ? 'dim' : n === 2 || n === 7 ? 'shift' : 'seam';
-  return {
-    i,
-    kind,
-    style: {
-      '--c': String(c),
-      '--r': String(r),
-      '--dx': c % 2 === 0 ? '92px' : '-74px',
-      '--dy': r % 2 === 0 ? '-54px' : '68px',
-      animationDelay: `${((c + r * 2) % 14) * 48}ms`,
-    },
-  };
-});
 const triggerBgGlitch = async () => {
   window.clearTimeout(bgGlitchTimer);
   bgGlitchOn.value = false;
@@ -1490,63 +1479,13 @@ const displayScores = ref<Record<string, number>>({});
 const activePointsBadge = ref<Record<string, boolean>>({});
 const scoreSlammed = ref<Record<string, boolean>>({});
 
-const getDisplayScore = (playerId: string) => {
-  if (displayScores.value[playerId] !== undefined) {
-    return displayScores.value[playerId];
-  }
-  return game.value?.players?.find((p: Player) => p.id === playerId)?.score ?? 0;
-};
-const resultsListScrollEl = ref<HTMLElement | null>(null);
+type ResultsViewHandle = { listEl: HTMLElement | null };
+const resultsViewRef = ref<ResultsViewHandle | null>(null);
+const resultsListScrollEl = computed(() => resultsViewRef.value?.listEl ?? null);
 const timer = ref(30);
 
 // Results list order: whoever guessed this question best comes first.
-const resultsRankedPlayers = computed(() => {
-  const g = game.value;
-  if (!g?.players) return [];
-  const target = g.currentQuestion?.correctPercentage;
-  const miss = (p: Player) => {
-    const v = g.answers?.[p.id];
-    if (g.currentRoundType !== 'slider' || typeof target !== 'number') return 0;
-    return typeof v === 'number' && Number.isFinite(v) ? Math.abs(v - target) : Number.POSITIVE_INFINITY;
-  };
-  return [...g.players].sort((a, b) =>
-    miss(a) - miss(b)
-    || getScoreDiff(b.id) - getScoreDiff(a.id)
-    || b.score - a.score,
-  );
-});
-
-const resultsBoard = computed(() => {
-  const n = game.value?.players?.length ?? 0;
-  if (n <= 6) {
-    return {
-      rowGap: 'gap-2.5 sm:gap-3',
-      columns: '2.2rem 3.25rem minmax(0,1fr) auto auto',
-      rank: 'text-base sm:text-lg',
-      avatar: 'w-12 h-12 sm:w-13 sm:h-13',
-      avatarSize: 48,
-      name: 'text-lg sm:text-xl',
-      meta: 'text-[10px] sm:text-[11px]',
-      answer: 'text-sm sm:text-base',
-      score: 'text-2xl sm:text-3xl',
-      showMeta: true,
-    };
-  }
-  // When n > 6 (including 10, 16, 21, 32 players):
-  // 10 players visible at a time with generous, crisp readability!
-  return {
-    rowGap: 'gap-1.5',
-    columns: '1.85rem 2.75rem minmax(0,1fr) auto auto',
-    rank: 'text-sm',
-    avatar: 'w-9 h-9 sm:w-10 sm:h-10',
-    avatarSize: 38,
-    name: 'text-sm sm:text-base',
-    meta: 'text-[10px]',
-    answer: 'text-xs sm:text-sm',
-    score: 'text-lg sm:text-xl',
-    showMeta: true,
-  };
-});
+const resultsRankedPlayers = computed(() => rankPlayersForResults(game.value));
 
 // Legacy refs for compatibility (will remove later)
 const showQuestion = computed(() =>
@@ -1569,11 +1508,6 @@ const waitingPlayers = computed(() => {
 });
 
 // Research survey state
-const surveyCompletedCount = computed(() => {
-  if (!game.value?.surveyReady) return 0;
-  return Object.values(game.value.surveyReady).filter(Boolean).length;
-});
-
 const isCurrentPlayerSurveyReady = computed(() => {
   if (!game.value?.surveyReady) return false;
   return !!game.value.surveyReady[currentPlayerId.value];
@@ -1800,12 +1734,6 @@ let tvOffToken = 0;
 let hostTvOffDone: Promise<void> | null = null;
 let tvOffTimers: number[] = [];
 
-// 3D Studio Surveillance Transition state (Jackbox style camera pull-back & screen switch)
-const studioTransitionActive = ref(false);
-const studioTransitionMode = ref<'question_to_results' | 'results_to_question'>('question_to_results');
-let studioSwapCallback: (() => void) | null = null;
-let studioIgniteCallback: (() => void) | null = null;
-
 function clearTvOffTimers() {
   tvOffToken += 1;
   tvOffTimers.forEach((id) => window.clearTimeout(id));
@@ -1820,8 +1748,7 @@ function beginQuestionTimeOut(onBlack: () => void) {
     return;
   }
   if (
-    studioTransitionActive.value
-    || hostTvPhase.value === 'freeze'
+    hostTvPhase.value === 'freeze'
     || hostTvPhase.value === 'collapse'
     || hostTvPhase.value === 'black'
   ) {
@@ -1910,22 +1837,6 @@ function beginQuestionTimeOut(onBlack: () => void) {
 let resultsTearTween: gsap.core.Timeline | null = null;
 const resultsScreenFalling = ref(false);
 
-function startStudioNextQuestion(onSwap: () => void) {
-  clearTvOffTimers();
-  const token = tvOffToken;
-  studioTransitionMode.value = 'results_to_question';
-  studioTransitionActive.value = true;
-
-  studioSwapCallback = () => {
-    if (token !== tvOffToken) return;
-    try {
-      onSwap();
-    } catch (err) {
-      console.error('[next-question] failed to enter question', err);
-    }
-  };
-}
-
 function playResultsScreenFall(onLanded: () => void) {
   const tilt = document.querySelector('.results-screen-tilt');
   if (!tilt) {
@@ -1960,46 +1871,43 @@ function playResultsScreenFall(onLanded: () => void) {
     });
 }
 
+/**
+ * Results → next question: the results screen drops off the bottom, and the topic wheel
+ * (question_intro) takes over from the black underneath. If the server sends another update
+ * while the screen is falling, the newest one is applied when it lands.
+ */
+let pendingNextQuestionSwap: (() => void) | null = null;
+/** Phones: next-question update waiting out RESULTS_FALL_MS (see the update-game handler). */
+let playerNextQuestionTimer: number | null = null;
+
 function beginNextQuestionTransition(onSwap: () => void) {
   if (!isHostMode.value) {
     onSwap();
     return;
   }
-  if (studioTransitionActive.value) {
+  if (resultsTearTween) {
+    pendingNextQuestionSwap = onSwap;
+    return;
+  }
+  clearTvOffTimers();
+  if (!document.querySelector('.results-screen-tilt')) {
+    resultsScreenFalling.value = false;
     onSwap();
     return;
   }
-  if (resultsTearTween) return;
-  if (!document.querySelector('.results-screen-tilt')) {
-    resultsScreenFalling.value = false;
-    startStudioNextQuestion(onSwap);
-    return;
-  }
-  playResultsScreenFall(() => startStudioNextQuestion(onSwap));
-}
-
-function onStudioTransitionSwapped() {
-  if (studioSwapCallback) {
-    const cb = studioSwapCallback;
-    studioSwapCallback = null;
-    cb();
-  }
-}
-
-function onStudioTransitionIgnited() {
-  if (studioIgniteCallback) {
-    const cb = studioIgniteCallback;
-    studioIgniteCallback = null;
-    cb();
-  }
-}
-
-function onStudioTransitionCompleted() {
-  studioTransitionActive.value = false;
-  resultsScreenFalling.value = false;
-  hostTvPhase.value = 'idle';
-  studioSwapCallback = null;
-  studioIgniteCallback = null;
+  pendingNextQuestionSwap = onSwap;
+  playResultsScreenFall(() => {
+    const swap = pendingNextQuestionSwap;
+    pendingNextQuestionSwap = null;
+    try {
+      swap?.();
+    } catch (err) {
+      console.error('[next-question] failed to enter question', err);
+    }
+    // Leaving `results` clears the black under-layer (see the currentScene watcher);
+    // if the swap didn't change scene (stale update), clear it here.
+    if (currentScene.value === 'results') resultsScreenFalling.value = false;
+  });
 }
 
 let playerJoinAudio: HTMLAudioElement | null = null;
@@ -2793,143 +2701,12 @@ const questionTimerTotal = computed(() => {
 
 // Current round info
 const currentRoundInfo = computed(() => {
-  if (!game.value) return ROUND_INFO[0];
-  return ROUND_INFO[game.value.currentRound ?? 0] ?? ROUND_INFO[0];
+  if (!game.value) return ROUND_INFO[0]!;
+  return ROUND_INFO[game.value.currentRound ?? 0] ?? ROUND_INFO[0]!;
 });
 
-const currentRoundTheme = computed(() => {
-  const roundIdx = game.value?.currentRound ?? 0;
-  switch (roundIdx) {
-    case 0:
-      return {
-        numberLabel: 'РАУНД 1',
-        subtitle: 'РАЗМИНКА И ИНТУИЦИЯ',
-        gradient: 'from-emerald-400 via-teal-300 to-cyan-400',
-        titleColor: '#34d399',
-        accentColor: '#10b981',
-        shadowColor: '#064e3b',
-        glowColor: 'rgba(16, 185, 129, 0.7)',
-        icon: '🎯',
-        typeLabel: 'ОЦЕНКА ПРОЦЕНТА',
-      };
-    case 1:
-      return {
-        numberLabel: 'РАУНД 2',
-        subtitle: 'БИТВА ФАКТОВ',
-        gradient: 'from-amber-300 via-yellow-300 to-orange-400',
-        titleColor: '#fbbf24',
-        accentColor: '#f59e0b',
-        shadowColor: '#78350f',
-        glowColor: 'rgba(245, 158, 11, 0.7)',
-        icon: '⚖️',
-        typeLabel: 'СРАВНЕНИЕ ВЫБОРОК',
-      };
-    case 2:
-    default:
-      return {
-        numberLabel: 'ФИНАЛ',
-        subtitle: 'РЕШАЮЩАЯ СХВАТКА',
-        gradient: 'from-rose-400 via-pink-400 to-red-500',
-        titleColor: '#f43f5e',
-        accentColor: '#e11d48',
-        shadowColor: '#881337',
-        glowColor: 'rgba(244, 63, 94, 0.8)',
-        icon: '💥',
-        typeLabel: 'РАССТАНОВКА ПО ПОРЯДКУ',
-      };
-  }
-});
+const currentRoundTheme = computed(() => roundTheme(game.value?.currentRound ?? 0));
 
-// Presentation facts to reinforce host voiceover during round intro (minimalist, 1-glance reading)
-interface RoundIntroFact {
-  tag: string;
-  badge: string;
-  headline: string;
-  icon: string;
-  visualType: 'survey' | 'device' | 'slider' | 'counter' | 'scoring' | 'ab' | 'duel' | 'order' | 'crown';
-}
-
-const ROUND_FACTS: RoundIntroFact[][] = [
-  // Round 0: slider (Разведка боем)
-  [
-    {
-      tag: 'ОПРОС ВШЭ',
-      badge: 'СТУДЕНТЫ',
-      headline: 'Мы спросили студентов Вышки об их учёбе и жизни',
-      icon: '🎓',
-      visualType: 'survey',
-    },
-    {
-      tag: 'НА ЭКРАН',
-      badge: 'ТЕЛЕФОН',
-      headline: 'Те же самые вопросы придут прямо на ваши телефоны',
-      icon: '📲',
-      visualType: 'device',
-    },
-    {
-      tag: 'СЛАЙДЕР',
-      badge: '0–100%',
-      headline: 'Двигай слайдер — угадай, какой % студентов ответил так',
-      icon: '🎚️',
-      visualType: 'slider',
-    },
-    {
-      tag: 'ТОЧНОСТЬ',
-      badge: 'ОЧКИ',
-      headline: 'Чем ближе к правде — тем больше очков за знание Вышки',
-      icon: '⭐',
-      visualType: 'scoring',
-    },
-  ],
-  // Round 1: higher_lower (Больше или Меньше?)
-  [
-    {
-      tag: 'ЦЕЛЬ',
-      badge: 'ДУЭЛЬ',
-      headline: 'Где процент выше: в варианте А или Б?',
-      icon: '⚖️',
-      visualType: 'ab',
-    },
-    {
-      tag: 'ФОРМАТ',
-      badge: '2 ДУЭЛИ',
-      headline: 'Всего 2 вопроса — удвоенный риск!',
-      icon: '🔥',
-      visualType: 'duel',
-    },
-    {
-      tag: 'СТАВКИ',
-      badge: 'ДВОЙНОЙ КУШ',
-      headline: 'Очки только за победу в дуэли',
-      icon: '⚡',
-      visualType: 'scoring',
-    },
-  ],
-  // Round 2: ordering (Тройная угроза / Финал)
-  [
-    {
-      tag: 'ФИНАЛ',
-      badge: 'СОРТИРОВКА',
-      headline: 'Расставьте 3 факта по убыванию процента',
-      icon: '🪜',
-      visualType: 'order',
-    },
-    {
-      tag: 'ОДИН ШАНС',
-      badge: '1 ВОПРОС',
-      headline: 'Всего 1 вопрос определит победителя!',
-      icon: '👑',
-      visualType: 'crown',
-    },
-    {
-      tag: 'СУПЕР-КУШ',
-      badge: 'МАКСИМУМ',
-      headline: 'Куш за каждую точную позицию',
-      icon: '🏆',
-      visualType: 'scoring',
-    },
-  ],
-];
 
 // Exact beat timestamps (ms from round_intro start) synced to the 48.56s Round 1 narrator + BG music track:
 // 0–8.8s title, 8.8–16.4s survey, 16.4–30.2s device, 30.2–38.6s slider, 38.6–48.6s scoring.
@@ -2942,7 +2719,7 @@ let roundSlideCueTimers: number[] = [];
 
 const currentRoundFactsList = computed(() => {
   const roundIdx = game.value?.currentRound ?? 0;
-  return ROUND_FACTS[roundIdx] ?? ROUND_FACTS[0];
+  return ROUND_FACTS[roundIdx] ?? ROUND_FACTS[0]!;
 });
 
 const activeFact = computed(() => {
@@ -3020,11 +2797,9 @@ watch(
 watch(currentScene, (newScene) => {
   if (newScene !== 'results') {
     stopRevealDropAudio();
-    if (!studioTransitionActive.value) {
-      resultsTearTween?.kill();
-      resultsTearTween = null;
-      resultsScreenFalling.value = false;
-    }
+    resultsTearTween?.kill();
+    resultsTearTween = null;
+    resultsScreenFalling.value = false;
   } else if (!resultsTearTween) {
     resultsScreenFalling.value = false;
   }
@@ -3081,7 +2856,12 @@ onMounted(() => {
     if (typeof route.query.scene === 'string') {
       nextTick(() => {
         setDebugHostView(route.query.host !== '0');
-        applyDebugScene(route.query.scene as DebugScene, { isHost: route.query.host !== '0' });
+        const roundType = typeof route.query.round === 'string' ? route.query.round as DebugRoundType : undefined;
+        applyDebugScene(route.query.scene as DebugScene, {
+          isHost: route.query.host !== '0',
+          roundType,
+          play: route.query.play === '1',
+        });
         if (route.query.menu === '0') {
           debugOpen.value = false;
         }
@@ -3295,6 +3075,11 @@ onMounted(() => {
   socket.on('update-game', (updatedGame: GameState) => {
     if (previewActive.value) return;
     const prev = game.value;
+    // A newer state supersedes one still waiting out the results fall (it carries everything).
+    if (playerNextQuestionTimer !== null) {
+      window.clearTimeout(playerNextQuestionTimer);
+      playerNextQuestionTimer = null;
+    }
 
     const questionTimedOut =
       isHostMode.value &&
@@ -3324,6 +3109,25 @@ onMounted(() => {
       return;
     }
 
+    // Phones: hold the next question while the TV's results screen falls away, so the
+    // phone's topic ticker lands on the topic together with the host's wheel, not before it.
+    const playerNextQuestion =
+      !isHostMode.value &&
+      prev?.status === 'ROUND_RESULTS' &&
+      updatedGame.status === 'PLAYING';
+    if (playerNextQuestion) {
+      playerNextQuestionTimer = window.setTimeout(() => {
+        playerNextQuestionTimer = null;
+        if (previewActive.value) return;
+        applyGameUpdate(prev, updatedGame);
+      }, RESULTS_FALL_MS);
+      return;
+    }
+
+    applyGameUpdate(prev, updatedGame);
+  });
+
+  const applyGameUpdate = (prev: GameState | null, updatedGame: GameState) => {
     const oldPlayerCount = prev?.players.length || 0;
     const newPlayerCount = updatedGame.players.length;
     const oldAnswersCount = prev ? Object.keys(prev.answers).length : 0;
@@ -3362,7 +3166,7 @@ onMounted(() => {
     }
 
     flow.applyServerPhase(prev, updatedGame, canEnterQuestion);
-  });
+  };
 
   socket.on('timer-update', ({ timer: t }: { timer: number }) => {
     if (
@@ -3416,9 +3220,8 @@ watch(currentScene, (next, prev) => {
 // Cleanup socket listeners on unmount to prevent stacking when navigating between pages
 onUnmounted(() => {
   clearTvOffTimers();
-  studioTransitionActive.value = false;
-  studioSwapCallback = null;
-  studioIgniteCallback = null;
+  pendingNextQuestionSwap = null;
+  if (playerNextQuestionTimer !== null) window.clearTimeout(playerNextQuestionTimer);
   stopDebugQuestionTimer();
   stopTopicWheel(false);
   stopHostQuestionVideos();
@@ -3477,126 +3280,10 @@ const revealPlayersSequentially = async (totalPlayers: number, live: () => boole
   void revealPointsWave(live);
 };
 
-let activeDriftTimeline: gsap.core.Timeline | null = null;
-
-/**
- * Jackbox-style drift entrance animation for results stage cards:
- * Cards power-slide from off-screen left, heavily angled/banked,
- * skid across the center with tire inertia overshoot, counter-rebound,
- * and snap cleanly into their resting positions with elastic recoil.
- */
-const onResultsDriftEnter = (el: Element, done: () => void) => {
-  if (activeDriftTimeline) {
-    activeDriftTimeline.kill();
-    activeDriftTimeline = null;
-  }
-
-  // Audio: authentic whoosh and slide effect
+// Results cards slide in (animation lives in HostRoundResults); the sound lives here with the other sfx.
+const onResultsDrift = () => {
   playSfx('player_slide_in.mp3', 0.65);
   synthWhoosh(0.18);
-
-  const vaultCard = el.querySelector('.rs-hero') as HTMLElement | null;
-  const otherCards = el.querySelectorAll('.results-drift-card, .ss-hl-card, .ss-order-row');
-
-  let staged: Element[] = [];
-  const tl = gsap.timeline({
-    onComplete: () => {
-      // Clear inline transform/filter to let reactive layouts / hover stay crisp
-      if (staged.length) {
-        gsap.set(staged, { clearProps: 'transform,opacity,willChange' });
-      }
-      done();
-    },
-  });
-  activeDriftTimeline = tl;
-
-  if (vaultCard) {
-    // Staged build: headline rises, the chart spins up, then the number lands.
-    const head = vaultCard.querySelectorAll('.rs-kicker, .rs-question');
-    const pie = vaultCard.querySelector('.rs-pie');
-    const readout = vaultCard.querySelector('.rs-readout');
-    staged = [...head, pie, readout].filter(Boolean) as Element[];
-    gsap.set(staged, { willChange: 'transform, opacity' });
-    // The CRT power-on sweep is still covering the screen for ~0.5s when this fires; build after it clears.
-    const t0 = 0.5;
-
-    tl.fromTo(head, { y: 28, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: 'power3.out', stagger: 0.09 }, t0);
-    if (pie) {
-      tl.fromTo(
-        pie,
-        { scale: 0.55, rotation: -50, opacity: 0, transformOrigin: '50% 50%' },
-        { scale: 1, rotation: 0, opacity: 1, duration: 0.75, ease: 'back.out(1.5)' },
-        t0 + 0.2,
-      );
-    }
-    if (readout) {
-      tl.fromTo(readout, { x: 50, opacity: 0 }, { x: 0, opacity: 1, duration: 0.45, ease: 'power3.out' }, t0 + 0.55);
-    }
-  } else if (otherCards.length > 0) {
-    // For higher_lower pair cards or ordering cards
-    gsap.set(otherCards, {
-      transformOrigin: '50% 50%',
-      willChange: 'transform, opacity',
-    });
-    tl.fromTo(
-      otherCards,
-      {
-        x: -780,
-        y: 50,
-        rotation: -13,
-        scale: 0.88,
-        opacity: 0,
-      },
-      {
-        keyframes: [
-          { x: 30, y: -6, rotation: 3.5, scale: 1.02, opacity: 1, duration: 0.48, ease: 'power3.out' },
-          { x: -8, y: 2, rotation: -1.2, scale: 0.99, duration: 0.2, ease: 'power1.inOut' },
-          { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
-        ],
-        stagger: 0.12,
-      },
-      0
-    );
-  } else {
-    // Fallback on root el
-    gsap.set(el, {
-      transformOrigin: '50% 50%',
-      willChange: 'transform, opacity',
-    });
-    tl.fromTo(
-      el,
-      {
-        x: -850,
-        y: 60,
-        rotation: -14,
-        scale: 0.88,
-        opacity: 0,
-      },
-      {
-        keyframes: [
-          { x: 35, y: -8, rotation: 4.2, scale: 1.025, opacity: 1, duration: 0.5, ease: 'power3.out' },
-          { x: -10, y: 3, rotation: -1.4, scale: 0.99, duration: 0.2, ease: 'power1.inOut' },
-          { x: 0, y: 0, rotation: 0, scale: 1, duration: 0.1, ease: 'power1.out' },
-        ],
-      },
-      0
-    );
-  }
-};
-
-const onResultsDriftLeave = (el: Element, done: () => void) => {
-  if (activeDriftTimeline) {
-    activeDriftTimeline.kill();
-    activeDriftTimeline = null;
-  }
-  gsap.to(el, {
-    opacity: 0,
-    scale: 0.92,
-    y: 24,
-    duration: 0.24,
-    ease: 'power2.in',
-    onComplete: done,
-  });
 };
 
 // Picks the narrator reaction pool from how the room did on this question.
@@ -3828,146 +3515,6 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
 
 /** Drum_roll,_intrigue hits its cymbal crash finale at ~3.10s; the radial diagram completes right on impact. */
 const RADIAL_FILL_SEC = 3.1;
-
-// Results pie (round 1). Everything lives in a 760×760 viewBox; avatars sit on rings outside the disc.
-const PIE_VB = 760;
-const PIE_C = PIE_VB / 2;
-const PIE_R = 230;
-const PIE_EXPLODE = 22;
-const PIE_DENSE_THRESHOLD = 12;
-
-const pieAt = (pct: number, r: number) => {
-  const a = (pct / 100) * Math.PI * 2 - Math.PI / 2;
-  return { x: PIE_C + r * Math.cos(a), y: PIE_C + r * Math.sin(a) };
-};
-
-const PIE_TICKS = [25, 50, 75].map((pct) => {
-  const a = pieAt(pct, PIE_R - 14);
-  const b = pieAt(pct, PIE_R - 2);
-  return { pct, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
-});
-
-const pieGeometry = computed(() => {
-  const pct = Math.min(100, Math.max(0, radialArcPercent.value));
-  const end = pieAt(pct, PIE_R);
-  const start = pieAt(0, PIE_R);
-  const large = pct > 50 ? 1 : 0;
-  const wedge = pct >= 99.95
-    ? `M ${PIE_C} ${PIE_C - PIE_R} A ${PIE_R} ${PIE_R} 0 1 1 ${PIE_C - 0.01} ${PIE_C - PIE_R} Z`
-    : `M ${PIE_C} ${PIE_C} L ${start.x} ${start.y} A ${PIE_R} ${PIE_R} 0 ${large} 1 ${end.x} ${end.y} Z`;
-  // Slide the answer wedge out along its bisector once it locks.
-  const mid = ((pct / 2) / 100) * Math.PI * 2 - Math.PI / 2;
-  const explode = pct > 0 && pct < 99.95
-    ? { x: Math.cos(mid) * PIE_EXPLODE, y: Math.sin(mid) * PIE_EXPLODE }
-    : { x: 0, y: 0 };
-  return { pct, wedge, tip: end, explode };
-});
-
-const surveyTrackPins = computed(() => {
-  const g = game.value;
-  if (!g || g.currentRoundType !== 'slider') return [];
-  const pins: {
-    id: string;
-    name: string;
-    avatar?: Player['avatar'];
-    guess: number;
-    rankedIdx: number;
-    tier: 'perfect' | 'close' | 'miss';
-    ring: number;
-  }[] = [];
-
-  resultsRankedPlayers.value.forEach((p, rankedIdx) => {
-    const val = g.answers?.[p.id];
-    if (typeof val !== 'number' || !Number.isFinite(val)) return;
-    const guess = Math.min(100, Math.max(0, Math.round(val)));
-    const diff = getScoreDiff(p.id);
-    pins.push({
-      id: p.id,
-      name: p.name,
-      avatar: p.avatar,
-      guess,
-      rankedIdx,
-      tier: diff >= 1000 ? 'perfect' : diff >= 600 ? 'close' : 'miss',
-      ring: 0,
-    });
-  });
-  return pins.sort((a, b) => a.guess - b.guess);
-});
-
-const pieDense = computed(() => surveyTrackPins.value.length > PIE_DENSE_THRESHOLD);
-
-/** Avatars around the disc at their guess angle; neighbours that would overlap move to an outer ring. */
-const piePins = computed(() => {
-  const dense = pieDense.value;
-  const size = dense ? 44 : 60;
-  const base = PIE_R + PIE_EXPLODE + 14 + size / 2;
-  const step = size + 6;
-  const rings = 3;
-  const lastAngle: number[] = [];
-  return surveyTrackPins.value.map((pin) => {
-    const angle = (pin.guess / 100) * Math.PI * 2;
-    let ring = -1;
-    for (let k = 0; k < rings; k++) {
-      const r = base + k * step;
-      const need = (size + 4) / r;
-      if (lastAngle[k] === undefined || angle - lastAngle[k]! >= need) { ring = k; break; }
-    }
-    if (ring === -1) ring = lastAngle.indexOf(Math.min(...lastAngle));
-    lastAngle[ring] = angle;
-    const r = base + ring * step;
-    const at = pieAt(pin.guess, r);
-    const rim = pieAt(pin.guess, PIE_R + 4);
-    const stemEnd = pieAt(pin.guess, r - size / 2);
-    return {
-      ...pin,
-      ring,
-      leftPct: (at.x / PIE_VB) * 100,
-      topPct: (at.y / PIE_VB) * 100,
-      sizePct: (size / PIE_VB) * 100,
-      rim,
-      stemEnd,
-    };
-  });
-});
-
-/** Chart callout for the spotlighted player: an arc on the rim from their guess to the real answer. */
-const pieSpotlight = computed(() => {
-  const pin = piePins.value.find(p => p.id === spotlightId.value);
-  if (!pin) return null;
-  const target = percentTarget.value;
-  const delta = pin.guess - target;
-  const r = PIE_R + PIE_EXPLODE + 8;
-  const from = pieAt(pin.guess, r);
-  const to = pieAt(target, r);
-  const large = Math.abs(delta) > 50 ? 1 : 0;
-  return {
-    id: pin.id,
-    delta,
-    arc: delta === 0 ? '' : `M ${from.x} ${from.y} A ${r} ${r} 0 ${large} ${delta < 0 ? 1 : 0} ${to.x} ${to.y}`,
-    mark: pieAt(pin.guess, PIE_R),
-    center: pieAt(pin.guess, 0),
-  };
-});
-
-const sliderRoundStats = computed(() => {
-
-  const g = game.value;
-  if (!g || g.currentRoundType !== 'slider') return null;
-  const target = percentTarget.value;
-  const guesses = g.players
-    .map(p => ({ p, v: g.answers?.[p.id] }))
-    .filter((x): x is { p: Player; v: number } => typeof x.v === 'number' && Number.isFinite(x.v));
-  if (!guesses.length) return null;
-  const dist = (v: number) => Math.abs(Math.round(v) - target);
-  const best = Math.min(...guesses.map(x => dist(x.v)));
-  const closest = guesses.filter(x => dist(x.v) === best);
-  return {
-    closest: closest.slice(0, 2).map(x => x.p),
-    closestGuess: Math.round(closest[0]!.v),
-    exact: best === 0,
-    average: Math.round(guesses.reduce((sum, x) => sum + x.v, 0) / guesses.length),
-  };
-});
 
 const resultsTopic = computed(() => {
   const label = resolveQuestionTopicLabel(game.value);
@@ -4242,126 +3789,7 @@ const onPlayerQuestionBack = () => {
   }
 };
 
-const getScoreDiff = (playerId: string) => {
-    if (!game.value) return 0;
-    
-    // Use server-calculated scores (current score - previous score)
-    const currentScore = game.value.players.find((p: Player) => p.id === playerId)?.score || 0;
-    const previousScore = game.value.previousScores?.[playerId] || 0;
-    return currentScore - previousScore;
-};
-
-// Accuracy percentage (0-100) for the Guesspionage-style bar
-const getAccuracyPercent = (playerId: string) => {
-    if (!game.value) return 0;
-    const points = getScoreDiff(playerId);
-    const roundType = game.value.currentRoundType;
-    
-    if (roundType === 'slider') {
-      if (points >= 1200) return 100;
-      if (points >= 1000) return 95;
-      if (points >= 800) return 80;
-      if (points >= 600) return 65;
-      if (points >= 400) return 45;
-      if (points >= 200) return 30;
-      if (points >= 100) return 15;
-      return 5;
-    } else if (roundType === 'higher_lower') {
-      return points > 0 ? 100 : 0;
-    } else if (roundType === 'ordering') {
-      if (points >= 3000) return 100;
-      if (points >= 1000) return 50;
-      return 5;
-    }
-    return 0;
-};
-
-// Accuracy label text
-const getAccuracyLabel = (playerId: string) => {
-    const answer = game.value?.answers[playerId];
-    if (answer === undefined || answer === null) return 'НЕТ ОТВЕТА';
-    const points = getScoreDiff(playerId);
-    const roundType = game.value?.currentRoundType;
-    
-    if (roundType === 'slider') {
-      if (points >= 1200) return 'В ЯБЛОЧКО!';
-      if (points >= 1000) return 'ИДЕАЛЬНО';
-      if (points >= 800) return 'БЛИЗКО';
-      if (points >= 600) return 'ХОРОШО';
-      if (points >= 400) return 'НЕПЛОХО';
-      if (points >= 200) return 'ТЕПЛО';
-      if (points >= 100) return 'ЧУТЬ-ЧУТЬ';
-      return 'МИМО';
-    } else if (roundType === 'higher_lower') {
-      return points > 0 ? 'ВЕРНО' : 'НЕВЕРНО';
-    } else if (roundType === 'ordering') {
-      if (points >= 3000) return 'ВСЁ ВЕРНО';
-      if (points >= 1000) return 'ЧАСТИЧНО';
-      return 'МИМО';
-    }
-    return '';
-};
-
-const getAccuracyStampTone = (playerId: string) => {
-  const answer = game.value?.answers[playerId];
-  if (answer === undefined || answer === null) return 'is-none';
-  const points = getScoreDiff(playerId);
-  const roundType = game.value?.currentRoundType;
-  if (roundType === 'higher_lower') return points > 0 ? 'is-great' : 'is-miss';
-  if (roundType === 'ordering') {
-    if (points >= 3000) return 'is-great';
-    if (points >= 1000) return 'is-mid';
-    return 'is-miss';
-  }
-  if (points >= 1000) return 'is-great';
-  if (points >= 600) return 'is-good';
-  if (points >= 200) return 'is-mid';
-  return 'is-miss';
-};
-
-// Bar color based on accuracy
-const getAccuracyBarColor = (playerId: string) => {
-    const pct = getAccuracyPercent(playerId);
-    if (pct >= 90) return 'from-yellow-400 to-amber-500'; // gold/perfect
-    if (pct >= 60) return 'from-green-400 to-emerald-500';
-    if (pct >= 30) return 'from-orange-400 to-amber-500';
-    return 'from-red-500 to-red-600';
-};
-
-// Border glow based on accuracy
-const getAccuracyGlow = (playerId: string) => {
-    const pct = getAccuracyPercent(playerId);
-    if (pct >= 90) return 'border-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.5)]';
-    if (pct >= 60) return 'border-green-400 shadow-[0_0_15px_rgba(74,222,128,0.4)]';
-    if (pct >= 30) return 'border-orange-400 shadow-[0_0_10px_rgba(251,146,60,0.3)]';
-    return 'border-red-500/60';
-};
-
-// Format player answer based on round type
-const formatPlayerAnswer = (playerId: string) => {
-    if (!game.value) return '—';
-    const answer = game.value.answers[playerId];
-    if (answer === undefined || answer === null) return '—';
-    
-    switch (game.value.currentRoundType) {
-        case 'slider':
-            return typeof answer === 'number' && Number.isFinite(answer) ? `${answer}%` : '—';
-        case 'higher_lower':
-            return answer === 'A' || answer === 'B' ? answer : '—';
-        case 'ordering': {
-            const guess = answer as number[];
-            const correct = game.value.questionTriplet?.correctOrder;
-            if (!guess || !correct) return '—';
-            let right = 0;
-            for (let i = 0; i < 3; i++) {
-              if (guess[i] === correct[i]) right++;
-            }
-            return `${right}/3`;
-        }
-        default:
-            return String(answer);
-    }
-};
+const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
 </script>
 
 <template>
@@ -4369,12 +3797,12 @@ const formatPlayerAnswer = (playerId: string) => {
     class="min-h-screen text-white font-sans overflow-hidden relative"
     :class="[
       !game && !isHostMode ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]',
-      hostTvPhase === 'freeze' && !studioTransitionActive && 'is-frozen',
-      hostTvPhase === 'collapse' && !studioTransitionActive && 'crt-picture-off',
+      hostTvPhase === 'freeze' && 'is-frozen',
+      hostTvPhase === 'collapse' && 'crt-picture-off',
     ]"
   >
     <Teleport to="body">
-      <!-- Jackbox Espionage Studio 3D Monitor Transition -->
+      <!-- Black under-layer revealed while the results screen falls away (results → next question) -->
       <div v-if="resultsScreenFalling" class="results-tear-black" aria-hidden="true" />
       <HostOpeningReel
         v-if="isHostMode"
@@ -4391,28 +3819,17 @@ const formatPlayerAnswer = (playerId: string) => {
         :target-topic="topicWheelTarget"
         :round-label="currentRoundTheme.numberLabel"
         :round-title="currentRoundInfo.name"
+        :question-number="(game?.currentQuestionInRound ?? 0) + 1"
+        :question-count="currentRoundInfo.questionCount"
         :frozen="topicWheelFrozen"
         :spin-key="topicWheelSpinKey"
         :muted="isMuted"
         @locked="categoryText = topicWheelTarget"
       />
-      <HostStudioTransition
-        :active="studioTransitionActive"
-        :mode="studioTransitionMode"
-        :question-category="game?.currentQuestion?.category || 'ВОПРОС'"
-        :question-text="game?.currentQuestion?.text || ''"
-        :round-title="currentRoundInfo?.name || 'РАУНД 1'"
-        :round-number="(game?.currentRound ?? 0) + 1"
-        :question-number="(game?.currentQuestionInRound ?? 0) + 1"
-        :total-questions="currentRoundInfo?.questionCount || 5"
-        @swapped="onStudioTransitionSwapped"
-        @ignited="onStudioTransitionIgnited"
-        @completed="onStudioTransitionCompleted"
-      />
 
       <!-- Fallback simple TV blackout for non-host or background safety -->
       <div
-        v-if="hostTvPhase !== 'idle' && !studioTransitionActive"
+        v-if="hostTvPhase !== 'idle'"
         class="tv-blackout"
         :class="{
           'is-behind': hostTvPhase === 'collapse',
@@ -4648,64 +4065,15 @@ const formatPlayerAnswer = (playerId: string) => {
 
       <!-- HOST: Clean Broadcast Top Bar ("Полоска сверху" matching demo & library theme) -->
       <Transition name="fade">
-        <div
+        <HostTopBar
           v-if="game && isHostMode && !isHostLobby && currentScene !== 'game_intro' && !hostRoundOnReel && !(currentScene === 'question' && hostQuestionClip === 'enter')"
-          class="fixed top-0 left-0 right-0 z-40 flex items-center justify-between px-4 sm:px-6 py-2 transition-colors duration-300"
-          :class="isHostQuestionBg
-            ? 'bg-[#0c234a] border-b-[3px] border-[#ffe14d] shadow-[0_6px_22px_rgba(8,21,48,0.28)] text-white'
-            : 'bg-[#0b031d]/90 backdrop-blur-md border-b-2 border-white/15 shadow-[0_4px_25px_rgba(0,0,0,0.8)] text-white'"
-        >
-          <!-- Left: Live Badge + Site URL -->
-          <div class="flex items-center gap-2.5 sm:gap-3">
-            <div class="flex items-center gap-1.5 bg-red-600 text-white text-[10px] sm:text-xs font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider shadow animate-pulse">
-              <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
-              <span>ЭФИР</span>
-            </div>
-            <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold">
-              <span
-                class="font-bold uppercase text-[10px] sm:text-xs tracking-wider"
-                :class="isHostQuestionBg ? 'text-[#a8c4fa]' : 'text-purple-300'"
-              >Играйте на:</span>
-              <span
-                class="font-mono font-black tracking-wider"
-                :class="isHostQuestionBg ? 'text-[#ffe14d]' : 'text-yellow-300'"
-              >{{ currentHostDisplay }}</span>
-            </div>
-          </div>
-
-          <!-- Center: HSE SPIONAGE title (hidden on small screens) -->
-          <div
-            class="hidden md:flex items-center gap-2 text-xs font-black tracking-[0.18em] uppercase"
-            :class="isHostQuestionBg ? 'text-white/80' : 'text-white/60'"
-          >
-            <span>🕵️‍♂️ ВШЭШПИОНАЖ</span>
-          </div>
-
-          <!-- Right: Room Code + Sound toggle -->
-          <div class="flex items-center gap-2 sm:gap-3">
-            <div
-              class="flex items-center gap-2 px-3.5 py-1 rounded-xl font-black"
-              :class="isHostQuestionBg
-                ? 'bg-[#ffe14d] text-[#0c234a] shadow-[0_2px_0_#081530]'
-                : 'bg-yellow-400 text-black shadow-[0_2px_0_#000] border-2 border-black'"
-            >
-              <span class="text-[10px] sm:text-xs tracking-wider uppercase font-black">КОД:</span>
-              <span class="font-mono text-sm sm:text-lg font-black tracking-widest">{{ game.roomCode }}</span>
-            </div>
-
-            <button
-              v-if="musicStarted"
-              @click="toggleMute"
-              class="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-all hover:scale-105"
-              :class="isHostQuestionBg
-                ? 'bg-white/10 hover:bg-white/20'
-                : 'bg-black/50 backdrop-blur border border-white/20 hover:bg-white/20'"
-              :title="isMuted ? 'Включить звук' : 'Выключить звук'"
-            >
-              <span class="text-sm sm:text-base emo">{{ isMuted ? '🔇' : '🔊' }}</span>
-            </button>
-          </div>
-        </div>
+          :room-code="game.roomCode"
+          :host-display="currentHostDisplay"
+          :question-stage="isHostQuestionBg"
+          :music-started="musicStarted"
+          :muted="isMuted"
+          @toggle-mute="toggleMute"
+        />
       </Transition>
 
       <!-- Reconnecting Overlay -->
@@ -4728,160 +4096,20 @@ const formatPlayerAnswer = (playerId: string) => {
 
     <!-- VIEW: LANDING -->
       <Transition name="fade">
-        <div
+        <HomeLanding
           v-if="!game"
-          class="home-landing-shell"
-        >
-        <div
-          class="home-landing w-full max-w-[400px] px-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-0"
-        >
-          <div class="home-sheet-stack">
-            <div v-if="savedSession" class="home-reconnect-wrap">
-              <button
-                type="button"
-                :disabled="isReconnecting"
-                class="home-reconnect-tab"
-                @click="triggerManualReconnect"
-              >
-                <span class="home-reconnect-tab-dot" aria-hidden="true"></span>
-                <span class="home-reconnect-tab-label">
-                  {{ isReconnecting ? 'Подключение…' : 'Переподключиться' }}
-                </span>
-                <span class="home-reconnect-tab-code">{{ savedSession.roomCode }}</span>
-              </button>
-              <button
-                type="button"
-                class="home-reconnect-dismiss"
-                :disabled="isReconnecting"
-                @click="discardSavedSession"
-              >
-                Скрыть
-              </button>
-              <p v-if="reconnectErrorMsg" class="home-reconnect-error">{{ reconnectErrorMsg }}</p>
-            </div>
-
-            <div class="home-sheet">
-            <h1 class="home-title">Присоединиться к игре</h1>
-
-            <label class="home-field">
-              <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" stroke="currentColor" stroke-width="1.8"/>
-                <path d="M4 20c1.4-3.2 4.3-5 8-5s6.6 1.8 8 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-              </svg>
-              <input
-                ref="nameInputRef"
-                v-model="name"
-                type="text"
-                class="home-input"
-                placeholder="Как вас звать?"
-                autocomplete="nickname"
-                enterkeyhint="next"
-                @keydown.enter.prevent="focusRoomInput"
-              >
-            </label>
-
-            <label class="home-field">
-              <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <rect x="3" y="8" width="18" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
-                <path d="M8 8V7a4 4 0 0 1 8 0v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-                <circle cx="9" cy="13.5" r="1.1" fill="currentColor"/>
-                <circle cx="15" cy="13.5" r="1.1" fill="currentColor"/>
-              </svg>
-              <input
-                ref="roomInputRef"
-                v-model="roomInput"
-                type="text"
-                class="home-input home-input-room"
-                placeholder="Код игры"
-                maxlength="4"
-                inputmode="text"
-                autocapitalize="characters"
-                autocomplete="one-time-code"
-                enterkeyhint="go"
-                spellcheck="false"
-                @input="roomInput = roomInput.toUpperCase()"
-                @keydown.enter.prevent="joinGame"
-              >
-            </label>
-
-            <button type="button" class="home-go" @click="joinGame">
-              Начать
-            </button>
-
-            <div class="home-or">
-              <span>или</span>
-            </div>
-
-            <button type="button" class="home-ghost" @click="openQrScanner">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-                <path d="M8 8h3v3H8V8Zm5 0h3v3h-3V8ZM8 13h3v3H8v-3Zm5 2h1v1h-1v-1Zm2-2h1v3h-1v-3Zm-2 0h1v1h-1v-1Z" fill="currentColor"/>
-              </svg>
-              Сканировать QR-код
-            </button>
-
-            <div class="home-note">
-              <div class="home-note-copy">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.7"/>
-                  <circle cx="16" cy="9" r="2.4" stroke="currentColor" stroke-width="1.7"/>
-                  <path d="M3.5 19c.8-3 3.2-4.6 5.5-4.6s4.7 1.6 5.5 4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-                  <path d="M14 14.6c1.6-.3 3.4.4 4.5 2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-                </svg>
-                <span>Играйте с друзьями<br>в одной аудитории</span>
-              </div>
-              <div v-if="homeNoteAvatars.length" class="home-note-birds" aria-hidden="true">
-                <div
-                  v-for="(avatar, index) in homeNoteAvatars"
-                  :key="avatar"
-                  class="home-note-avatar"
-                  :style="{ zIndex: homeNoteAvatars.length - index }"
-                >
-                  <PlayerGameAvatar :avatar="avatar" alt="" :size="36" />
-                </div>
-              </div>
-            </div>
-
-            <!-- Facilitator quick links -->
-            <div style="display: none !important;" class="mt-4 pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
-              <NuxtLink to="/create" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
-                <span>👑 Создать комнату</span>
-              </NuxtLink>
-              <NuxtLink to="/admin" class="hover:text-purple-700 font-bold transition-colors flex items-center gap-1">
-                <span>📊 Админка /admin</span>
-              </NuxtLink>
-            </div>
-          </div>
-          </div>
-        </div>
-
-        <aside class="home-about-card" aria-labelledby="home-about-title">
-          <h2 id="home-about-title" class="home-about-title">
-            Думаете, вы знаете студентов ВШЭ?
-          </h2>
-          <p class="home-about-lead">
-            Не переживайте&nbsp;— шпионить ни&nbsp;за&nbsp;кем не&nbsp;придётся.
-          </p>
-          <p class="home-about-lead">
-            Просто угадывайте факты, спорьте с&nbsp;друзьями и&nbsp;старайтесь оказаться ближе всех к&nbsp;правде.
-          </p>
-          <p class="home-about-tagline">Код комнаты&nbsp;— и&nbsp;в&nbsp;игру.</p>
-
-          <div class="home-about-privacy">
-            <svg class="home-about-privacy-icon" width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="5" y="11" width="14" height="10" rx="2.2" stroke="currentColor" stroke-width="1.75"/>
-              <path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
-            </svg>
-            <p class="home-about-privacy-text">
-              Эта игра&nbsp;— часть анонимного научного исследования опыта абитуриентов.
-            </p>
-            <p class="home-about-privacy-text">
-              Мы не&nbsp;собираем никакие личные данные. Нажимая «Начать», вы&nbsp;соглашаетесь
-              на&nbsp;использование ваших ответов в&nbsp;научных целях.
-            </p>
-          </div>
-        </aside>
-        </div>
+          ref="landingRef"
+          v-model:name="name"
+          v-model:room="roomInput"
+          :saved-session="savedSession"
+          :is-reconnecting="isReconnecting"
+          :reconnect-error-msg="reconnectErrorMsg"
+          :note-avatars="homeNoteAvatars"
+          @join="joinGame"
+          @scan="openQrScanner"
+          @reconnect="triggerManualReconnect"
+          @dismiss-session="discardSavedSession"
+        />
       </Transition>
 
       <ClientOnly>
@@ -4923,30 +4151,22 @@ const formatPlayerAnswer = (playerId: string) => {
 
         <!-- PLAYER VIEW: Waiting during game intro (Docked bottom white sheet) -->
         <Transition name="fade">
-          <div
+          <PlayerWaitSheet
             v-if="currentScene === 'game_intro' && !isHostMode"
-            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            tone="amber"
+            title="Смотри на экран!"
+            subtitle="Ведущий знакомит всех с правилами игры"
+            status="Вы в игре • Скоро старт"
+            status-dot="bg-emerald-500 animate-ping"
           >
-            <div class="player-info-sheet">
-              <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
-                <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                  <line x1="8" y1="21" x2="16" y2="21"></line>
-                  <line x1="12" y1="17" x2="12" y2="21"></line>
-                </svg>
-              </div>
-              <h2 class="player-info-title">
-                Смотри на экран!
-              </h2>
-              <p class="player-info-sub">
-                Ведущий знакомит всех с правилами игры
-              </p>
-              <div class="player-status-pill">
-                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                <span>Вы в игре • Скоро старт</span>
-              </div>
-            </div>
-          </div>
+            <template #icon>
+              <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+            </template>
+          </PlayerWaitSheet>
         </Transition>
 
         <!-- VIEW: COUNTDOWN (Hidden per user request) -->
@@ -4974,314 +4194,61 @@ const formatPlayerAnswer = (playerId: string) => {
 
         <!-- VIEW: ROUND INTRO (Host Only) -->
         <Transition name="fade">
-          <div
+          <HostRoundIntro
             v-if="currentScene === 'round_intro' && isHostMode && !hostRoundOnReel"
-            class="cinematic-reveal-stage fixed inset-0 z-50 flex flex-col items-center justify-center select-none overflow-hidden"
-            :style="{
-              '--round-accent': currentRoundTheme.accentColor,
-              '--round-glow': currentRoundTheme.glowColor,
-              '--round-shadow': currentRoundTheme.shadowColor
-            }"
-          >
-            <!-- 1. CINEMATIC FLASH (Screen explosion on entrance) -->
-            <div class="cinematic-flash-overlay" aria-hidden="true"></div>
-
-            <!-- 2. SHOCKWAVE EXPANSION -->
-            <div class="cinematic-shockwave" aria-hidden="true"></div>
-
-            <!-- 3. ANIMATED JACKBOX SUNBURST RAYS -->
-            <div class="cinematic-sunburst" aria-hidden="true"></div>
-
-            <!-- 4. FLOATING PARTICLES / CONFETTI -->
-            <div class="cinematic-particles" aria-hidden="true">
-              <span v-for="i in 18" :key="i" :class="`cinematic-particle particle-${i}`"></span>
-            </div>
-
-            <!-- 5. CINEMATIC LETTERBOX BARS (Top & Bottom TV game show frame) -->
-            <div class="cinematic-letterbox-top">
-              <div class="flex items-center justify-between w-full max-w-5xl px-6 py-2">
-                <div class="flex items-center gap-2">
-                  <span class="inline-block w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse"></span>
-                  <span class="text-[11px] md:text-xs font-black tracking-widest text-white/70 uppercase">HSE SPIONAGE • ЭФИР</span>
-                </div>
-                <div class="text-[11px] md:text-xs font-bold tracking-wider text-purple-300/70 uppercase">
-                  КОД: <span class="font-mono text-yellow-300 font-black tracking-widest">{{ game?.roomCode || 'GAME' }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="cinematic-letterbox-bottom">
-              <div class="w-full max-w-xl px-4 flex flex-col items-center gap-1.5 pb-2">
-                <div class="flex justify-between w-full text-xs font-bold text-white/70 tracking-wider">
-                  <span class="uppercase">Приготовьтесь к раунду</span>
-                  <span class="text-yellow-300 font-black text-xs uppercase tracking-wider">🎙 Ведущий объясняет правила</span>
-                </div>
-                <!-- Cinematic hold progress bar -->
-                <div class="w-full h-2.5 bg-black/60 rounded-full overflow-hidden p-0.5 border border-white/20">
-                  <div class="cinematic-timer-fill h-full rounded-full"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 6. MAIN HERO CONTENT CONTAINER -->
-            <div class="relative z-20 flex flex-col items-center text-center px-4 max-w-4xl w-full mx-auto my-auto">
-              
-              <!-- STAMP: ROUND NUMBER BADGE -->
-              <div class="cinematic-stamp-wrapper mb-2 md:mb-4">
-                <div class="cinematic-round-stamp">
-                  <span class="cinematic-stamp-star text-yellow-300">★</span>
-                  <span class="cinematic-stamp-text">{{ currentRoundTheme.numberLabel }} ИЗ 3</span>
-                  <span class="cinematic-stamp-star text-yellow-300">★</span>
-                  <div class="cinematic-stamp-sub">{{ currentRoundTheme.subtitle }}</div>
-                </div>
-              </div>
-
-              <!-- EMOJI / HERO ICON PUNCH WITH GLOW AURA -->
-              <div class="cinematic-icon-box relative my-1 md:my-3">
-                <div class="cinematic-icon-aura" aria-hidden="true"></div>
-                <div class="cinematic-icon-inner text-7xl sm:text-8xl md:text-9xl drop-shadow-2xl">
-                  <span class="emo">{{ currentRoundTheme.icon }}</span>
-                </div>
-              </div>
-
-              <!-- ROUND TITLE SLAM (Chunky 3D Jackbox Typography) -->
-              <div class="cinematic-title-wrapper my-2 md:my-3">
-                <h1 class="cinematic-title font-black uppercase text-4xl sm:text-6xl md:text-7xl lg:text-8xl leading-none tracking-tight">
-                  {{ currentRoundInfo.name }}
-                </h1>
-              </div>
-
-              <!-- CHUNKY JACKBOX DYNAMIC PRESENTATION PLAQUE (VOICEOVER REINFORCEMENT) -->
-              <div class="cinematic-plaque-wrapper mt-3 md:mt-4 w-full max-w-2xl">
-                <div class="cinematic-plaque relative text-left">
-                  <div class="cinematic-plaque-highlight" aria-hidden="true"></div>
-
-                  <!-- STORIES-STYLE PROGRESS SEGMENTS (Dividing time into steps) -->
-                  <div class="flex items-center gap-2 mb-3">
-                    <button
-                      v-for="(fact, fIdx) in currentRoundFactsList"
-                      :key="fIdx"
-                      type="button"
-                      class="relative flex-1 h-2 rounded-full overflow-hidden transition-all focus:outline-none cursor-pointer"
-                      :class="fIdx === currentRoundSlide ? 'bg-white/30' : fIdx < currentRoundSlide ? 'bg-white/80' : 'bg-white/15'"
-                      :title="fact.tag"
-                      @click="selectRoundSlide(fIdx)"
-                    >
-                      <!-- Progress filling active bar -->
-                      <div
-                        v-if="fIdx === currentRoundSlide"
-                        :key="currentRoundSlide"
-                        class="slide-progress-fill h-full rounded-full"
-                        :style="{ background: currentRoundTheme.accentColor }"
-                      ></div>
-                    </button>
-                  </div>
-
-                  <!-- HEADER: FACT TAG & BADGE -->
-                  <div class="flex items-center justify-between gap-2 mb-2">
-                    <span class="text-[11px] sm:text-xs font-black tracking-widest text-purple-200/80 uppercase">
-                      {{ activeFact.tag }}
-                    </span>
-
-                    <div class="cinematic-pill-badge !py-0.5 !px-2.5">
-                      <span class="text-[11px] sm:text-xs font-black uppercase tracking-wider" :style="{ color: currentRoundTheme.accentColor }">
-                        {{ activeFact.badge }}
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- ACTIVE FACT PRESENTATION CONTENT (UNCLUTTERED, 1-GLANCE READING) -->
-                  <Transition name="fact-fade" mode="out-in">
-                    <div :key="currentRoundSlide" class="py-2 flex flex-col items-center text-center">
-                      
-                      <!-- MAIN FACT HEADLINE (Clean, punchy, 4-6 words) -->
-                      <h2 class="text-xl sm:text-2xl md:text-3xl font-black text-white leading-snug drop-shadow-md px-2">
-                        {{ activeFact.headline }}
-                      </h2>
-
-                      <!-- VISUAL INFOGRAPHIC REINFORCEMENT -->
-                      <div class="mt-4 pt-3 border-t border-white/10 w-full flex justify-center">
-                        
-                        <!-- 1. SLIDER VISUAL -->
-                        <div v-if="activeFact.visualType === 'slider'" class="flex items-center gap-3 w-full max-w-sm px-3 py-2 bg-black/40 rounded-2xl border border-white/15 shadow-inner">
-                          <span class="text-xs font-mono font-bold text-white/50">0%</span>
-                          <div class="relative flex-1 h-3 bg-black/70 rounded-full border border-white/20">
-                            <div class="h-full bg-gradient-to-r from-emerald-500 to-cyan-400 rounded-full" style="width: 65%;"></div>
-                            <div class="absolute top-1/2 -mt-3 -ml-3 w-6 h-6 rounded-full bg-yellow-400 border-2 border-white shadow-[0_0_10px_rgba(250,204,21,0.8)] flex items-center justify-center text-[9px] font-black text-black" style="left: 65%;">
-                              65%
-                            </div>
-                          </div>
-                          <span class="text-xs font-mono font-bold text-white/50">100%</span>
-                        </div>
-
-                        <!-- 2. SURVEY VISUAL (HSE student poll) -->
-                        <div v-else-if="activeFact.visualType === 'survey'" class="flex items-center justify-center gap-2 text-xs font-black">
-                          <span class="px-2.5 py-1 rounded-xl bg-pink-500 text-white border border-white/60">🎓 ОТВЕТЫ</span>
-                          <span class="px-2.5 py-1 rounded-xl bg-blue-500 text-white border border-white/60">☕ ЖИЗНЬ</span>
-                          <span class="px-2.5 py-1 rounded-xl bg-emerald-500 text-white border border-white/60">✓ СОБРАНЫ</span>
-                        </div>
-
-                        <!-- 2a. DEVICE DELIVERY VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'device'" class="flex items-center justify-center gap-2 text-xs font-black">
-                          <span class="px-2.5 py-1 rounded-xl bg-pink-500 text-white border border-white/60">❓ ВОПРОС</span>
-                          <span class="text-yellow-300">→</span>
-                          <span class="px-2.5 py-1 rounded-xl bg-yellow-400 text-black border border-white/60">📲 ТЕЛЕФОН</span>
-                        </div>
-
-                        <!-- 2b. COUNTER VISUAL (4 questions) -->
-                        <div v-else-if="activeFact.visualType === 'counter'" class="flex items-center justify-center gap-2.5">
-                          <div
-                            v-for="q in 4"
-                            :key="q"
-                            class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-b from-yellow-300 to-amber-500 text-black font-black flex flex-col items-center justify-center border-2 border-white shadow-[0_2px_0_#92400e] text-xs"
-                          >
-                            <span class="text-[7px] font-bold uppercase tracking-wider leading-none text-black/70">№</span>
-                            <span class="text-sm font-black leading-none">{{ q }}</span>
-                          </div>
-                        </div>
-
-                        <!-- 3. AB DUEL VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'ab'" class="flex items-center justify-center gap-3 w-full max-w-xs">
-                          <div class="flex-1 py-1.5 px-3 rounded-xl bg-blue-600/90 border-2 border-blue-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#1e3a8a]">
-                            ВАРИАНТ А
-                          </div>
-                          <span class="text-xs font-black text-yellow-300">VS</span>
-                          <div class="flex-1 py-1.5 px-3 rounded-xl bg-amber-600/90 border-2 border-amber-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#78350f]">
-                            ВАРИАНТ Б
-                          </div>
-                        </div>
-
-                        <!-- 4. DUEL COUNTER (2 questions) -->
-                        <div v-else-if="activeFact.visualType === 'duel'" class="flex items-center justify-center gap-3">
-                          <div
-                            v-for="q in 2"
-                            :key="q"
-                            class="px-3.5 py-1.5 rounded-xl bg-gradient-to-b from-orange-400 to-red-500 text-white font-black flex items-center gap-1.5 border-2 border-white shadow-[0_2px_0_#991b1b] text-xs"
-                          >
-                            <span>🔥</span>
-                            <span>ДУЭЛЬ {{ q }}</span>
-                          </div>
-                        </div>
-
-                        <!-- 5. ORDER STEPS VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'order'" class="flex items-center justify-center flex-wrap gap-2 text-xs font-black">
-                          <span class="px-2.5 py-1 rounded-xl bg-rose-600 text-white border border-rose-300 shadow">1. ВЫСШИЙ %</span>
-                          <span class="text-white/40">➔</span>
-                          <span class="px-2.5 py-1 rounded-xl bg-amber-500 text-black border border-yellow-200 shadow">2. СРЕДНИЙ %</span>
-                          <span class="text-white/40">➔</span>
-                          <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white border border-emerald-300 shadow">3. НИЗШИЙ %</span>
-                        </div>
-
-                        <!-- 6. CROWN / FINAL VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'crown'" class="flex items-center justify-center gap-3 py-1">
-                          <span class="text-3xl animate-bounce">👑</span>
-                          <span class="text-2xl animate-pulse">⚔️</span>
-                          <span class="text-3xl animate-bounce" style="animation-delay: 150ms;">👑</span>
-                        </div>
-
-                        <!-- 7. SCORING BONUS VISUAL -->
-                        <div v-else-if="activeFact.visualType === 'scoring'" class="flex items-center justify-center gap-2 py-1">
-                          <span class="text-xl animate-bounce">⭐</span>
-                          <span class="text-xl animate-bounce" style="animation-delay: 100ms;">⭐</span>
-                          <span class="text-xl animate-bounce" style="animation-delay: 200ms;">⭐</span>
-                        </div>
-
-                      </div>
-
-                    </div>
-                  </Transition>
-
-                  <!-- FOOTER CONTROLS: PREV / NEXT & STATUS -->
-                  <div class="flex items-center justify-between mt-2.5 pt-2 border-t border-white/10 text-[11px] text-white/50 font-bold">
-                    <button
-                      type="button"
-                      class="flex items-center gap-1 hover:text-white transition-colors py-0.5 px-2 -ml-2 rounded-lg hover:bg-white/10 cursor-pointer"
-                      @click="prevRoundSlide"
-                    >
-                      <span>◀</span> <span>Назад</span>
-                    </button>
-
-                    <div class="flex items-center gap-1 font-mono text-white/70">
-                      <span>Слайд</span>
-                      <span class="text-yellow-300 font-bold">{{ currentRoundSlide + 1 }}</span>
-                      <span>/</span>
-                      <span>{{ currentRoundFactsList.length }}</span>
-                    </div>
-
-                    <button
-                      type="button"
-                      class="flex items-center gap-1 hover:text-white transition-colors py-0.5 px-2 -mr-2 rounded-lg hover:bg-white/10 cursor-pointer"
-                      @click="nextRoundSlide"
-                    >
-                      <span>Далее</span> <span>▶</span>
-                    </button>
-                  </div>
-
-                </div>
-              </div>
-
-            </div>
-
-          </div>
+            :room-code="game?.roomCode"
+            :theme="currentRoundTheme"
+            :round-name="currentRoundInfo.name"
+            :facts="currentRoundFactsList"
+            :slide-index="currentRoundSlide"
+            @select="selectRoundSlide"
+            @prev="prevRoundSlide"
+            @next="nextRoundSlide"
+          />
         </Transition>
 
         <!-- PLAYER VIEW: Waiting during round intro (Docked bottom white sheet) -->
         <Transition name="fade">
-          <div
+          <PlayerWaitSheet
             v-if="currentScene === 'round_intro' && !isHostMode"
-            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            tone="indigo"
+            tight
+            :kicker="currentRoundTheme.numberLabel"
+            title="Смотри на экран!"
+            subtitle="Ведущий объясняет правила раунда"
+            status="Приготовьтесь отвечать"
+            status-dot="bg-amber-500 animate-ping"
           >
-            <div class="player-info-sheet">
-              <div class="w-16 h-16 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(99,102,241,0.2)]">
-                <svg class="w-8 h-8 text-indigo-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-                </svg>
-              </div>
-              <div class="text-xs font-extrabold uppercase tracking-wider text-indigo-600 mb-1">
-                {{ currentRoundTheme.numberLabel }}
-              </div>
-              <h2 class="player-info-title">
-                Смотри на экран!
-              </h2>
-              <p class="player-info-sub">
-                Ведущий объясняет правила раунда
-              </p>
-              <div class="player-status-pill">
-                <span class="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
-                <span>Приготовьтесь отвечать</span>
-              </div>
-            </div>
-          </div>
+            <template #icon>
+              <svg class="w-8 h-8 text-indigo-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+              </svg>
+            </template>
+          </PlayerWaitSheet>
         </Transition>
 
         <!-- VIEW: QUESTION INTRO (Host uses teleported HostTopicWheel above) -->
 
         <!-- PLAYER VIEW: Waiting during question intro / Q1 entrance (Docked bottom white sheet) -->
         <Transition name="fade">
-          <div
+          <PlayerWaitSheet
             v-if="(currentScene === 'question_intro' || (currentScene === 'question' && !isQuestionLive)) && !isHostMode"
-            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            tone="sky"
+            :title="categoryText ? 'Тема выбрана!' : 'Выбираем тему…'"
+            :subtitle="categoryText ? 'Вопрос сейчас появится здесь' : 'Смотрите на экран — колесо крутится'"
+            subtitle-class="mb-3"
+            :status="categoryText ? 'Приготовьтесь отвечать' : 'Приготовьтесь отвечать со смартфона'"
+            status-dot="bg-sky-500 animate-ping"
           >
-            <div class="player-info-sheet">
-              <div class="w-16 h-16 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(14,165,233,0.2)]">
-                <svg class="w-8 h-8 text-sky-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <circle cx="12" cy="12" r="6"></circle>
-                  <circle cx="12" cy="12" r="2"></circle>
-                </svg>
-              </div>
-              <h2 class="player-info-title">
-                Внимание!
-              </h2>
-              <p class="player-info-sub mb-3">
-                {{ categoryText ? `Тема: ${categoryText}` : 'Крутим колесо темы...' }}
-              </p>
-              <div class="player-status-pill">
-                <span class="w-2 h-2 rounded-full bg-sky-500 animate-ping"></span>
-                <span>Приготовьтесь отвечать со смартфона</span>
-              </div>
-            </div>
-          </div>
+            <template #icon>
+              <svg class="w-8 h-8 text-sky-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <circle cx="12" cy="12" r="6"></circle>
+                <circle cx="12" cy="12" r="2"></circle>
+              </svg>
+            </template>
+            <PlayerTopicTicker :topic="categoryText" />
+          </PlayerWaitSheet>
         </Transition>
 
         <PlayerQuestionSlider
@@ -5319,462 +4286,61 @@ const formatPlayerAnswer = (playerId: string) => {
 
         <!-- PLAYER VIEW: QUESTION (PLAYING) -->
         <Transition name="slide">
-          <div v-if="showQuestion && !isHostMode && gameHasQuestion(game) && !isPlayerSliderHud" class="w-full">
-            <div class="max-w-3xl px-2 md:px-0 mx-auto">
-            <!-- Progress bar -->
-            <div class="mb-4 md:mb-8">
-              <div class="flex justify-between text-xs md:text-sm font-bold text-purple-200 mb-1.5">
-                <span>{{ currentRoundInfo.emoji }} {{ currentRoundInfo.name }} — Вопрос {{ game.currentQuestionInRound + 1 }}/{{ currentRoundInfo.questionCount }}</span>
-              </div>
-              <div class="w-full bg-black/40 h-1.5 md:h-2 rounded-full overflow-hidden">
-                <div 
-                  class="bg-gradient-to-r from-pink-500 to-purple-500 h-full transition-all duration-500"
-                  :style="{ width: ((questionsAnsweredSoFar + 1) / totalQuestions * 100) + '%' }"
-                ></div>
-              </div>
-            </div>
-
-            <!-- ==================== ROUND 2: HIGHER/LOWER (Player) ==================== -->
-            <template v-if="game.currentRoundType === 'higher_lower'">
-              <!-- PLAYER VIEW: Higher/Lower -->
-              <Transition name="question">
-                <div v-if="showQuestion && !hasGuessed" class="w-full max-w-2xl mx-auto">
-                  <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
-                    <div class="text-[#0c234a] text-lg md:text-2xl font-black">
-                      Где процент ВЫШЕ?
-                    </div>
-                  </GameCardQuestion>
-
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <!-- Option A -->
-                    <GameCardAnswer 
-                      side="left" 
-                      badge="A" 
-                      badge-color="blue"
-                      clickable 
-                      @click="submitHigherLower('A')"
-                    >
-                      <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
-                        {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                    </GameCardAnswer>
-
-                    <!-- Option B -->
-                    <GameCardAnswer 
-                      side="right" 
-                      badge="B" 
-                      badge-color="red"
-                      clickable 
-                      @click="submitHigherLower('B')"
-                    >
-                      <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
-                        {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                    </GameCardAnswer>
-                  </div>
-                  <div class="text-center mt-4 text-yellow-400 text-sm font-bold animate-pulse">-200 очков за ошибку!</div>
-                </div>
-              </Transition>
-
-              <!-- Player answered (Docked bottom white sheet) -->
-              <Transition name="fade">
-                <div
-                  v-if="hasGuessed"
-                  class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
-                >
-                  <div class="player-info-sheet">
-                    <div class="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(16,185,129,0.2)]">
-                      <svg class="w-7 h-7 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="20 6 9 17 4 12"></polyline>
-                      </svg>
-                    </div>
-                    <h2 class="player-info-title text-emerald-600">Выбор сделан!</h2>
-                    <div class="text-2xl sm:text-3xl font-black my-2 font-mono" :class="game.answers[currentPlayerId] === 'A' ? 'text-blue-600' : 'text-rose-600'">
-                      {{ game.answers[currentPlayerId] === 'A' ? 'ВАРИАНТ A' : 'ВАРИАНТ B' }}
-                    </div>
-                    <div class="player-status-pill mt-1">
-                      <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                      <span>Ждём остальных игроков...</span>
-                    </div>
-                  </div>
-                </div>
-              </Transition>
-            </template>
-
-            <!-- ==================== ROUND 3: ORDERING (Player) ==================== -->
-            <template v-if="game.currentRoundType === 'ordering'">
-              <Transition name="question">
-                <div v-if="showQuestion && !hasGuessed" class="w-full">
-                  <GameCardQuestion class="mb-4 md:mb-6 min-h-[90px] md:min-h-[120px]">
-                    <div class="text-[#0c234a] text-lg md:text-xl font-black">
-                      Расставь от БОЛЬШЕГО к меньшему
-                    </div>
-                  </GameCardQuestion>
-                  <div class="space-y-3">
-                    <div 
-                      v-for="(itemIdx, position) in orderingItems" 
-                      :key="itemIdx"
-                      class="game-card p-4 flex items-center gap-4"
-                    >
-                      <div class="text-3xl font-black text-yellow-400 w-8">{{ position + 1 }}.</div>
-                      <div class="flex-1 text-white font-bold text-lg">
-                        {{ game.questionTriplet?.questions[itemIdx]?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                      </div>
-                      <div class="flex flex-col gap-1">
-                        <button 
-                          @click="moveOrderItem(position, 'up')" 
-                          :disabled="position === 0"
-                          class="w-10 h-10 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-30 disabled:cursor-not-allowed text-white font-bold"
-                        >▲</button>
-                        <button 
-                          @click="moveOrderItem(position, 'down')" 
-                          :disabled="position === 2"
-                          class="w-10 h-10 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-30 disabled:cursor-not-allowed text-white font-bold"
-                        >▼</button>
-                      </div>
-                    </div>
-                  </div>
-                  <button @click="submitGuess" class="btn-jackbox btn-green w-full text-xl py-4 mt-6">
-                    Подтвердить порядок
-                  </button>
-                  <div class="text-center mt-3 text-yellow-400 text-sm font-bold">+3000 очков за идеальный порядок</div>
-                </div>
-              </Transition>
-
-              <!-- Player answered (Docked bottom white sheet) -->
-              <Transition name="fade">
-                <div
-                  v-if="hasGuessed"
-                  class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
-                >
-                  <div class="player-info-sheet">
-                    <div class="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(16,185,129,0.2)]">
-                      <svg class="w-7 h-7 text-emerald-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="20 6 9 17 4 12"></polyline>
-                      </svg>
-                    </div>
-                    <h2 class="player-info-title text-emerald-600">Порядок сохранён!</h2>
-                    <p class="player-info-sub mb-3">Ваш ответ принят и отправлен на главный экран</p>
-                    <div class="player-status-pill">
-                      <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                      <span>Ждём остальных игроков...</span>
-                    </div>
-                  </div>
-                </div>
-              </Transition>
-            </template>
-
-            </div>
-          </div>
+          <PlayerChoiceQuestion
+            v-if="showQuestion && !isHostMode && gameHasQuestion(game) && !isPlayerSliderHud"
+            :game="game"
+            :round="currentRoundInfo"
+            :progress-percent="(questionsAnsweredSoFar + 1) / totalQuestions * 100"
+            :has-guessed="hasGuessed"
+            :current-player-id="currentPlayerId"
+            :ordering-items="orderingItems"
+            @choose="submitHigherLower"
+            @move="moveOrderItem"
+            @submit="submitGuess"
+          />
         </Transition>
 
         <!-- VIEW: ROUND RESULTS - The Jackbox Survey Scramble Authentic Presentation -->
-        <div v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost)" class="results-terminal w-full flex-1 self-stretch min-h-[calc(100vh-5rem)]">
-          <div class="results-screen-tilt" :class="{ 'is-falling': resultsScreenFalling }">
-          <div class="results-backdrop" :class="{ 'is-ready': resultsRevealReady }" aria-hidden="true">
-            <div class="results-backdrop-blob is-a"></div>
-            <div class="results-backdrop-blob is-b"></div>
-            <div class="results-backdrop-grain"></div>
-            <div class="results-crt-tiles" :class="{ 'is-on': bgGlitchOn }">
-              <span
-                v-for="tile in bgTiles"
-                :key="tile.i"
-                class="results-crt-tile"
-                :class="tile.kind === 'seam' ? undefined : `is-${tile.kind}`"
-                :style="tile.style"
-              />
-            </div>
-          </div>
-          <div class="results-screen-layout">
-
-          <!-- LEFT: answer reveal -->
-          <div class="relative z-10 flex-1 min-w-0 flex flex-col items-center justify-center">
-            <Transition
-              :css="false"
-              @enter="onResultsDriftEnter"
-              @leave="onResultsDriftLeave"
-            >
-              <div v-if="resultsRevealReady" class="w-full flex flex-col items-center justify-center">
-
-                <!-- SLIDER -->
-                <template v-if="game.currentRoundType === 'slider'">
-                  <div class="rs-hero">
-                    <div class="rs-kicker">
-                      <span class="rs-kicker-dot" :style="{ background: resultsTopic.color }"></span>
-                      {{ resultsTopic.label }}
-                    </div>
-                    <h2 class="rs-question">{{ game.currentQuestion?.text }}</h2>
-
-                    <div class="rs-stage">
-                      <div class="rs-pie" :class="{ 'is-locked': isPercentageSlammed, 'is-dense': pieDense }">
-                        <svg :viewBox="`0 0 ${PIE_VB} ${PIE_VB}`" class="rs-pie-svg" aria-hidden="true">
-                          <circle :cx="PIE_C" :cy="PIE_C" :r="PIE_R" class="rs-pie-base" />
-                          <g
-                            class="rs-pie-wedge-g"
-                            :style="{ transform: isPercentageSlammed ? `translate(${pieGeometry.explode.x}px, ${pieGeometry.explode.y}px)` : 'none' }"
-                          >
-                            <path v-if="pieGeometry.pct > 0" :d="pieGeometry.wedge" class="rs-pie-wedge" />
-                          </g>
-                          <line
-                            v-for="t in PIE_TICKS"
-                            :key="t.pct"
-                            :x1="t.x1" :y1="t.y1" :x2="t.x2" :y2="t.y2"
-                            class="rs-pie-tick"
-                          />
-                          <circle
-                            v-if="pieGeometry.pct > 0 && !isPercentageSlammed"
-                            :cx="pieGeometry.tip.x" :cy="pieGeometry.tip.y" r="9"
-                            class="rs-pie-tip"
-                          />
-                          <template v-if="pieSpotlight">
-                            <line
-                              :key="`ray-${pieSpotlight.id}`"
-                              :x1="pieSpotlight.center.x" :y1="pieSpotlight.center.y"
-                              :x2="pieSpotlight.mark.x" :y2="pieSpotlight.mark.y"
-                              class="rs-pie-spot-ray"
-                              pathLength="1"
-                            />
-                            <path
-                              v-if="pieSpotlight.arc"
-                              :key="`arc-${pieSpotlight.id}`"
-                              :d="pieSpotlight.arc"
-                              class="rs-pie-spot-arc"
-                              pathLength="1"
-                            />
-                          </template>
-                          <template v-for="pin in piePins" :key="`stem-${pin.id}`">
-                            <line
-                              v-if="isPercentageSlammed && revealedPlayerIndex >= pin.rankedIdx"
-                              :x1="pin.rim.x" :y1="pin.rim.y" :x2="pin.stemEnd.x" :y2="pin.stemEnd.y"
-                              class="rs-pie-stem"
-                            />
-                          </template>
-                        </svg>
-
-                        <div
-                          v-for="pin in piePins"
-                          :key="pin.id"
-                          v-show="isPercentageSlammed && revealedPlayerIndex >= pin.rankedIdx"
-                          class="rs-pie-pin"
-                          :class="[`tier-${pin.tier}`, { 'is-spot': spotlightId === pin.id, 'is-dimmed': spotlightId && spotlightId !== pin.id, 'is-upper': pin.topPct < 42 }]"
-                          :style="{ left: `${pin.leftPct}%`, top: `${pin.topPct}%`, width: `${pin.sizePct}%` }"
-                        >
-                          <span class="rs-pie-pin-face">
-                            <PlayerGameAvatar :avatar="pin.avatar" :alt="pin.name" :size="pieDense ? 38 : 52" />
-                          </span>
-                          <span v-if="spotlightId === pin.id" class="rs-pie-pin-tag">
-                            <b>{{ pin.guess }}%</b>
-                            <i>{{ pin.guess === percentTarget ? 'в точку' : `${pin.guess > percentTarget ? '+' : '−'}${Math.abs(pin.guess - percentTarget)}` }}</i>
-                          </span>
-                        </div>
-                      </div>
-
-                      <div class="rs-readout">
-                        <div class="rs-number" :class="{ 'is-locked': isPercentageSlammed }">
-                          {{ revealedPercentage }}<span class="rs-number-pct">%</span>
-                        </div>
-                        <Transition name="rs-fade-up">
-                          <dl v-if="isPercentageSlammed && sliderRoundStats" class="rs-stats">
-                            <div v-if="sliderRoundStats.closest.length" class="rs-stat">
-                              <dt>{{ sliderRoundStats.exact ? 'В точку' : 'Ближе всех' }}</dt>
-                              <dd>
-                                {{ sliderRoundStats.closest.map(p => p.name).join(', ') }}
-                                <span class="rs-stat-dim">{{ sliderRoundStats.closestGuess }}%</span>
-                              </dd>
-                            </div>
-                            <div class="rs-stat">
-                              <dt>Среднее по залу</dt>
-                              <dd>{{ sliderRoundStats.average }}%</dd>
-                            </div>
-                          </dl>
-                        </Transition>
-                      </div>
-                    </div>
-                  </div>
-                </template>
-
-                <!-- HIGHER/LOWER -->
-                <template v-if="game.currentRoundType === 'higher_lower'">
-                  <div class="rs-ribbon-row is-centered mb-5">
-                    <div class="rs-ribbon-shadow">
-                      <div class="rs-ribbon is-lg">
-                        {{ hlRevealPhase === 'winner' ? 'Выше процент у…' : 'Где процент выше?' }}
-                      </div>
-                    </div>
-                  </div>
-                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 max-w-5xl mx-auto w-full items-stretch px-4">
-                    <Transition name="reveal-card">
-                      <div v-if="hlRevealPhase !== 'suspense'" class="w-full">
-                        <div
-                          class="ss-hl-card"
-                          :class="[
-                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'A' ? 'is-winner' : '',
-                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'A' ? 'is-loser' : ''
-                          ]"
-                        >
-                          <span class="rs-hl-letter">A</span>
-                          <div class="rs-hl-pct">{{ game.currentPair?.questionA?.correctPercentage }}%</div>
-                          <div class="rs-hl-text">
-                            {{ game.currentPair?.questionA?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                          </div>
-                        </div>
-                      </div>
-                    </Transition>
-                    <Transition name="reveal-card">
-                      <div v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'" class="w-full">
-                        <div
-                          class="ss-hl-card"
-                          :class="[
-                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'B' ? 'is-winner' : '',
-                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'B' ? 'is-loser' : ''
-                          ]"
-                        >
-                          <span class="rs-hl-letter">B</span>
-                          <div class="rs-hl-pct">{{ game.currentPair?.questionB?.correctPercentage }}%</div>
-                          <div class="rs-hl-text">
-                            {{ game.currentPair?.questionB?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                          </div>
-                        </div>
-                      </div>
-                    </Transition>
-                    <div v-if="hlRevealPhase === 'showA'" class="w-full">
-                      <div class="ss-hl-card is-placeholder">
-                        <span class="rs-hl-letter">B</span>
-                        <div class="rs-hl-pct">?</div>
-                      </div>
-                    </div>
-                  </div>
-                </template>
-
-                <!-- ORDERING -->
-                <template v-if="game.currentRoundType === 'ordering'">
-                  <div class="rs-ribbon-row is-centered mb-5">
-                    <div class="rs-ribbon-shadow">
-                      <div class="rs-ribbon is-lg">Правильный порядок</div>
-                    </div>
-                  </div>
-                  <div class="flex flex-col gap-4 max-w-2xl w-full mx-auto px-4">
-                    <TransitionGroup name="order-reveal">
-                      <div
-                        v-for="(qIdx, pos) in game.questionTriplet?.correctOrder"
-                        :key="qIdx"
-                        v-show="pos <= orderRevealIndex"
-                        class="ss-order-row"
-                        :class="pos === 0 ? 'is-top' : ''"
-                      >
-                        <div class="ss-order-rank">{{ pos + 1 }}</div>
-                        <div class="rs-order-text">
-                          {{ game.questionTriplet?.questions[qIdx]?.text?.replace('Какой процент студентов ', '').replace('?', '') }}
-                        </div>
-                        <div class="ss-order-pct">
-                          {{ game.questionTriplet?.questions[qIdx]?.correctPercentage }}%
-                        </div>
-                      </div>
-                    </TransitionGroup>
-                  </div>
-                </template>
-
-              </div>
-            </Transition>
-          </div>
-
-          <!-- RIGHT: this question's results, best guess first -->
-          <div class="results-edge-list relative z-10 self-stretch w-full max-w-[480px] sm:max-w-[520px] lg:max-w-[556px] shrink-0 flex flex-col justify-center pointer-events-none py-2">
-            <div v-show="revealedPlayerIndex >= 0" class="rs-kicker mb-1 ml-10 shrink-0">Кто угадал лучше</div>
-            <div
-              ref="resultsListScrollEl"
-              class="relative z-10 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar pt-5 pb-2 px-9 flex flex-col"
-              :class="resultsRankedPlayers.length > 10 ? 'max-h-[600px]' : ''"
-              :style="resultsRankedPlayers.length > 10 ? { maskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)', WebkitMaskImage: 'linear-gradient(180deg, #000 0%, #000 calc(100% - 24px), transparent 100%)' } : {}"
-            >
-              <TransitionGroup
-                name="player-reveal"
-                tag="div"
-                class="flex flex-col"
-                :class="resultsBoard.rowGap"
-              >
-                <div
-                  v-for="(player, index) in resultsRankedPlayers"
-                  :key="player.id"
-                  v-show="index <= revealedPlayerIndex"
-                  class="rs-row"
-                  :class="[
-                    index === 0 && getScoreDiff(player.id) > 0 ? 'is-leader' : '',
-                    spotlightId === player.id ? 'is-spotlight' : '',
-                    scoreSlammed[player.id] ? 'is-score-slammed' : '',
-                    resultsRankedPlayers.length > 6 ? 'is-compact' : '',
-                  ]"
-                >
-                  <div class="rs-row-card grid items-center gap-x-3" :style="{ gridTemplateColumns: resultsBoard.columns }">
-                    <div class="rs-rank tabular-nums" :class="resultsBoard.rank">{{ index + 1 }}</div>
-
-                    <div class="rs-row-avatar shrink-0" :class="resultsBoard.avatar">
-                      <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="resultsBoard.avatarSize" />
-                    </div>
-
-                    <div class="min-w-0 overflow-hidden text-left flex flex-col justify-center">
-                      <div class="rs-name truncate" :class="resultsBoard.name">
-                        <ScrollingName :name="player.name" />
-                      </div>
-                      <div class="rs-verdict" :class="[resultsBoard.meta, getAccuracyStampTone(player.id)]">
-                        {{ getAccuracyLabel(player.id) }}
-                      </div>
-                    </div>
-
-                    <span
-                      class="rs-guess tabular-nums text-right whitespace-nowrap"
-                      :class="[resultsBoard.answer, formatPlayerAnswer(player.id) === '—' ? 'is-empty' : '']"
-                    >
-                      {{ formatPlayerAnswer(player.id) }}
-                    </span>
-
-                    <div class="relative flex items-center justify-end min-w-[66px] sm:min-w-[78px]">
-                      <Transition name="points-badge">
-                        <span
-                          v-if="activePointsBadge[player.id]"
-                          class="rs-points tabular-nums pointer-events-none select-none whitespace-nowrap"
-                          :class="getScoreDiff(player.id) >= 1000 ? 'is-jackpot' : getScoreDiff(player.id) > 0 ? 'is-gain' : 'is-zero'"
-                        >
-                          +{{ getScoreDiff(player.id) }}
-                        </span>
-                      </Transition>
-                      <span
-                        class="rs-score tabular-nums text-right whitespace-nowrap"
-                        :class="[resultsBoard.score, scoreSlammed[player.id] ? 'is-slammed' : '']"
-                      >
-                        {{ getDisplayScore(player.id) }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </TransitionGroup>
-            </div>
-          </div>
-          </div>
-          </div>
-        </div>
+        <HostRoundResults
+          v-if="currentScene === 'results' && (isHostMode || !mainActivitiesOnlyOnHost) && game"
+          ref="resultsViewRef"
+          :game="game"
+          :ranked-players="resultsRankedPlayers"
+          :topic="resultsTopic"
+          :reveal-ready="resultsRevealReady"
+          :falling="resultsScreenFalling"
+          :bg-glitch-on="bgGlitchOn"
+          :revealed-percentage="revealedPercentage"
+          :percent-target="percentTarget"
+          :arc-percent="radialArcPercent"
+          :slammed="isPercentageSlammed"
+          :revealed-player-index="revealedPlayerIndex"
+          :spotlight-id="spotlightId"
+          :hl-reveal-phase="hlRevealPhase"
+          :order-reveal-index="orderRevealIndex"
+          :active-points-badge="activePointsBadge"
+          :score-slammed="scoreSlammed"
+          :display-scores="displayScores"
+          @drift="onResultsDrift"
+        />
 
         <!-- PLAYER VIEW: Waiting during results (Docked bottom white sheet) -->
         <Transition name="fade">
-          <div
+          <PlayerWaitSheet
             v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost && !isPlayerSliderHud"
-            class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            tone="amber"
+            title="Смотри на экран!"
+            subtitle="Результаты показываются на главном экране"
+            status="Идёт подсчёт баллов..."
+            status-dot="bg-sky-500 animate-pulse"
           >
-            <div class="player-info-sheet">
-              <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
-                <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
-                  <circle cx="12" cy="12" r="3"></circle>
-                </svg>
-              </div>
-              <h2 class="player-info-title">Смотри на экран!</h2>
-              <p class="player-info-sub">Результаты показываются на главном экране</p>
-              <div class="player-status-pill">
-                <span class="w-2 h-2 rounded-full bg-sky-500 animate-pulse"></span>
-                <span>Идёт подсчёт баллов...</span>
-              </div>
-            </div>
-          </div>
+            <template #icon>
+              <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </template>
+          </PlayerWaitSheet>
         </Transition>
 
         <!-- VIEW: ROUND LEADERBOARD (Jackbox 3D Scoreboard after each round) -->
@@ -5793,30 +4359,30 @@ const formatPlayerAnswer = (playerId: string) => {
                 @advance="advanceFromLeaderboard"
               />
             </div>
-            <div v-else class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              <div class="player-info-sheet">
-                <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-2 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
-                  <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path>
-                    <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path>
-                    <path d="M4 22h16"></path>
-                    <path d="M10 14.66V17c0 .55-.45 1-1 1H7v4h10v-4h-2c-.55 0-1-.45-1-1v-2.34"></path>
-                    <path d="M6 4h12a2 2 0 0 1 2 2v3a6 6 0 0 1-6 6h0a6 6 0 0 1-6-6V6a2 2 0 0 1 2-2Z"></path>
-                  </svg>
-                </div>
-                <h2 class="player-info-title">Итоги раунда</h2>
-                <p class="player-info-sub">Смотри своё место на большом экране!</p>
-                <div v-if="myPlacement" class="player-placement-card">
-                  <div class="text-xs font-bold text-[#5b7390] mb-0.5">Ваше текущее место</div>
-                  <div class="text-3xl font-black text-[#16385c] font-mono">#{{ myPlacement.rank }}</div>
-                  <div class="text-sm font-bold text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
-                </div>
-                <div class="player-status-pill">
-                  <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>Скоро следующий раунд</span>
-                </div>
+            <PlayerWaitSheet
+              v-else
+              tone="amber"
+              tight
+              title="Итоги раунда"
+              subtitle="Смотри своё место на большом экране!"
+              status="Скоро следующий раунд"
+              status-dot="bg-emerald-500 animate-pulse"
+            >
+              <template #icon>
+                <svg class="w-8 h-8 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path>
+                  <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path>
+                  <path d="M4 22h16"></path>
+                  <path d="M10 14.66V17c0 .55-.45 1-1 1H7v4h10v-4h-2c-.55 0-1-.45-1-1v-2.34"></path>
+                  <path d="M6 4h12a2 2 0 0 1 2 2v3a6 6 0 0 1-6 6h0a6 6 0 0 1-6-6V6a2 2 0 0 1 2-2Z"></path>
+                </svg>
+              </template>
+              <div v-if="myPlacement" class="player-placement-card">
+                <div class="text-xs font-bold text-[#5b7390] mb-0.5">Ваше текущее место</div>
+                <div class="text-3xl font-black text-[#16385c] font-mono">#{{ myPlacement.rank }}</div>
+                <div class="text-sm font-bold text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
               </div>
-            </div>
+            </PlayerWaitSheet>
           </div>
         </Transition>
 
@@ -5825,54 +4391,13 @@ const formatPlayerAnswer = (playerId: string) => {
           <div v-if="currentScene === 'survey'" class="w-full flex flex-col items-center justify-center">
             
             <!-- HOST VIEW: Progress & Player readiness -->
-            <div v-if="isHostMode" class="survey-host w-full max-w-3xl text-center px-4">
-              <div class="survey-host-kicker">Финальный опрос исследования</div>
-              <h1 class="survey-host-title">Перед тем как узнать победителей…</h1>
-              <p class="survey-host-lead">
-                Ответьте на несколько коротких вопросов на своих телефонах. Ваши ответы помогут сделать университет лучше.
-              </p>
-
-              <div class="survey-host-card">
-                <div class="survey-host-count">
-                  <span class="survey-host-count-num">{{ surveyCompletedCount }}<i>/{{ game?.players.length || 0 }}</i></span>
-                  <span class="survey-host-count-label">ответили</span>
-                </div>
-                <div class="survey-host-bar">
-                  <div
-                    class="survey-host-bar-fill"
-                    :style="{ width: `${game?.players.length ? Math.round((surveyCompletedCount / game.players.length) * 100) : 0}%` }"
-                  ></div>
-                </div>
-
-                <div class="survey-host-grid custom-scrollbar">
-                  <div
-                    v-for="p in game?.players"
-                    :key="p.id"
-                    class="survey-host-chip"
-                    :class="{ 'is-ready': game?.surveyReady?.[p.id] }"
-                  >
-                    <div class="survey-host-avatar">
-                      <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="44" />
-                      <span v-if="game?.surveyReady?.[p.id]" class="survey-host-check" aria-label="готов">
-                        <svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6 9.5 3.6" /></svg>
-                      </span>
-                    </div>
-                    <span class="survey-host-name"><ScrollingName :name="p.name" /></span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex justify-center">
-                <button
-                  type="button"
-                  class="btn-jackbox btn-yellow px-8 py-3 text-lg sm:text-xl disabled:opacity-60 disabled:cursor-wait"
-                  :disabled="surveyFinishing"
-                  @click="finishSurveyAndShowResults"
-                >
-                  {{ surveyFinishing ? 'Подводим итоги…' : 'Показать победителей' }}
-                </button>
-              </div>
-            </div>
+            <HostSurveyProgress
+              v-if="isHostMode"
+              :players="game?.players || []"
+              :survey-ready="game?.surveyReady"
+              :finishing="surveyFinishing"
+              @finish="finishSurveyAndShowResults"
+            />
 
             <!-- PLAYER VIEW: Interactive Survey Card on Smartphone -->
             <div v-else class="w-full max-w-md px-2 py-4">
@@ -5903,24 +4428,23 @@ const formatPlayerAnswer = (playerId: string) => {
                 @menu="returnToMenu"
               />
             </div>
-            <div v-else class="mt-auto w-full max-w-[420px] mx-auto px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
-              <div class="player-info-sheet">
-                <div class="w-16 h-16 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mb-3 shadow-[0_4px_20px_rgba(245,158,11,0.2)]">
-                  <svg class="w-8 h-8 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-                  </svg>
-                </div>
-                <h2 class="player-info-title">
-                  Игра завершена!
-                </h2>
-                <p class="player-info-sub">
-                  Победитель объявляется на главном экране!
-                </p>
-                <div v-if="myPlacement" class="player-placement-card">
-                  <div class="text-xs font-bold text-[#5b7390] mb-1">Ваш результат</div>
-                  <div class="text-4xl font-black text-[#16385c] font-mono mb-1">#{{ myPlacement.rank }}</div>
-                  <div class="text-base font-black text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
-                </div>
+            <PlayerWaitSheet
+              v-else
+              tone="amber"
+              title="Игра завершена!"
+              subtitle="Победитель объявляется на главном экране!"
+            >
+              <template #icon>
+                <svg class="w-8 h-8 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                </svg>
+              </template>
+              <div v-if="myPlacement" class="player-placement-card">
+                <div class="text-xs font-bold text-[#5b7390] mb-1">Ваш результат</div>
+                <div class="text-4xl font-black text-[#16385c] font-mono mb-1">#{{ myPlacement.rank }}</div>
+                <div class="text-base font-black text-emerald-600 font-mono">{{ myPlacement.score }} очков</div>
+              </div>
+              <template #footer>
                 <button
                   type="button"
                   class="btn-jackbox btn-blue px-6 py-2.5 text-sm font-black w-full"
@@ -5928,8 +4452,8 @@ const formatPlayerAnswer = (playerId: string) => {
                 >
                   ← В главное меню
                 </button>
-              </div>
-            </div>
+              </template>
+            </PlayerWaitSheet>
           </div>
         </Transition>
 
@@ -6056,221 +4580,6 @@ body {
   );
 }
 
-.home-landing-shell {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  margin-top: auto;
-  padding: 0 4px max(0.5rem, env(safe-area-inset-bottom));
-}
-
-.home-about-card {
-  width: 100%;
-  max-width: 400px;
-  margin-top: 0.75rem;
-  padding: 18px 18px 16px;
-  border-radius: 24px;
-  color: #16385c;
-  background: rgba(246, 249, 252, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 10px 32px rgba(22, 56, 92, 0.1);
-}
-
-.home-about-title {
-  margin: 0 0 12px;
-  font-family: 'Caveat', 'Segoe Script', cursive;
-  font-size: 1.65rem;
-  line-height: 1.2;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: #2f6fd0;
-}
-
-.home-about-lead {
-  margin: 0 0 10px;
-  font-size: 14px;
-  line-height: 1.48;
-  font-weight: 600;
-  color: #3d5673;
-}
-
-.home-about-lead:last-of-type {
-  margin-bottom: 12px;
-}
-
-.home-about-tagline {
-  margin: 0 0 16px;
-  font-size: 14px;
-  line-height: 1.4;
-  font-weight: 800;
-  color: #16385c;
-}
-
-.home-about-privacy {
-  padding-top: 14px;
-  border-top: 1px solid rgba(22, 56, 92, 0.1);
-}
-
-.home-about-privacy-icon {
-  display: block;
-  margin-bottom: 8px;
-  color: #007aff;
-}
-
-.home-about-privacy-text {
-  margin: 0 0 10px;
-  font-size: 12px;
-  line-height: 1.45;
-  font-weight: 500;
-  color: #6b7280;
-}
-
-@media (min-width: 1024px) {
-  .home-landing-shell {
-    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
-  }
-
-  .home-landing {
-    width: min(400px, 100%);
-    max-width: 400px;
-    margin-inline: auto;
-  }
-
-  .home-about-card {
-    position: absolute;
-    left: calc(50% + 220px);
-    bottom: max(1.25rem, env(safe-area-inset-bottom));
-    width: 320px;
-    max-width: 320px;
-    margin: 0;
-    padding: 20px 20px 18px;
-  }
-
-  .home-about-title {
-    font-size: 1.85rem;
-  }
-}
-
-@media (min-width: 1024px) and (max-width: 1180px) {
-  .home-about-card {
-    position: static;
-    width: 100%;
-    max-width: 400px;
-    margin-top: 0.75rem;
-  }
-}
-
-.home-sheet-stack {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-}
-
-.home-reconnect-wrap {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.home-reconnect-tab {
-  position: relative;
-  z-index: 0;
-  align-self: center;
-  width: calc(100% - 28px);
-  margin: 0 14px -14px;
-  padding: 11px 16px 26px;
-  border: 0;
-  border-radius: 20px 20px 0 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(246, 249, 252, 0.55);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #16385c;
-  box-shadow: 0 -4px 18px rgba(22, 56, 92, 0.08);
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.15s ease;
-}
-
-.home-reconnect-dismiss {
-  position: absolute;
-  top: 8px;
-  right: 22px;
-  z-index: 1;
-  border: 0;
-  background: transparent;
-  color: rgba(22, 56, 92, 0.55);
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-
-.home-reconnect-dismiss:disabled {
-  opacity: 0.5;
-  cursor: wait;
-}
-
-.home-reconnect-error {
-  position: relative;
-  z-index: 1;
-  margin: -6px 18px 8px;
-  padding: 0;
-  color: #b45309;
-  font-size: 12px;
-  font-weight: 700;
-  text-align: center;
-  line-height: 1.3;
-}
-
-.home-reconnect-tab:hover:not(:disabled) {
-  background: rgba(246, 249, 252, 0.72);
-}
-
-.home-reconnect-tab:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.home-reconnect-tab:disabled {
-  opacity: 0.7;
-  cursor: wait;
-}
-
-.home-reconnect-tab-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
-  flex: none;
-}
-
-.home-reconnect-tab-label {
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  color: #059669;
-}
-
-.home-reconnect-tab-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  color: #5b7390;
-  padding: 2px 8px;
-  border-radius: 8px;
-  background: rgba(22, 56, 92, 0.06);
-}
-
 .home-logo-wrap {
   width: min(98vw, 900px);
   margin-bottom: 0.25rem;
@@ -6310,213 +4619,6 @@ body {
   padding: 22px 18px 14px;
   color: #16385c;
   box-shadow: 0 10px 32px rgba(22, 56, 92, 0.1);
-}
-
-.player-info-sheet {
-  background: rgba(246, 249, 252, 0.96);
-  backdrop-filter: blur(18px);
-  border-radius: 28px;
-  padding: 22px 20px 18px;
-  color: #16385c;
-  box-shadow: 0 12px 35px rgba(22, 56, 92, 0.16);
-  border: 1.5px solid rgba(255, 255, 255, 0.75);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-
-.player-info-title {
-  font-size: 22px;
-  font-weight: 900;
-  color: #16385c;
-  margin: 0 0 6px;
-  line-height: 1.18;
-}
-
-.player-info-sub {
-  font-size: 14px;
-  font-weight: 600;
-  color: #5b7390;
-  margin: 0 0 16px;
-  line-height: 1.35;
-}
-
-.player-placement-card {
-  background: #ffffff;
-  border-radius: 20px;
-  border: 1px solid rgba(22, 56, 92, 0.08);
-  box-shadow: 0 4px 14px rgba(22, 56, 92, 0.05);
-  padding: 14px 18px;
-  width: 100%;
-  margin-bottom: 14px;
-}
-
-.player-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  background: rgba(22, 56, 92, 0.06);
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  color: #16385c;
-}
-
-.home-title {
-  margin: 4px 0 18px;
-  font-size: 28px;
-  line-height: 1.12;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  color: #16385c;
-}
-
-.home-field {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: #fff;
-  border-radius: 18px;
-  padding: 0 16px;
-  margin-bottom: 10px;
-  min-height: 52px;
-  box-shadow: 0 1px 0 rgba(22, 56, 92, 0.04);
-}
-
-.home-field-icon {
-  flex: none;
-  color: #5b7390;
-}
-
-.home-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: #16385c;
-  font-size: 16px;
-  font-weight: 600;
-  padding: 14px 0;
-}
-
-.home-input::placeholder {
-  color: #9aadc2;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.home-input-room {
-  letter-spacing: 0.28em;
-  text-transform: uppercase;
-}
-
-.home-input-room::placeholder {
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.home-go {
-  width: 100%;
-  margin-top: 6px;
-  border: none;
-  border-radius: 22px;
-  background: #e0509a;
-  color: #fff;
-  font-size: 16px;
-  font-weight: 700;
-  padding: 14px 16px;
-}
-
-.home-go:active {
-  transform: scale(0.98);
-}
-
-.home-or {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 14px 4px;
-  color: #8ea0b5;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.home-or::before,
-.home-or::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: #d5e0ea;
-}
-
-.home-ghost {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 52px;
-  border: none;
-  border-radius: 18px;
-  background: #fff;
-  color: #16385c;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.home-note {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 10px 12px 8px;
-}
-
-.home-note-copy {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #7d92aa;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.home-note-copy svg {
-  flex: none;
-}
-
-.home-note-birds {
-  display: flex;
-  align-items: center;
-}
-
-.home-note-avatar {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: 50%;
-  border: 2px solid #fff;
-  margin-left: -8px;
-  background: #fff;
-  overflow: hidden;
-  box-shadow: 0 2px 6px rgba(22, 56, 92, 0.12);
-}
-
-.home-note-avatar:first-child {
-  margin-left: 0;
-}
-
-.home-note-avatar :deep(canvas),
-.home-note-avatar :deep(img) {
-  display: block;
-  width: 100% !important;
-  height: 100% !important;
 }
 
 /* Game Input - chunky text input */
@@ -6841,898 +4943,6 @@ body {
   transform: translateY(-200px) scale(0.5) rotate(20deg);
 }
 
-/* Player reveal animation (results) — cohesive Jackbox / Guesspionage Broadcast Studio */
-.results-screen-tilt {
-  position: fixed;
-  z-index: 5;
-  inset: 0;
-  transform-origin: 50% 46%;
-  pointer-events: none;
-}
-
-.results-screen-tilt.is-falling {
-  z-index: 8;
-  box-shadow: 0 36px 90px rgba(0, 0, 0, 0.72);
-}
-
-.results-tear-black {
-  position: fixed;
-  inset: 0;
-  z-index: 4;
-  background: #000;
-  pointer-events: none;
-}
-
-.results-screen-layout {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.5rem;
-  width: 100vw;
-  height: 100vh;
-  box-sizing: border-box;
-  padding: 4.5rem 2.25rem 1.25rem 2.25rem;
-}
-
-/* ===================================================
-   RESULTS SCREEN — broadcast style: no cards, type + one big chart.
-   One display face (condensed italic), Rubik for small labels.
-   =================================================== */
-.results-terminal {
-  --rs-bg: #170f3d;
-  --rs-disc: #3a2a94;
-  --rs-accent: #ff2e8c;
-  --rs-pink: #ff2e8c;
-  --rs-green: #3ddc97;
-  --rs-white: #ffffff;
-  --rs-dim: rgba(255, 255, 255, 0.58);
-  --rs-faint: rgba(255, 255, 255, 0.14);
-  --rs-display: 'Rubik', 'Montserrat', system-ui, sans-serif;
-  --rs-num: 'Unbounded', 'Rubik', system-ui, sans-serif;
-  font-family: 'Rubik', 'Montserrat', system-ui, sans-serif;
-  color: var(--rs-white);
-}
-
-.results-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-  background: linear-gradient(140deg, #24155c 0%, var(--rs-bg) 55%, #0f0a2c 100%);
-}
-
-/* Two slow colour fields: cool blue behind the chart, magenta in the far corner. */
-.results-backdrop-blob {
-  position: absolute;
-  width: 70vmax;
-  height: 70vmax;
-  border-radius: 50%;
-  filter: blur(90px);
-  will-change: transform;
-}
-
-.results-backdrop:not(.is-ready) .results-backdrop-blob {
-  opacity: 0;
-}
-
-.results-backdrop-blob {
-  transition: opacity 1.4s ease;
-}
-
-.results-backdrop-blob.is-a {
-  left: -22vmax;
-  bottom: -34vmax;
-  background: #3b4bdb;
-  opacity: 0.4;
-  animation: rs-blob-a 26s ease-in-out infinite alternate;
-}
-
-.results-backdrop-blob.is-b {
-  right: -26vmax;
-  top: -36vmax;
-  background: #b5179e;
-  opacity: 0.3;
-  animation: rs-blob-b 32s ease-in-out infinite alternate;
-}
-
-@keyframes rs-blob-a {
-  to { transform: translate(9vmax, -6vmax) scale(1.12); }
-}
-@keyframes rs-blob-b {
-  to { transform: translate(-8vmax, 7vmax) scale(0.9); }
-}
-
-/* Fine film grain so the gradients don't band on projectors/TVs. */
-.results-backdrop-grain {
-  position: absolute;
-  inset: 0;
-  opacity: 0.22;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-
-/* Slam flash (fires once on lock) */
-.results-crt-tiles {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  display: grid;
-  grid-template-columns: repeat(12, 1fr);
-  grid-template-rows: repeat(7, 1fr);
-}
-
-.results-crt-tiles.is-on .is-dim {
-  animation: tile-dim 0.64s ease both;
-}
-
-.results-crt-tiles.is-on .is-shift {
-  animation: tile-shift 0.52s steps(2, end) both;
-}
-
-@keyframes tile-dim {
-  0%, 100% { background-color: transparent; }
-  28%, 70% { background-color: rgba(15, 10, 44, 0.45); }
-}
-
-@keyframes tile-shift {
-  0%, 100% { background-color: transparent; }
-  18%, 78% { background-color: rgba(255, 255, 255, 0.07); }
-}
-
-/* ---------- Shared type ---------- */
-.rs-kicker {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--rs-dim);
-}
-
-.rs-kicker-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-}
-
-.rs-headline {
-  font-family: var(--rs-display);
-  font-weight: 800;
-  font-size: clamp(2rem, 3vw, 3rem);
-  line-height: 1;
-  color: var(--rs-white);
-  text-align: center;
-}
-
-/* ---------- Slider hero ---------- */
-.rs-hero {
-  width: min(100%, 1180px);
-  padding-left: 1.5vw;
-  pointer-events: none;
-  text-align: left;
-}
-
-.rs-question {
-  position: relative;
-  z-index: 1;
-  margin: 12px 0 0;
-  max-width: 26ch;
-  font-family: var(--rs-display);
-  font-weight: 700;
-  font-size: clamp(2rem, 2.9vw, 3.1rem);
-  line-height: 1.12;
-  letter-spacing: -0.015em;
-  color: var(--rs-white);
-  text-wrap: balance;
-}
-
-.rs-stage {
-  display: flex;
-  align-items: center;
-  gap: 2vw;
-  margin-top: 0.5vh;
-}
-
-.rs-pie {
-  position: relative;
-  isolation: isolate;
-  flex-shrink: 0;
-  width: clamp(420px, 54vh, 600px);
-  aspect-ratio: 1;
-  margin-left: -4%;
-}
-
-/* Ripples radiating from the chart — the screen's one background motif. */
-.rs-pie::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  left: 50%;
-  top: 50%;
-  width: 330%;
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  background: repeating-radial-gradient(circle, transparent 0 68px, rgba(255, 255, 255, 0.075) 68px 70px);
-  -webkit-mask-image: radial-gradient(circle, #000 18%, transparent 68%);
-  mask-image: radial-gradient(circle, #000 18%, transparent 68%);
-}
-
-.rs-pie.is-locked::before {
-  animation: rs-ripple 0.9s cubic-bezier(0.2, 0.8, 0.3, 1) both;
-}
-
-@keyframes rs-ripple {
-  0% { transform: translate(-50%, -50%) scale(0.94); opacity: 1; }
-  35% { opacity: 1; }
-  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
-}
-
-.rs-pie-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-
-.rs-pie-base {
-  fill: var(--rs-disc);
-}
-
-.rs-pie-tick {
-  stroke: rgba(23, 15, 61, 0.45);
-  stroke-width: 4;
-  stroke-linecap: round;
-}
-
-.rs-pie-wedge {
-  fill: var(--rs-accent);
-}
-
-.rs-pie-wedge-g {
-  transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.4);
-}
-
-.rs-pie-tip {
-  fill: var(--rs-white);
-}
-
-.rs-pie-stem {
-  stroke: rgba(255, 255, 255, 0.35);
-  stroke-width: 3;
-  stroke-linecap: round;
-}
-
-.rs-pie-pin {
-  position: absolute;
-  z-index: 2;
-  aspect-ratio: 1;
-  transform: translate(-50%, -50%);
-  animation: rs-pin-pop 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
-  transition: opacity 0.3s ease;
-}
-
-.rs-pie-pin-face {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #4a3aa8;
-  box-shadow: 0 0 0 3px var(--rs-white), 0 6px 14px rgba(0, 0, 0, 0.35);
-  transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.4), box-shadow 0.3s ease;
-}
-
-.rs-pie-pin.tier-perfect .rs-pie-pin-face {
-  box-shadow: 0 0 0 4px var(--rs-accent), 0 6px 14px rgba(0, 0, 0, 0.35);
-}
-
-.rs-pie-pin.tier-miss .rs-pie-pin-face {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.45), 0 6px 14px rgba(0, 0, 0, 0.35);
-}
-
-.rs-pie.is-dense .rs-pie-pin-face { box-shadow: 0 0 0 2px var(--rs-white); }
-.rs-pie.is-dense .rs-pie-pin.tier-perfect .rs-pie-pin-face { box-shadow: 0 0 0 3px var(--rs-accent); }
-.rs-pie.is-dense .rs-pie-pin.tier-miss .rs-pie-pin-face { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45); }
-
-/* Spotlight: the featured player's mark grows and explains itself. */
-.rs-pie-pin.is-spot {
-  z-index: 5;
-}
-
-.rs-pie-pin.is-spot .rs-pie-pin-face {
-  transform: scale(1.55);
-  box-shadow: 0 0 0 4px var(--rs-white), 0 10px 26px rgba(0, 0, 0, 0.5);
-}
-
-.rs-pie-pin.is-dimmed {
-  opacity: 0.35;
-}
-
-.rs-pie-pin-tag {
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 22px);
-  transform: translateX(-50%);
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 8px 16px 9px;
-  border-radius: 12px;
-  background: var(--rs-white);
-  color: #1b1140;
-  white-space: nowrap;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
-  animation: rs-tag-in 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.15s both;
-}
-
-.rs-pie-pin.is-upper .rs-pie-pin-tag {
-  top: auto;
-  bottom: calc(100% + 22px);
-}
-
-.rs-pie-pin-tag b {
-  font-family: var(--rs-num);
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-}
-
-.rs-pie-pin-tag i {
-  font-style: normal;
-  font-size: 22px;
-  font-weight: 800;
-  color: #db1a72;
-}
-
-@keyframes rs-tag-in {
-  0% { opacity: 0; transform: translateX(-50%) scale(0.7); }
-  100% { opacity: 1; transform: translateX(-50%) scale(1); }
-}
-
-.rs-pie-spot-ray {
-  stroke: var(--rs-white);
-  stroke-width: 5;
-  stroke-linecap: round;
-  stroke-dasharray: 1;
-  animation: rs-draw 0.4s ease-out both;
-}
-
-.rs-pie-spot-arc {
-  fill: none;
-  stroke: var(--rs-white);
-  stroke-width: 9;
-  stroke-linecap: round;
-  stroke-dasharray: 1;
-  animation: rs-draw 0.55s ease-out 0.35s both;
-}
-
-@keyframes rs-draw {
-  from { stroke-dashoffset: 1; }
-  to { stroke-dashoffset: 0; }
-}
-
-@keyframes rs-pin-pop {
-  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3); }
-  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-}
-
-.rs-readout {
-  position: relative;
-  z-index: 1;
-  min-width: 0;
-}
-
-.rs-number {
-  display: flex;
-  align-items: flex-start;
-  font-family: var(--rs-num);
-  font-weight: 900;
-  font-size: clamp(6.5rem, 9.6vw, 10.5rem);
-  line-height: 0.9;
-  letter-spacing: -0.05em;
-  color: var(--rs-white);
-  font-variant-numeric: tabular-nums;
-  transform-origin: 0% 70%;
-  transition: color 0.2s ease;
-}
-
-.rs-number.is-locked {
-  color: var(--rs-accent);
-  animation: rs-lock 0.42s cubic-bezier(0.2, 0.9, 0.25, 1.3) both;
-}
-
-.rs-number-pct {
-  margin-top: 0.08em;
-  margin-left: 0.03em;
-  font-size: 0.42em;
-}
-
-@keyframes rs-lock {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.07); }
-  100% { transform: scale(1); }
-}
-
-.rs-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  margin: 28px 0 0 0.4em;
-}
-
-.rs-stat dt {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--rs-dim);
-}
-
-.rs-stat dd {
-  margin: 2px 0 0;
-  font-family: var(--rs-display);
-  font-weight: 800;
-  font-size: clamp(1.8rem, 2.4vw, 2.5rem);
-  line-height: 1.05;
-  color: var(--rs-white);
-  white-space: nowrap;
-}
-
-.rs-stat-dim {
-  margin-left: 0.2em;
-  color: var(--rs-accent);
-}
-
-.rs-fade-up-enter-active {
-  transition: opacity 0.35s ease 0.15s, transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1) 0.15s;
-}
-.rs-fade-up-enter-from {
-  opacity: 0;
-  transform: translateY(10px);
-}
-
-/* ---------- Higher / lower + ordering (white cards read fine on the dark stage) ---------- */
-.rs-ribbon-row {
-  display: flex;
-  align-items: center;
-}
-.rs-ribbon-row.is-centered { justify-content: center; }
-.rs-ribbon {
-  font-family: var(--rs-display);
-  font-weight: 800;
-  font-size: clamp(2.2rem, 3.2vw, 3.4rem);
-  line-height: 1;
-  color: var(--rs-white);
-}
-
-.ss-hl-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  min-height: 230px;
-  padding: 30px 32px 28px;
-  border-radius: 6px;
-  background: var(--rs-disc);
-  color: var(--rs-white);
-  text-align: left;
-  transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.3s ease;
-}
-
-.ss-hl-card.is-winner {
-  background: var(--rs-accent);
-  color: #ffffff;
-  transform: scale(1.04);
-}
-
-.ss-hl-card.is-loser {
-  opacity: 0.5;
-  transform: scale(0.97);
-}
-
-.ss-hl-card.is-placeholder {
-  background: var(--rs-faint);
-}
-
-.rs-hl-letter {
-  font-family: var(--rs-display);
-  font-weight: 800;
-  font-size: 22px;
-  opacity: 0.7;
-}
-
-.rs-hl-pct {
-  font-family: var(--rs-num);
-  font-weight: 900;
-  font-size: clamp(3.4rem, 5.2vw, 5rem);
-  line-height: 0.9;
-}
-
-.rs-hl-text {
-  font-size: clamp(1.05rem, 1.4vw, 1.35rem);
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.ss-order-row {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  padding: 14px 22px;
-  border-radius: 6px;
-  background: var(--rs-disc);
-}
-
-.ss-order-rank {
-  flex-shrink: 0;
-  width: 44px;
-  font-family: var(--rs-display);
-  font-weight: 900;
-  font-size: 40px;
-  line-height: 1;
-  color: var(--rs-dim);
-}
-
-.ss-order-row.is-top {
-  background: var(--rs-accent);
-}
-.ss-order-row.is-top .ss-order-rank,
-.ss-order-row.is-top .rs-order-text,
-.ss-order-row.is-top .ss-order-pct {
-  color: #ffffff;
-}
-
-.rs-order-text {
-  flex: 1;
-  text-align: left;
-  color: var(--rs-white);
-  font-size: clamp(1rem, 1.3vw, 1.2rem);
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.ss-order-pct {
-  flex-shrink: 0;
-  font-family: var(--rs-num);
-  font-weight: 900;
-  font-size: clamp(1.6rem, 2vw, 2.1rem);
-  color: var(--rs-white);
-}
-
-/* ---------- Results list (white cards) ---------- */
-.rs-row {
-  --navy: #1b1140;
-  filter: drop-shadow(0 5px 0 rgba(8, 4, 28, 0.75));
-}
-
-.rs-row-card {
-  position: relative;
-  isolation: isolate;
-  padding: 10px 18px 10px 14px;
-}
-
-.rs-row-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: #ffffff;
-  clip-path: polygon(0.6% 3%, 99.4% 0, 100% 92%, 99% 100%, 0 97%);
-}
-
-/* Spotlight: one of the three best guessers gets a bigger card for a moment. */
-.rs-row {
-  transition: margin 0.35s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.rs-row-card {
-  transform-origin: 50% 50%;
-  transition: transform 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.25);
-}
-
-.rs-row.is-spotlight {
-  position: relative;
-  z-index: 3;
-  margin-block: 16px;
-}
-
-.rs-row.is-spotlight .rs-row-card {
-  transform: scale(1.13);
-}
-
-.rs-row.is-compact .rs-row-card {
-  padding: 6px 14px 6px 12px;
-}
-
-.rs-row.is-leader .rs-row-card::before {
-  background: var(--rs-accent);
-}
-
-.rs-row.is-score-slammed .rs-row-card {
-  animation: rs-row-bump 0.3s ease-out;
-}
-
-@keyframes rs-row-bump {
-  0% { transform: translateX(0); }
-  40% { transform: translateX(-6px); }
-  100% { transform: translateX(0); }
-}
-
-.rs-rank {
-  font-weight: 900;
-  color: var(--navy);
-  text-align: center;
-}
-
-.rs-row-avatar {
-  border-radius: 12px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #efecfa;
-}
-
-.rs-name {
-  font-weight: 800;
-  line-height: 1.15;
-  color: var(--navy);
-}
-
-.rs-verdict {
-  margin-top: 2px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  line-height: 1.1;
-}
-
-.rs-verdict.is-great { color: #db1a72; }
-.rs-verdict.is-good { color: #4338ca; }
-.rs-verdict.is-mid { color: #b45309; }
-.rs-verdict.is-miss,
-.rs-verdict.is-none { color: #8d89a6; }
-
-.rs-guess {
-  font-weight: 700;
-  color: rgba(27, 17, 64, 0.55);
-}
-
-.rs-guess.is-empty {
-  color: #b9b6cc;
-}
-
-.rs-score {
-  font-weight: 900;
-  color: var(--navy);
-  display: inline-block;
-}
-
-.rs-row.is-leader .rs-rank,
-.rs-row.is-leader .rs-name,
-.rs-row.is-leader .rs-score,
-.rs-row.is-leader .rs-verdict { color: #ffffff; }
-.rs-row.is-leader .rs-guess { color: rgba(255, 255, 255, 0.8); }
-.rs-row.is-leader .rs-row-avatar { background: rgba(255, 255, 255, 0.85); }
-
-.rs-score.is-slammed {
-  animation: rs-score-pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.4);
-}
-
-@keyframes rs-score-pop {
-  0% { transform: scale(1); }
-  45% { transform: scale(1.18); }
-  100% { transform: scale(1); }
-}
-
-.rs-points {
-  position: absolute;
-  right: -6px;
-  top: -18px;
-  z-index: 30;
-  padding: 3px 10px 4px;
-  font-size: 14px;
-  font-weight: 900;
-  clip-path: polygon(4% 0, 100% 6%, 96% 100%, 0 94%);
-}
-
-.rs-points.is-gain { background: #4338ca; color: #ffffff; }
-.rs-points.is-jackpot { background: var(--navy); color: #ffffff; }
-.rs-points.is-zero { background: #cfcce0; color: var(--navy); }
-
-/* ---------- Survey (host): white card, same family as lobby cards ---------- */
-.survey-host {
-  padding-top: 3.5rem;
-}
-
-.survey-host-kicker {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.7);
-}
-
-.survey-host-title {
-  margin: 10px 0 12px;
-  font-size: clamp(2rem, 3.4vw, 3.4rem);
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.015em;
-  color: #ffffff;
-  text-wrap: balance;
-}
-
-.survey-host-lead {
-  max-width: 34rem;
-  margin: 0 auto 28px;
-  font-size: clamp(1rem, 1.2vw, 1.2rem);
-  font-weight: 500;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.82);
-}
-
-.survey-host-card {
-  margin-bottom: 28px;
-  padding: 26px 30px 24px;
-  border-radius: 24px;
-  background: #ffffff;
-  color: #0c234a;
-  box-shadow: 0 18px 40px rgba(8, 21, 48, 0.35);
-  text-align: left;
-}
-
-.survey-host-count {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-
-.survey-host-count-num {
-  font-family: 'Unbounded', 'Rubik', sans-serif;
-  font-size: 44px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-
-.survey-host-count-num i {
-  font-style: normal;
-  color: rgba(12, 35, 74, 0.35);
-}
-
-.survey-host-count-label {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: rgba(12, 35, 74, 0.55);
-}
-
-.survey-host-bar {
-  height: 12px;
-  margin: 14px 0 22px;
-  border-radius: 999px;
-  background: #e6eaf2;
-  overflow: hidden;
-}
-
-.survey-host-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: #ff2e8c;
-  transition: width 0.5s cubic-bezier(0.2, 0.9, 0.3, 1);
-}
-
-.survey-host-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 12px 8px;
-  max-height: 17rem;
-  overflow-y: auto;
-}
-
-.survey-host-chip {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  opacity: 0.45;
-  transition: opacity 0.3s ease;
-}
-
-.survey-host-chip.is-ready {
-  opacity: 1;
-}
-
-.survey-host-avatar {
-  position: relative;
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  background: #eef2f8;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.survey-host-check {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  background: #10b981;
-  border: 2px solid #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.survey-host-check svg {
-  width: 10px;
-  height: 10px;
-  fill: none;
-  stroke: #ffffff;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.survey-host-name {
-  width: 100%;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 700;
-  text-align: center;
-  color: #0c234a;
-}
-
-/* Ensure no unwanted browser vertical scrollbar tracks on results screen / host display */
-body:has(.results-edge-list) {
-  overflow: hidden !important;
-}
-
-/* Points Badge pop-in and float-out (Jackbox style) */
-.points-badge-enter-active {
-  animation: pointsBadgePop 0.42s cubic-bezier(0.175, 0.885, 0.32, 1.35) both;
-}
-.points-badge-leave-active {
-  transition: opacity 0.4s ease-out, transform 0.4s ease-out;
-}
-.points-badge-leave-to {
-  opacity: 0;
-  transform: translateY(-8px) scale(0.9);
-}
-
-@keyframes pointsBadgePop {
-  0% {
-    opacity: 0;
-    transform: scale(0.2) translateY(6px);
-  }
-  60% {
-    opacity: 1;
-    transform: scale(1.3) translateY(-2px);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
 @keyframes percentBallPop {
   0% { opacity: 0; transform: scale(0.12); }
   65% { opacity: 1; transform: scale(1.22); }
@@ -7747,34 +4957,6 @@ body:has(.results-edge-list) {
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
-}
-
-.player-reveal-enter-active {
-  animation: playerSlideIn 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-}
-.player-reveal-leave-active {
-  transition: all 0.3s ease-out;
-}
-.player-reveal-enter-from, .player-reveal-leave-to {
-  opacity: 0;
-  transform: translateX(100px) scale(0.5) rotate(10deg);
-}
-.player-reveal-move {
-  transition: transform 0.5s ease;
-}
-
-@keyframes playerSlideIn {
-  0% {
-    opacity: 0;
-    transform: translateX(200px) scale(0.3) rotate(20deg);
-  }
-  50% {
-    transform: translateX(-20px) scale(1.1) rotate(-5deg);
-  }
-  100% {
-    opacity: 1;
-    transform: translateX(0) scale(1) rotate(0deg);
-  }
 }
 
 /* Points pop animation */
@@ -7891,40 +5073,6 @@ body:has(.results-edge-list) {
   transform: scale(0.5);
 }
 
-/* Staged card reveal for higher/lower */
-.reveal-card-enter-active {
-  animation: cardRevealIn 0.8s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.reveal-card-leave-active {
-  transition: all 0.3s ease;
-}
-.reveal-card-enter-from {
-  opacity: 0;
-  transform: scale(0.3) rotateY(90deg);
-}
-@keyframes cardRevealIn {
-  0% { opacity: 0; transform: scale(0.3) rotateY(90deg); }
-  40% { opacity: 0.7; transform: scale(1.05) rotateY(-5deg); }
-  70% { opacity: 0.9; transform: scale(0.98) rotateY(2deg); }
-  100% { opacity: 1; transform: scale(1) rotateY(0); }
-}
-
-/* Ordering reveal */
-.order-reveal-enter-active {
-  animation: orderSlideIn 0.7s cubic-bezier(0.175, 0.885, 0.32, 1.275);
-}
-.order-reveal-leave-active {
-  transition: all 0.3s ease;
-}
-.order-reveal-move {
-  transition: transform 0.5s ease;
-}
-@keyframes orderSlideIn {
-  0% { opacity: 0; transform: translateX(60px) scale(0.8); }
-  60% { opacity: 1; transform: translateX(-8px) scale(1.02); }
-  100% { opacity: 1; transform: translateX(0) scale(1); }
-}
-
 /* Accuracy bar fill animation */
 .accuracy-bar-animate {
   animation: barFillIn 1s ease-out forwards;
@@ -7980,596 +5128,6 @@ body:has(.results-edge-list) {
 
 .hover\:scale-102:hover {
   transform: scale(1.02);
-}
-
-/* ===================================================
-   CINEMATIC JACKBOX ROUND INTRO REVEAL
-   =================================================== */
-
-.cinematic-reveal-stage {
-  background: radial-gradient(circle at 50% 45%, #2a1352 0%, #140728 55%, #07020e 100%);
-  perspective: 1000px;
-}
-
-.cinematic-reveal-stage.is-story {
-  background: #000;
-}
-
-.story-open {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  min-height: 70vh;
-  gap: 2.2rem;
-}
-
-.story-line {
-  position: relative;
-  z-index: 2;
-  margin: 0;
-  max-width: 16ch;
-  font-family: Caveat, cursive;
-  font-size: clamp(2.6rem, 6vw, 4.8rem);
-  font-weight: 600;
-  line-height: 1.05;
-  color: rgba(255, 255, 255, 0.92);
-  animation: story-line-in 0.9s ease;
-}
-
-.story-line.is-sky {
-  position: fixed;
-  top: 5.5vh;
-  left: 0;
-  right: 0;
-  max-width: min(72vw, 36rem);
-  margin: 0 auto;
-  font-size: clamp(1.7rem, 3.4vw, 2.7rem);
-  line-height: 1.12;
-  text-align: center;
-}
-
-.story-line.is-sky.is-high {
-  top: 1.2vh;
-  max-width: min(42vw, 20rem);
-  font-size: clamp(1.2rem, 2.3vw, 1.8rem);
-  line-height: 1.05;
-}
-
-.story-line.is-sky.is-crow {
-  top: 8vh;
-  max-width: min(78vw, 40rem);
-}
-
-.story-line.is-crow {
-  max-width: 22ch;
-  font-family: inherit;
-  font-size: clamp(1.5rem, 3.2vw, 2.35rem);
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: #f6f1e6;
-}
-
-.story-crow {
-  position: fixed;
-  inset: 0;
-  z-index: 1;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  object-position: center bottom;
-  pointer-events: none;
-  animation: story-line-in 1.1s ease;
-}
-
-.story-skip {
-  position: fixed;
-  z-index: 2;
-  top: 1.1rem;
-  right: 1.3rem;
-  border: 0;
-  background: transparent;
-  color: rgba(255, 255, 255, 0.38);
-  font-size: 0.75rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.story-skip.is-left {
-  right: auto;
-  left: 1.3rem;
-}
-
-.story-skip:hover {
-  color: rgba(255, 255, 255, 0.7);
-}
-
-.brief-open {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.6rem;
-  min-height: 62vh;
-  width: min(920px, 92vw);
-}
-
-.brief-line {
-  max-width: 14em;
-  text-align: center;
-}
-
-.brief-sub {
-  margin: 0;
-  max-width: 22em;
-  font-family: Caveat, cursive;
-  font-size: clamp(1.7rem, 3.2vw, 2.5rem);
-  font-weight: 600;
-  line-height: 1.15;
-  text-align: center;
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.brief-play {
-  flex-direction: row;
-  gap: clamp(1.5rem, 4vw, 4rem);
-  align-items: center;
-}
-
-.brief-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
-  text-align: left;
-}
-
-.brief-copy .brief-line,
-.brief-copy .brief-sub {
-  text-align: left;
-}
-
-.brief-phone {
-  width: min(15rem, 34vh);
-  height: auto;
-  flex: none;
-  animation: intro-phone-float 3.4s ease-in-out infinite;
-}
-
-@media (max-width: 800px) {
-  .brief-play {
-    flex-direction: column;
-  }
-
-  .brief-copy,
-  .brief-copy .brief-line,
-  .brief-copy .brief-sub {
-    align-items: center;
-    text-align: center;
-  }
-}
-
-.brief-dots {
-  display: flex;
-  gap: 0.55rem;
-  z-index: 2;
-  padding-bottom: 1.3rem;
-}
-
-.brief-dots i {
-  width: 1.35rem;
-  height: 2px;
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.brief-dots i.is-on {
-  background: #ff4d9a;
-}
-
-@keyframes intro-phone-float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
-}
-
-@keyframes story-line-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* 1. Flash Overlay */
-.cinematic-flash-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 35;
-  pointer-events: none;
-  animation: cinematicFlash 0.75s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
-}
-
-@keyframes cinematicFlash {
-  0% {
-    opacity: 1;
-    background: #ffffff;
-  }
-  25% {
-    opacity: 0.9;
-    background: radial-gradient(circle at 50% 50%, #ffffff 0%, var(--round-accent, #fbbf24) 60%, rgba(255,255,255,0.4) 100%);
-  }
-  60% {
-    opacity: 0.35;
-  }
-  100% {
-    opacity: 0;
-    visibility: hidden;
-  }
-}
-
-/* 2. Expanding Shockwave Ring */
-.cinematic-shockwave {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 260px;
-  height: 260px;
-  margin-top: -130px;
-  margin-left: -130px;
-  border-radius: 50%;
-  border: 8px solid var(--round-accent, #ec4899);
-  box-shadow: 0 0 50px var(--round-glow, rgba(236, 72, 153, 0.8));
-  pointer-events: none;
-  z-index: 10;
-  animation: shockwaveExpand 1.4s cubic-bezier(0.1, 0.8, 0.3, 1) 0.32s both;
-}
-
-@keyframes shockwaveExpand {
-  0% {
-    transform: scale(0.1);
-    opacity: 1;
-    border-width: 14px;
-  }
-  65% {
-    opacity: 0.7;
-    border-width: 5px;
-  }
-  100% {
-    transform: scale(4.8);
-    opacity: 0;
-    border-width: 1px;
-  }
-}
-
-/* 3. Jackbox Sunburst Rays */
-.cinematic-sunburst {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 220vmax;
-  height: 220vmax;
-  transform: translate(-50%, -50%);
-  background: repeating-conic-gradient(
-    from 0deg,
-    rgba(255, 255, 255, 0.04) 0deg 10deg,
-    transparent 10deg 20deg
-  );
-  pointer-events: none;
-  z-index: 5;
-  animation: sunburstRotate 45s linear infinite;
-}
-
-@keyframes sunburstRotate {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
-/* 4. Ambient Sparkles / Confetti Particles */
-.cinematic-particles {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 8;
-  overflow: hidden;
-}
-
-.cinematic-particle {
-  position: absolute;
-  border-radius: 50%;
-  animation: floatParticle 3.5s ease-in-out infinite alternate;
-}
-
-.particle-1  { width: 8px;  height: 8px;  top: 18%; left: 15%; background: #facc15; animation-delay: 0.1s; }
-.particle-2  { width: 12px; height: 12px; top: 28%; right: 18%; background: #ec4899; animation-delay: 0.4s; }
-.particle-3  { width: 6px;  height: 6px;  top: 65%; left: 12%; background: #38bdf8; animation-delay: 0.7s; }
-.particle-4  { width: 10px; height: 10px; top: 72%; right: 14%; background: #4ade80; animation-delay: 0.2s; }
-.particle-5  { width: 14px; height: 14px; top: 22%; left: 40%; background: #a855f7; animation-delay: 0.5s; opacity: 0.6; }
-.particle-6  { width: 8px;  height: 8px;  top: 80%; left: 35%; background: #f43f5e; animation-delay: 0.9s; }
-.particle-7  { width: 10px; height: 10px; top: 40%; left: 8%;  background: #fbbf24; animation-delay: 0.3s; }
-.particle-8  { width: 12px; height: 12px; top: 45%; right: 8%; background: #06b6d4; animation-delay: 0.6s; }
-.particle-9  { width: 6px;  height: 6px;  top: 85%; right: 30%; background: #e879f9; animation-delay: 0.8s; }
-.particle-10 { width: 8px;  height: 8px;  top: 15%; right: 38%; background: #fb923c; animation-delay: 0.15s; }
-.particle-11 { width: 10px; height: 10px; top: 55%; left: 22%; background: #34d399; animation-delay: 0.45s; }
-.particle-12 { width: 7px;  height: 7px;  top: 35%; right: 25%; background: #f472b6; animation-delay: 0.75s; }
-.particle-13 { width: 12px; height: 12px; top: 70%; left: 48%; background: #fef08a; animation-delay: 0.35s; }
-.particle-14 { width: 6px;  height: 6px;  top: 25%; left: 28%; background: #67e8f9; animation-delay: 0.65s; }
-.particle-15 { width: 9px;  height: 9px;  top: 60%; right: 22%; background: #c084fc; animation-delay: 0.25s; }
-.particle-16 { width: 11px; height: 11px; top: 12%; left: 55%; background: #fdba74; animation-delay: 0.85s; }
-.particle-17 { width: 7px;  height: 7px;  top: 48%; left: 38%; background: #86efac; animation-delay: 0.55s; }
-.particle-18 { width: 10px; height: 10px; top: 78%; right: 42%; background: #f43f5e; animation-delay: 0.95s; }
-
-@keyframes floatParticle {
-  0% { transform: translateY(0) scale(0.8); opacity: 0.3; }
-  50% { transform: translateY(-16px) scale(1.2); opacity: 0.9; }
-  100% { transform: translateY(-30px) scale(0.9); opacity: 0.4; }
-}
-
-/* 5. Letterbox Bars */
-.cinematic-letterbox-top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.75) 75%, transparent 100%);
-  display: flex;
-  justify-content: center;
-  z-index: 30;
-  animation: letterboxTopSlide 0.5s ease-out both;
-}
-
-.cinematic-letterbox-bottom {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  background: linear-gradient(0deg, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.8) 75%, transparent 100%);
-  display: flex;
-  justify-content: center;
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
-  padding-top: 1rem;
-  z-index: 30;
-  animation: letterboxBottomSlide 0.5s ease-out both;
-}
-
-@keyframes letterboxTopSlide {
-  from { transform: translateY(-100%); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-@keyframes letterboxBottomSlide {
-  from { transform: translateY(100%); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-/* Timer progress fill (4s countdown) */
-.cinematic-timer-fill {
-  background: linear-gradient(90deg, #ec4899 0%, #f59e0b 50%, #10b981 100%);
-  box-shadow: 0 0 10px var(--round-glow, rgba(236, 72, 153, 0.8));
-  animation: cinematicTimerProgress 4s linear forwards;
-}
-
-@keyframes cinematicTimerProgress {
-  0% { width: 0%; }
-  100% { width: 100%; }
-}
-
-/* 6. Stamp Slam Animation */
-.cinematic-stamp-wrapper {
-  animation: stampSlam 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.35) 0.42s both;
-}
-
-.cinematic-round-stamp {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 24px;
-  background: linear-gradient(180deg, #3d1b6b 0%, #1d0937 100%);
-  border: 3px solid var(--round-accent, #fbbf24);
-  border-radius: 9999px;
-  box-shadow:
-    0 5px 0 var(--round-shadow, #78350f),
-    0 10px 24px rgba(0, 0, 0, 0.6),
-    0 0 20px var(--round-glow, rgba(251, 191, 36, 0.4));
-  transform: rotate(-1.5deg);
-}
-
-.cinematic-stamp-text {
-  font-size: 1rem;
-  font-weight: 900;
-  letter-spacing: 0.15em;
-  color: #ffffff;
-  text-transform: uppercase;
-  text-shadow: 1px 1px 0 #000;
-}
-
-.cinematic-stamp-star {
-  font-size: 0.85rem;
-  margin: 0 6px;
-  display: inline-block;
-  vertical-align: middle;
-}
-
-.cinematic-stamp-sub {
-  font-size: 0.7rem;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  color: var(--round-accent, #fde047);
-  text-transform: uppercase;
-}
-
-@keyframes stampSlam {
-  0% {
-    transform: translateY(-90px) scale(2.4) rotate(-10deg);
-    opacity: 0;
-    filter: blur(8px);
-  }
-  60% {
-    transform: translateY(4px) scale(0.96) rotate(-1deg);
-    opacity: 1;
-    filter: blur(0);
-  }
-  100% {
-    transform: translateY(0) scale(1) rotate(-1.5deg);
-    opacity: 1;
-  }
-}
-
-/* 7. Icon Punch Animation */
-.cinematic-icon-box {
-  animation: iconPunch 0.75s cubic-bezier(0.34, 1.56, 0.64, 1) 0.62s both;
-}
-
-.cinematic-icon-aura {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 140px;
-  height: 140px;
-  transform: translate(-50%, -50%);
-  background: radial-gradient(circle, var(--round-glow, rgba(236, 72, 153, 0.6)) 0%, transparent 70%);
-  border-radius: 50%;
-  pointer-events: none;
-  animation: pulseAura 2s ease-in-out infinite alternate;
-}
-
-@keyframes pulseAura {
-  0% { transform: translate(-50%, -50%) scale(0.85); opacity: 0.6; }
-  100% { transform: translate(-50%, -50%) scale(1.35); opacity: 1; }
-}
-
-@keyframes iconPunch {
-  0% {
-    transform: scale(3.6) rotate(-25deg);
-    opacity: 0;
-    filter: blur(14px);
-  }
-  65% {
-    transform: scale(0.88) rotate(5deg);
-    opacity: 1;
-    filter: blur(0);
-  }
-  100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 1;
-  }
-}
-
-/* 8. Title Slam & 3D Typography */
-.cinematic-title-wrapper {
-  animation: titleDropSlam 0.7s cubic-bezier(0.175, 0.885, 0.32, 1.3) 0.82s both;
-}
-
-.cinematic-title {
-  color: #ffffff;
-  letter-spacing: 0.02em;
-  text-shadow:
-    0 2px 0 #ffffff,
-    0 4px 0 var(--round-accent, #ec4899),
-    0 8px 0 var(--round-shadow, #3b0764),
-    0 12px 0 #120324,
-    0 16px 30px rgba(0, 0, 0, 0.9),
-    0 0 45px var(--round-glow, rgba(236, 72, 153, 0.7));
-}
-
-@keyframes titleDropSlam {
-  0% {
-    transform: scale(2.4) translateY(-50px);
-    opacity: 0;
-    filter: blur(12px);
-  }
-  60% {
-    transform: scale(0.96) translateY(3px);
-    opacity: 1;
-    filter: blur(0);
-  }
-  100% {
-    transform: scale(1) translateY(0);
-    opacity: 1;
-  }
-}
-
-/* 9. Chunky Jackbox Plaque */
-.cinematic-plaque-wrapper {
-  animation: plaqueSlideUp 0.65s cubic-bezier(0.175, 0.885, 0.32, 1.25) 1.05s both;
-}
-
-.cinematic-plaque {
-  position: relative;
-  background: linear-gradient(180deg, #3d2067 0%, #1e0d37 100%);
-  border: 3px solid rgba(255, 255, 255, 0.22);
-  border-top: 3px solid rgba(255, 255, 255, 0.45);
-  border-radius: 24px;
-  padding: 20px 24px;
-  box-shadow:
-    0 8px 0 #0d041a,
-    0 16px 36px rgba(0, 0, 0, 0.6);
-  overflow: hidden;
-}
-
-.cinematic-plaque-highlight {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: linear-gradient(90deg, transparent, var(--round-accent, #ec4899), transparent);
-}
-
-.cinematic-pill-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: rgba(0, 0, 0, 0.35);
-  border: 2px solid rgba(255, 255, 255, 0.15);
-  padding: 6px 14px;
-  border-radius: 9999px;
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
-}
-
-@keyframes plaqueSlideUp {
-  0% {
-    transform: translateY(70px) scale(0.85);
-    opacity: 0;
-  }
-  100% {
-    transform: translateY(0) scale(1);
-    opacity: 1;
-  }
-}
-
-@media (min-width: 640px) {
-  .cinematic-round-stamp {
-    flex-direction: row;
-    padding: 10px 28px;
-    gap: 12px;
-  }
-  .cinematic-stamp-sub {
-    border-left: 2px solid rgba(255, 255, 255, 0.2);
-    padding-left: 12px;
-  }
-}
-
-/* Presentation Stories Progress and Fact Transitions */
-.slide-progress-fill {
-  animation: slideFillAnim 5.0s linear forwards;
-}
-
-@keyframes slideFillAnim {
-  0% { width: 0%; }
-  100% { width: 100%; }
-}
-
-.fact-fade-enter-active {
-  transition: all 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.25);
-}
-.fact-fade-leave-active {
-  transition: all 0.18s ease-in;
-}
-.fact-fade-enter-from {
-  opacity: 0;
-  transform: translateY(16px) scale(0.96);
-}
-.fact-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-12px) scale(0.96);
 }
 
 .percentage-number {

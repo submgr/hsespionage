@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { synthChime, synthComicPop, synthTap } from '~/utils/soundSynthesizer'
-
-interface TopicStyle {
-  icon: string
-  color: string
-  key: string
-}
+import { synthChime, synthComicPop, synthTap, synthWhoosh } from '~/utils/soundSynthesizer'
+import { TOPIC_WHEEL_LABELS, topicColor, topicIcon, topicKey } from '~/utils/topicColors'
+import { TOPIC_WHEEL_INTRO_MS, TOPIC_WHEEL_SPIN_MS } from '~/utils/topicWheel'
 
 interface WheelSlot {
   uid: number
@@ -21,6 +17,9 @@ const props = defineProps<{
   targetTopic: string
   roundLabel: string
   roundTitle: string
+  /** 1-based number of the upcoming question within the round. */
+  questionNumber?: number
+  questionCount?: number
   frozen?: boolean
   spinKey: number
   muted: boolean
@@ -30,7 +29,7 @@ const emit = defineEmits<{
   locked: []
 }>()
 
-const SPIN_MS = 5300
+const SPIN_MS = TOPIC_WHEEL_SPIN_MS
 const WHEEL_RADIUS_U = 225
 const SLOT_ANGLE_DEG = 5.4
 const TOTAL_STEPS = 28
@@ -38,49 +37,30 @@ const START_POS = 4
 const TARGET_POS = START_POS + TOTAL_STEPS // 32
 const TOTAL_SLOTS = TARGET_POS + 5 // buffer past target so right edge always stays full
 
-const TOPIC_CATALOG: { label: string; icon: string; color: string }[] = [
-  { label: 'Учёба', icon: '🎓', color: '#2563eb' },
-  { label: 'Кампус', icon: '🏛️', color: '#0ea5e9' },
-  { label: 'Привычки', icon: '☕', color: '#f59e0b' },
-  { label: 'Психология', icon: '🧠', color: '#a855f7' },
-  { label: 'Карьера', icon: '💼', color: '#10b981' },
-  { label: 'Дружба', icon: '🤝', color: '#ec4899' },
-  { label: 'Эмоции', icon: '💭', color: '#f43f5e' },
-  { label: 'Социальное', icon: '🎭', color: '#8b5cf6' },
-  { label: 'Наука', icon: '🔬', color: '#06b6d4' },
-  { label: 'Технологии', icon: '💻', color: '#3b82f6' },
-  { label: 'Дедлайны', icon: '⏰', color: '#ef4444' },
-  { label: 'Поддержка', icon: '🫶', color: '#14b8a6' },
-  { label: 'Общее', icon: '✨', color: '#eab308' },
-]
+// Rim of the (mostly off-screen) wheel, in --u units relative to the top of .tw-wheel-zone.
+// Must match .tw-rim-arc: width 2 × RIM_RADIUS_U, top RIM_TOP_U.
+const RIM_RADIUS_U = 228
+const RIM_TOP_U = -1.5
+// Cards are fully opaque up to this angle and gone by EDGE_FADE_END_DEG, so cards that
+// would be clipped by the screen edge fade out instead of being cut in half.
+const EDGE_FADE_START_DEG = 6.5
+const EDGE_FADE_END_DEG = 12.5
 
-const normalizeTopicKey = (text: string) =>
-  text.trim().toLowerCase().replace(/ё/g, 'е')
-
-const resolveTopicStyle = (label: string, fallbackIndex = 0): TopicStyle => {
-  const key = normalizeTopicKey(label)
-  const hit = TOPIC_CATALOG.find((item) => normalizeTopicKey(item.label) === key)
-  if (hit) return { icon: hit.icon, color: hit.color, key }
-  const extra: Record<string, { icon: string; color: string }> = {
-    сравнение: { icon: '⚖️', color: '#f59e0b' },
-    сортировка: { icon: '🪜', color: '#ec4899' },
-    вопрос: { icon: '🎯', color: '#2563eb' },
-  }
-  const extraHit = extra[key]
-  if (extraHit) return { icon: extraHit.icon, color: extraHit.color, key }
-  const pick = TOPIC_CATALOG[fallbackIndex % TOPIC_CATALOG.length]
-  return { icon: '🎯', color: pick.color, key }
-}
+const TOPIC_CATALOG = TOPIC_WHEEL_LABELS.map((label) => ({
+  label,
+  icon: topicIcon(label),
+  color: topicColor(label),
+}))
 
 const buildWheelSlots = (targetRaw: string): WheelSlot[] => {
   const targetLabel = targetRaw.trim() || 'Вопрос'
-  const targetStyle = resolveTopicStyle(targetLabel)
+  const targetKey = topicKey(targetLabel)
 
-  const pool = TOPIC_CATALOG.filter((item) => normalizeTopicKey(item.label) !== targetStyle.key)
+  const pool = TOPIC_CATALOG.filter((item) => topicKey(item.label) !== targetKey)
   const shuffled = [...pool]
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
-    ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+    ;[shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!]
   }
 
   const list: WheelSlot[] = []
@@ -90,19 +70,19 @@ const buildWheelSlots = (targetRaw: string): WheelSlot[] => {
       list.push({
         uid: i,
         label: targetLabel,
-        icon: targetStyle.icon,
-        color: targetStyle.color,
+        icon: topicIcon(targetLabel),
+        color: topicColor(targetLabel),
         isTarget: true,
       })
       continue
     }
-    const candidate = shuffled[cursor % shuffled.length]
+    const candidate = shuffled[cursor % shuffled.length]!
     cursor += 1
     // Keep neighbors visually distinct from the previous card and the winning card.
-    const prevKey = list[i - 1] ? normalizeTopicKey(list[i - 1].label) : ''
+    const prevKey = list[i - 1] ? topicKey(list[i - 1].label) : ''
     let chosen = candidate
-    if (normalizeTopicKey(chosen.label) === prevKey) {
-      chosen = shuffled[cursor % shuffled.length]
+    if (topicKey(chosen.label) === prevKey) {
+      chosen = shuffled[cursor % shuffled.length]!
       cursor += 1
     }
     list.push({
@@ -120,11 +100,14 @@ const wheelSlots = ref<WheelSlot[]>([])
 const wheelPos = ref(START_POS)
 const wheelVelocity = ref(0)
 const wheelLocked = ref(false)
+/** enter: wheel arrives and settles · spin: cards racing past the pointer · locked: topic chosen */
+const phase = ref<'enter' | 'spin' | 'locked'>('enter')
 const pointerKick = ref(false)
 const pegsHit = ref(0)
 
 let rafId = 0
 let kickTimer = 0
+let introTimer = 0
 let lastTapAt = 0
 
 const stopWheelAnimation = () => {
@@ -135,6 +118,10 @@ const stopWheelAnimation = () => {
   if (kickTimer) {
     window.clearTimeout(kickTimer)
     kickTimer = 0
+  }
+  if (introTimer) {
+    window.clearTimeout(introTimer)
+    introTimer = 0
   }
 }
 
@@ -188,6 +175,7 @@ const startWheel = () => {
     wheelPos.value = TARGET_POS
     wheelVelocity.value = 0
     wheelLocked.value = true
+    phase.value = 'locked'
     pointerKick.value = false
     emit('locked')
     return
@@ -197,7 +185,22 @@ const startWheel = () => {
   wheelVelocity.value = 0
   wheelLocked.value = false
   pointerKick.value = false
+  phase.value = 'enter'
 
+  // Let the wheel arrive (CSS entrance) before it starts spinning, so the beat reads as
+  // "here comes the topic draw" instead of cards already flying when the screen appears.
+  introTimer = window.setTimeout(() => {
+    introTimer = 0
+    if (!props.active) return
+    phase.value = 'spin'
+    if (!props.muted) {
+      try { synthWhoosh(0.2) } catch { /* ignore */ }
+    }
+    spin()
+  }, TOPIC_WHEEL_INTRO_MS)
+}
+
+const spin = () => {
   let startedAt = 0
   let lastNow = 0
   let lastPos = START_POS
@@ -233,6 +236,7 @@ const startWheel = () => {
     wheelPos.value = TARGET_POS
     wheelVelocity.value = 0
     wheelLocked.value = true
+    phase.value = 'locked'
     pointerKick.value = false
     rafId = 0
     if (!props.muted) {
@@ -281,12 +285,13 @@ const visibleSlots = computed(() => {
   for (let i = 0; i < list.length; i++) {
     const offset = i - pos
     const angleDeg = offset * SLOT_ANGLE_DEG
-    if (Math.abs(angleDeg) > 16.5) continue
+    if (Math.abs(angleDeg) > EDGE_FADE_END_DEG) continue
 
     const rad = (angleDeg * Math.PI) / 180
     const xU = WHEEL_RADIUS_U * Math.sin(rad)
     const yU = WHEEL_RADIUS_U * (1 - Math.cos(rad))
-    const edgeFade = Math.max(0, Math.min(1, 1 - (Math.abs(angleDeg) - 10.5) / 5.5))
+    const edgeFade = Math.max(0, Math.min(1,
+      1 - (Math.abs(angleDeg) - EDGE_FADE_START_DEG) / (EDGE_FADE_END_DEG - EDGE_FADE_START_DEG)))
     const isWinner = wheelLocked.value && list[i].isTarget
     const isDimmed = wheelLocked.value && !list[i].isTarget
     const liftU = isDimmed ? 2.2 : 0
@@ -316,10 +321,11 @@ const visiblePegs = computed(() => {
   const pegs: { id: number; style: Record<string, string> }[] = []
   for (let step = -4; step <= 4; step++) {
     const angleDeg = (step + 0.5 - frac) * SLOT_ANGLE_DEG
-    if (Math.abs(angleDeg) > 14.5) continue
+    if (Math.abs(angleDeg) > EDGE_FADE_END_DEG) continue
     const rad = (angleDeg * Math.PI) / 180
-    const xU = (WHEEL_RADIUS_U + 9.2) * Math.sin(rad)
-    const yU = (WHEEL_RADIUS_U + 9.2) * (1 - Math.cos(rad)) - 8.6
+    // Centered on the rim line (.tw-peg is offset by half its size in CSS).
+    const xU = RIM_RADIUS_U * Math.sin(rad)
+    const yU = RIM_TOP_U + RIM_RADIUS_U * (1 - Math.cos(rad))
     pegs.push({
       id: step,
       style: {
@@ -341,7 +347,7 @@ const activeCenterColor = computed(() => {
     <div
       v-if="active"
       class="topic-wheel-overlay"
-      :class="{ 'is-locked': wheelLocked }"
+      :class="[`is-${phase}`, { 'is-locked': wheelLocked }]"
       :style="{ '--spot-color': activeCenterColor }"
     >
       <div class="tw-backdrop" />
@@ -355,6 +361,7 @@ const activeCenterColor = computed(() => {
           <div class="tw-round-pill">
             <span class="tw-star">★</span>
             <span>{{ roundLabel }}</span>
+            <span v-if="questionNumber && questionCount" class="tw-round-q">· ВОПРОС {{ questionNumber }}/{{ questionCount }}</span>
             <em v-if="roundTitle">{{ roundTitle }}</em>
           </div>
 
@@ -409,7 +416,7 @@ const activeCenterColor = computed(() => {
         </div>
 
         <div class="tw-footer-hint" :class="{ 'is-locked': wheelLocked }">
-          {{ wheelLocked ? 'ВНИМАНИЕ НА ЭКРАН — ВОПРОС ЗАГРУЖАЕТСЯ!' : 'СЛУЧАЙНЫЙ ВЫБОР ИЗ БАЗЫ ВЫШКИ' }}
+          {{ wheelLocked ? 'ВОПРОС УЖЕ ЛЕТИТ НА ВАШИ ТЕЛЕФОНЫ!' : 'ТЕМА ВОПРОСА — СЛУЧАЙНО ИЗ БАЗЫ ВЫШКИ' }}
         </div>
       </div>
     </div>
@@ -492,11 +499,14 @@ const activeCenterColor = computed(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  padding: calc(4.2 * var(--u)) 0 calc(4.5 * var(--u));
+  padding: calc(4 * var(--u)) 0 calc(4.2 * var(--u));
 }
 
+/* Header + wheel sit centered in the free space; the footer hint stays at the bottom.
+   Vertical budget at 16:9 (56.25u): 4 + ~9 header + 7.5 pointer room + 25 wheel + ~3 footer + 4.2 ≈ 53u. */
 .tw-header {
+  margin-top: auto;
+  animation: twHeaderDrop 0.55s cubic-bezier(0.22, 1.3, 0.36, 1) 0.08s backwards;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -524,6 +534,11 @@ const activeCenterColor = computed(() => {
 .tw-star {
   color: #ffe14d;
   text-shadow: 0 1px 0 #0c234a;
+}
+
+.tw-round-q {
+  color: rgba(255, 255, 255, 0.86);
+  letter-spacing: 0.08em;
 }
 
 .tw-round-pill em {
@@ -564,6 +579,8 @@ const activeCenterColor = computed(() => {
 .tw-wheel-zone {
   position: relative;
   width: 100%;
+  /* Room above the rim for the pointer, so it never overlaps the headline. */
+  margin-top: calc(7.5 * var(--u));
   height: calc(25 * var(--u));
   display: flex;
   align-items: center;
@@ -584,6 +601,7 @@ const activeCenterColor = computed(() => {
   box-shadow: inset 0 calc(0.9 * var(--u)) calc(2.4 * var(--u)) rgba(0, 180, 255, 0.28);
   transition: opacity 0.6s ease;
   pointer-events: none;
+  animation: twFadeIn 0.5s ease-out 0.3s backwards;
 }
 
 .topic-wheel-overlay.is-locked .tw-rim-arc {
@@ -593,11 +611,12 @@ const activeCenterColor = computed(() => {
 .tw-pegs-layer {
   position: absolute;
   left: 50%;
-  top: calc(0.2 * var(--u));
+  top: 0;
   width: 0;
   height: 0;
   z-index: 14;
   transition: opacity 0.5s ease;
+  animation: twFadeIn 0.5s ease-out 0.3s backwards;
 }
 
 .topic-wheel-overlay.is-locked .tw-pegs-layer {
@@ -606,8 +625,9 @@ const activeCenterColor = computed(() => {
 
 .tw-peg {
   position: absolute;
+  /* Offset by half the peg so the script's coordinates are its center (on the rim line). */
   left: calc(-0.65 * var(--u));
-  top: 0;
+  top: calc(-0.65 * var(--u));
   width: calc(1.3 * var(--u));
   height: calc(1.3 * var(--u));
   border-radius: 50%;
@@ -620,7 +640,8 @@ const activeCenterColor = computed(() => {
 .tw-pointer {
   position: absolute;
   left: 50%;
-  top: calc(-5.8 * var(--u));
+  /* ~5.5u tall; the tip bites just past the rim (top -1.5u). */
+  top: calc(-6.2 * var(--u));
   transform: translateX(-50%) rotate(0deg);
   transform-origin: 50% 18%;
   z-index: 20;
@@ -629,6 +650,8 @@ const activeCenterColor = computed(() => {
   align-items: center;
   transition: transform 0.08s ease-out;
   filter: drop-shadow(0 calc(0.55 * var(--u)) 0 #0c234a);
+  /* `backwards`, not `both`: a finished fill would pin transform and kill the peg kicks. */
+  animation: twPointerDrop 0.5s cubic-bezier(0.22, 1.4, 0.36, 1) 0.3s backwards;
 }
 
 .tw-pointer.is-kicked {
@@ -676,6 +699,7 @@ const activeCenterColor = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: twTrackRise 0.75s cubic-bezier(0.2, 1.25, 0.3, 1) 0.42s backwards;
 }
 
 .tw-card {
@@ -796,6 +820,8 @@ const activeCenterColor = computed(() => {
 .tw-spark.s4 { animation: twSpark4 0.85s ease-out both; }
 
 .tw-footer-hint {
+  margin-top: auto;
+  animation: twFadeIn 0.5s ease-out 0.75s backwards;
   padding: calc(0.55 * var(--u)) calc(1.6 * var(--u));
   border-radius: 999px;
   background: rgba(12, 35, 74, 0.72);
@@ -816,13 +842,42 @@ const activeCenterColor = computed(() => {
 }
 
 /* ==================== TRANSITIONS & KEYFRAMES ==================== */
-.tw-fade-enter-active,
+/* No fade-in: the overlay is opaque from its first frame (it replaces the fallen results
+   screen / round intro), and the content choreographs itself in. Fade out into the question. */
 .tw-fade-leave-active {
-  transition: opacity 0.3s ease;
+  transition: opacity 0.45s ease;
 }
-.tw-fade-enter-from,
 .tw-fade-leave-to {
   opacity: 0;
+}
+
+.tw-backdrop {
+  animation: twBackdropIn 0.7s ease-out backwards;
+}
+
+@keyframes twBackdropIn {
+  from { transform: scale(1.08); filter: brightness(0.55); }
+  to { transform: none; filter: none; }
+}
+
+@keyframes twHeaderDrop {
+  from { opacity: 0; transform: translateY(calc(-5 * var(--u))) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes twPointerDrop {
+  from { opacity: 0; transform: translateX(-50%) translateY(calc(-6 * var(--u))); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+
+@keyframes twTrackRise {
+  from { opacity: 0; transform: translateY(calc(26 * var(--u))); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes twFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes twBeamSweepA {
