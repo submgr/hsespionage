@@ -28,7 +28,7 @@ const emit = defineEmits<{ 'toggle-mute': [] }>();
       <div class="flex items-center gap-1.5 text-xs sm:text-sm font-bold">
         <span
           class="font-bold uppercase text-[10px] sm:text-xs tracking-wider"
-          :class="questionStage ? 'text-[#a8c4fa]' : 'text-purple-300'"
+          :class="questionStage ? 'text-[#a8c4fa]' : 'text-[#c9d8f2]'"
         >Играйте на:</span>
         <span
           class="font-mono font-black tracking-wider text-white"

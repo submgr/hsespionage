@@ -24,21 +24,31 @@ const emit = defineEmits<{
   move: [position: number, direction: 'up' | 'down'];
   submit: [];
 }>();
+
+const cardLine = (text?: string | null) => {
+  const short = shortQuestionText(text);
+  if (!short) return '';
+  return short.charAt(0).toUpperCase() + short.slice(1);
+};
 </script>
 
 <template>
   <div class="w-full">
-    <div class="max-w-3xl px-2 md:px-0 mx-auto">
-      <!-- Progress bar -->
-      <div class="mb-4 md:mb-8">
-        <div class="flex justify-between text-xs md:text-sm font-bold text-purple-200 mb-1.5">
-          <span>{{ round.emoji }} {{ round.name }} — Вопрос {{ game.currentQuestionInRound + 1 }}/{{ round.questionCount }}</span>
+    <div class="choice max-w-3xl px-2 md:px-0 mx-auto">
+      <div class="choice-progress">
+        <div class="choice-progress-meta">
+          <span>{{ round.name }}</span>
+          <span>Вопрос {{ game.currentQuestionInRound + 1 }} из {{ round.questionCount }}</span>
         </div>
-        <div class="w-full bg-black/40 h-1.5 md:h-2 rounded-full overflow-hidden">
-          <div
-            class="bg-gradient-to-r from-pink-500 to-purple-500 h-full transition-all duration-500"
-            :style="{ width: progressPercent + '%' }"
-          ></div>
+        <div
+          class="choice-progress-track"
+          role="progressbar"
+          :aria-valuenow="Math.round(progressPercent)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-label="`${round.name}, вопрос ${game.currentQuestionInRound + 1} из ${round.questionCount}`"
+        >
+          <div class="choice-progress-fill" :style="{ width: progressPercent + '%' }"></div>
         </div>
       </div>
 
@@ -53,19 +63,19 @@ const emit = defineEmits<{
             </GameCardQuestion>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <GameCardAnswer side="left" badge="A" badge-color="blue" clickable @click="emit('choose', 'A')">
+              <GameCardAnswer as="button" type="button" class="choice-answer" side="left" badge="A" badge-color="blue" clickable @click="emit('choose', 'A')">
                 <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
-                  {{ shortQuestionText(game.currentPair?.questionA?.text) }}
+                  {{ cardLine(game.currentPair?.questionA?.text) }}
                 </div>
               </GameCardAnswer>
 
-              <GameCardAnswer side="right" badge="B" badge-color="red" clickable @click="emit('choose', 'B')">
+              <GameCardAnswer as="button" type="button" class="choice-answer" side="right" badge="B" badge-color="red" clickable @click="emit('choose', 'B')">
                 <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
-                  {{ shortQuestionText(game.currentPair?.questionB?.text) }}
+                  {{ cardLine(game.currentPair?.questionB?.text) }}
                 </div>
               </GameCardAnswer>
             </div>
-            <div class="text-center mt-4 text-yellow-400 text-sm font-bold animate-pulse">-200 очков за ошибку!</div>
+            <p class="choice-stake">−200 очков, если промахнётесь</p>
           </div>
         </Transition>
 
@@ -102,34 +112,42 @@ const emit = defineEmits<{
                 Расставь от БОЛЬШЕГО к меньшему
               </div>
             </GameCardQuestion>
-            <div class="space-y-3">
-              <div
+            <ol class="order-list">
+              <li
                 v-for="(itemIdx, position) in orderingItems"
                 :key="itemIdx"
-                class="game-card p-4 flex items-center gap-4"
+                class="order-card"
               >
-                <div class="text-3xl font-black text-yellow-400 w-8">{{ position + 1 }}.</div>
-                <div class="flex-1 text-white font-bold text-lg">
-                  {{ shortQuestionText(game.questionTriplet?.questions[itemIdx]?.text) }}
-                </div>
-                <div class="flex flex-col gap-1">
+                <span class="order-rank">{{ position + 1 }}</span>
+                <p class="order-text">{{ cardLine(game.questionTriplet?.questions[itemIdx]?.text) }}</p>
+                <div class="order-moves">
                   <button
-                    @click="emit('move', position, 'up')"
+                    type="button"
+                    aria-label="Поднять выше"
                     :disabled="position === 0"
-                    class="w-10 h-10 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-30 disabled:cursor-not-allowed text-white font-bold"
-                  >▲</button>
+                    @click="emit('move', position, 'up')"
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M3 10.5 8 5.5l5 5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
                   <button
+                    type="button"
+                    aria-label="Опустить ниже"
+                    :disabled="position === orderingItems.length - 1"
                     @click="emit('move', position, 'down')"
-                    :disabled="position === 2"
-                    class="w-10 h-10 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-30 disabled:cursor-not-allowed text-white font-bold"
-                  >▼</button>
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M3 5.5 8 10.5l5-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </button>
                 </div>
-              </div>
-            </div>
-            <button @click="emit('submit')" class="btn-jackbox btn-green w-full text-xl py-4 mt-6">
+              </li>
+            </ol>
+            <button type="button" class="choice-submit" @click="emit('submit')">
               Подтвердить порядок
             </button>
-            <div class="text-center mt-3 text-yellow-400 text-sm font-bold">+3000 очков за идеальный порядок</div>
+            <p class="choice-stake">+3000 очков за точный порядок</p>
           </div>
         </Transition>
 
@@ -157,3 +175,148 @@ const emit = defineEmits<{
     </div>
   </div>
 </template>
+
+<style scoped>
+.choice-progress {
+  margin: 0 0 14px;
+  padding: 10px 12px 11px;
+  border-radius: 16px;
+  background: rgba(246, 249, 252, 0.94);
+  color: #16385c;
+  box-shadow: 0 8px 22px rgba(12, 35, 74, 0.16);
+}
+
+.choice-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.choice-progress-track {
+  height: 6px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: #d5e3f0;
+  overflow: hidden;
+}
+
+.choice-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #e0509a;
+  transition: width 0.45s ease;
+}
+
+.order-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.order-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 84px;
+  padding: 12px 12px 12px 14px;
+  border-radius: 20px;
+  background: rgba(246, 249, 252, 0.96);
+  color: #0c234a;
+  box-shadow: 0 8px 22px rgba(12, 35, 74, 0.16);
+}
+
+.order-rank {
+  flex: none;
+  width: 28px;
+  font-size: 22px;
+  font-weight: 900;
+  line-height: 1;
+  color: #e0509a;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.28;
+}
+
+.order-moves {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.order-moves button {
+  width: 44px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 12px;
+  background: #0c234a;
+  color: #fff;
+  cursor: pointer;
+}
+
+.order-moves button:focus-visible {
+  outline: 3px solid #ffe14d;
+  outline-offset: 2px;
+}
+
+.order-moves button:disabled {
+  background: #d5e0ea;
+  color: #8ea0b5;
+  cursor: default;
+}
+
+.choice-submit {
+  width: 100%;
+  margin-top: 14px;
+  min-height: 52px;
+  border: 0;
+  border-radius: 22px;
+  background: #e0509a;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.choice-submit:hover {
+  background: #ef6aaa;
+}
+
+.choice-submit:focus-visible {
+  outline: 3px solid #0c234a;
+  outline-offset: 3px;
+}
+
+.choice-submit:active {
+  transform: scale(0.98);
+}
+
+.choice-stake {
+  width: fit-content;
+  max-width: 100%;
+  margin: 12px auto 0;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: #ffe14d;
+  color: #0c234a;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.3;
+  text-align: center;
+}
+</style>
