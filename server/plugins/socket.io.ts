@@ -2,6 +2,11 @@ import { Server as SocketServer } from 'socket.io';
 import type { Socket } from 'socket.io';
 import { gameManager, MAX_ACTIVE_GAMES } from '../utils/gameState';
 import { RESEARCH_PASSWORD } from '../utils/researchAuth';
+import {
+  LOBBY_DROP_GRACE_MS,
+  joinFailureMessage,
+  normalizePlayerName,
+} from '../../shared/roomMembership';
 
 const ROOM_CREATE_WINDOW_MS = 60_000;
 const ROOM_CREATE_MAX = 3;
@@ -67,6 +72,37 @@ function scheduleLobbyBroadcast(roomCode: string) {
     if (game?.status === 'LOBBY') io.to(roomCode).emit('update-game', game);
   }, LOBBY_DEBOUNCE_MS);
   lobbyBroadcastTimeouts.set(roomCode, timeout);
+}
+
+const lobbyDropTimers = new Map<string, NodeJS.Timeout>();
+
+function lobbyDropKey(roomCode: string, playerId: string) {
+  return `${roomCode}:${playerId}`;
+}
+
+function cancelLobbyDrop(roomCode: string, playerId: string) {
+  const key = lobbyDropKey(roomCode, playerId);
+  const pending = lobbyDropTimers.get(key);
+  if (pending) clearTimeout(pending);
+  lobbyDropTimers.delete(key);
+}
+
+function scheduleLobbyDrop(roomCode: string, playerId: string) {
+  cancelLobbyDrop(roomCode, playerId);
+  const timeout = setTimeout(() => {
+    lobbyDropTimers.delete(lobbyDropKey(roomCode, playerId));
+    if (gameManager.dropDisconnectedLobbyPlayer(roomCode, playerId)) {
+      scheduleLobbyBroadcast(roomCode);
+    }
+  }, LOBBY_DROP_GRACE_MS);
+  lobbyDropTimers.set(lobbyDropKey(roomCode, playerId), timeout);
+}
+
+function releasePreviousSeat(roomCode: string, previousSocketId: string | undefined, nextSocketId: string) {
+  if (!previousSocketId || previousSocketId === nextSocketId) return;
+  cancelLobbyDrop(roomCode, previousSocketId);
+  io.to(previousSocketId).emit('session-moved');
+  io.sockets.sockets.get(previousSocketId)?.leave(roomCode);
 }
 
 export default defineNitroPlugin((nitroApp) => {
@@ -213,44 +249,86 @@ export default defineNitroPlugin((nitroApp) => {
                 console.log(`[Socket.io] Game created: ${roomCode}, host: ${socket.id}`);
             });
 
-            socket.on('join-game', ({ roomCode, name, avatar }) => {
-                console.log(`[Socket.io] join-game event from ${socket.id}, code: ${roomCode}, name: ${name}, avatar: ${avatar}`);
-                const game = gameManager.getGame(roomCode);
-                
-                if (!game) {
-                    console.log(`[Socket.io] Join failed for ${roomCode}`);
-                    socket.emit('error', 'Комната не найдена');
+            socket.on('join-game', (payload?: { roomCode?: unknown; name?: unknown; avatar?: unknown }) => {
+                const roomCode = gameManager.findRoomCode(payload?.roomCode);
+                const name = normalizePlayerName(payload?.name);
+                console.log(`[Socket.io] join-game event from ${socket.id}, code: ${payload?.roomCode}, name: ${payload?.name}`);
+
+                if (!roomCode) {
+                    socket.emit('error', joinFailureMessage('not_found'));
                     return;
                 }
-                
-                // Check if this is the host reconnecting
-                const isHost = gameManager.isHost(roomCode, socket.id);
-                
-                const success = gameManager.joinGame(roomCode, { 
-                    id: socket.id, 
-                    name, 
-                    isHost: isHost, 
-                    score: 0,
-                    avatar: avatar || 'default'
-                });
-                
-                if (success) {
-                    socket.join(roomCode);
-                    const updatedGame = gameManager.getGame(roomCode);
-                    if (updatedGame?.status === 'LOBBY') {
-                      scheduleLobbyBroadcast(roomCode);
-                    } else {
-                      io.to(roomCode).emit('update-game', updatedGame);
-                    }
-                    socket.emit('host-mode', isHost);
-                    console.log(`[Socket.io] ${name} joined ${roomCode} (isHost: ${isHost})`);
+                if (!name) {
+                    socket.emit('error', joinFailureMessage('bad_name'));
+                    return;
                 }
+
+                const avatar = String(payload?.avatar || 'default');
+                if (gameManager.isHost(roomCode, socket.id)) {
+                    gameManager.joinGame(roomCode, { id: socket.id, name, isHost: true, score: 0, avatar });
+                    socket.join(roomCode);
+                    socket.emit('host-mode', true);
+                    socket.emit('update-game', gameManager.getGame(roomCode));
+                    return;
+                }
+
+                const result = gameManager.joinGame(roomCode, {
+                    id: socket.id,
+                    name,
+                    isHost: false,
+                    score: 0,
+                    avatar,
+                });
+                if (!result.ok) {
+                    console.log(`[Socket.io] Join failed for ${roomCode}: ${result.reason}`);
+                    socket.emit('error', joinFailureMessage(result.reason));
+                    return;
+                }
+
+                releasePreviousSeat(roomCode, result.previousSocketId, socket.id);
+                cancelLobbyDrop(roomCode, socket.id);
+                socket.join(roomCode);
+                const updatedGame = gameManager.getGame(roomCode);
+                const me = updatedGame?.players.find((player) => player.id === socket.id);
+                socket.emit('host-mode', false);
+                if (me && updatedGame) socket.emit('join-ok', { player: me, game: updatedGame });
+                if (updatedGame?.status === 'LOBBY') {
+                    scheduleLobbyBroadcast(roomCode);
+                } else if (updatedGame) {
+                    io.to(roomCode).emit('update-game', updatedGame);
+                }
+                console.log(`[Socket.io] ${name} joined ${roomCode}`);
             });
 
             socket.on('rename-player', ({ roomCode, playerId }) => {
                 if (!gameManager.isHost(roomCode, socket.id)) return;
                 const game = gameManager.renamePlayer(roomCode, socket.id, playerId);
                 if (game) scheduleLobbyBroadcast(roomCode);
+            });
+
+            socket.on('kick-player', ({ roomCode, playerId }: { roomCode?: string; playerId?: string }) => {
+                if (!roomCode || !playerId || !gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.kickPlayer(roomCode, socket.id, playerId);
+                if (!game) return;
+                cancelLobbyDrop(roomCode, playerId);
+                io.to(playerId).emit('kicked', 'Ведущий убрал вас из комнаты');
+                io.sockets.sockets.get(playerId)?.leave(roomCode);
+                scheduleLobbyBroadcast(roomCode);
+                console.log(`[Socket.io] Host kicked ${playerId} from ${roomCode}`);
+            });
+
+            socket.on('leave-room', (payload?: { roomCode?: unknown } | string) => {
+                const raw = typeof payload === 'string' ? payload : payload?.roomCode;
+                const roomCode = gameManager.findRoomCode(raw);
+                if (!roomCode) return;
+                const result = gameManager.leavePlayer(roomCode, socket.id);
+                if (!result) return;
+                cancelLobbyDrop(roomCode, socket.id);
+                socket.leave(roomCode);
+                socket.emit('left-room');
+                if (result.game.status === 'LOBBY') scheduleLobbyBroadcast(roomCode);
+                else io.to(roomCode).emit('update-game', result.game);
+                console.log(`[Socket.io] ${socket.id} left ${roomCode} (removed: ${result.removed})`);
             });
 
             socket.on('update-avatar', ({ roomCode, avatar }) => {
@@ -277,6 +355,8 @@ export default defineNitroPlugin((nitroApp) => {
                 if (game) {
                     io.to(roomCode).emit('update-game', game);
                     console.log(`[Socket.io] Game started: ${roomCode}`);
+                } else if (gameManager.getGame(roomCode)) {
+                    socket.emit('error', 'Нужен хотя бы один игрок в сети');
                 }
             });
 
@@ -376,20 +456,27 @@ export default defineNitroPlugin((nitroApp) => {
 
             // Reconnect a player who lost connection
             socket.on('reconnect-player', ({ roomCode, playerName }) => {
+                const code = gameManager.findRoomCode(roomCode);
                 console.log(`[Socket.io] Reconnect attempt: ${playerName} to ${roomCode}`);
-                const existing = gameManager.getGame(roomCode);
+                if (!code) {
+                    socket.emit('reconnect-failed', 'Игра не найдена');
+                    return;
+                }
+                const existing = gameManager.getGame(code);
                 if (existing?.status === 'GAME_OVER') {
                     socket.emit('reconnect-failed', 'Игра уже завершена');
                     return;
                 }
-                const player = gameManager.reconnectPlayer(roomCode, playerName, socket.id);
-                
-                if (player) {
-                    socket.join(roomCode);
-                    const game = gameManager.getGame(roomCode);
-                    socket.emit('reconnect-success', { player, game });
-                    io.to(roomCode).emit('update-game', game);
-                    console.log(`[Socket.io] ${playerName} reconnected to ${roomCode}`);
+                const found = gameManager.reconnectPlayer(code, playerName, socket.id);
+
+                if (found) {
+                    releasePreviousSeat(code, found.previousSocketId, socket.id);
+                    cancelLobbyDrop(code, socket.id);
+                    socket.join(code);
+                    const game = gameManager.getGame(code);
+                    socket.emit('reconnect-success', { player: found.player, game });
+                    io.to(code).emit('update-game', game);
+                    console.log(`[Socket.io] ${playerName} reconnected to ${code}`);
                 } else {
                     socket.emit('reconnect-failed', 'Не удалось переподключиться');
                 }
@@ -397,39 +484,45 @@ export default defineNitroPlugin((nitroApp) => {
 
             // Reconnect host
             socket.on('reconnect-host', ({ roomCode }) => {
+                const code = gameManager.findRoomCode(roomCode);
                 console.log(`[Socket.io] Host reconnect attempt to ${roomCode}`);
-                const game = gameManager.getGame(roomCode);
-                
+                const game = code ? gameManager.getGame(code) : undefined;
+
                 if (game?.status === 'GAME_OVER') {
                     socket.emit('reconnect-failed', 'Игра уже завершена');
                     return;
                 }
-                if (game) {
-                    // Update host ID to new socket
+                if (game && code) {
+                    const previousHostId = game.hostId;
                     game.hostId = socket.id;
                     game.hostConnected = true;
                     game.hostDisconnectedAt = undefined;
                     game.lastActivityAt = Date.now();
-                    socket.join(roomCode);
+                    socket.join(code);
+                    if (previousHostId !== socket.id) {
+                        io.to(previousHostId).emit('host-replaced');
+                        io.sockets.sockets.get(previousHostId)?.leave(code);
+                    }
                     socket.emit('host-mode', true);
                     socket.emit('reconnect-host-success', { game });
-                    socket.emit('update-game', game);
-                    console.log(`[Socket.io] Host reconnected to ${roomCode}`);
+                    io.to(code).emit('update-game', game);
+                    console.log(`[Socket.io] Host reconnected to ${code}`);
                 } else {
                     socket.emit('reconnect-failed', 'Игра не найдена');
                 }
             });
             
             socket.on('disconnect', () => {
-                const roomCode = gameManager.removePlayer(socket.id);
-                if (roomCode) {
-                     const game = gameManager.getGame(roomCode);
-                     if (game) {
-                        io.to(roomCode).emit('update-game', game);
-                     } else {
-                        // Game was deleted (host left)
-                        io.to(roomCode).emit('game-ended');
-                     }
+                const marked = gameManager.markSocketDisconnected(socket.id);
+                if (marked) {
+                    if (marked.lobbyDrop && marked.playerId) {
+                        scheduleLobbyDrop(marked.roomCode, marked.playerId);
+                    }
+                    const game = gameManager.getGame(marked.roomCode);
+                    if (game) {
+                        if (game.status === 'LOBBY') scheduleLobbyBroadcast(marked.roomCode);
+                        else io.to(marked.roomCode).emit('update-game', game);
+                    }
                 }
                 console.log('User disconnected:', socket.id);
             });

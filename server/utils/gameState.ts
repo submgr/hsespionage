@@ -1,5 +1,16 @@
+import { randomInt } from 'node:crypto';
 import { QUESTIONS } from '../data/questions';
 import { PRESETS } from '../data/presets';
+import {
+  MAX_PLAYERS,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
+  normalizePlayerName,
+  resolveRoomCode,
+  samePlayerName,
+  type JoinFailureReason,
+} from '../../shared/roomMembership';
+import { ROUND_INTRO_SAFETY_SECONDS } from '../../shared/matchTiming';
 import {
   uploadSessionLogToS3,
   type TelemetryAction,
@@ -86,7 +97,7 @@ const QUESTION_LOOP_SAFETY_SECONDS = 22;
 
 // Safety fallbacks. The host screen drives these transitions when its narrator audio finishes;
 // the server only steps in if the host never does (e.g. host device offline).
-export const ROUND_INTRO_SAFETY_SECONDS = 120;
+export { ROUND_INTRO_SAFETY_SECONDS };
 export const LEADERBOARD_SAFETY_SECONDS = 120;
 
 export const ROUNDS: Round[] = [
@@ -192,6 +203,10 @@ export interface GameState {
   demoStages?: DemoStage[];
 }
 
+export type JoinResult =
+  | { ok: true; reclaimed: boolean; previousSocketId?: string }
+  | { ok: false; reason: JoinFailureReason };
+
 const GAME_OVER_TTL_MS = 10 * 60 * 1000;
 const EMPTY_LOBBY_TTL_MS = 30 * 60 * 1000;
 const STALE_ACTIVITY_TTL_MS = 60 * 60 * 1000;
@@ -260,7 +275,7 @@ export class GameManager {
     if (!game.demo || game.status !== 'LOBBY') return false;
     const bots = game.players.filter((p) => isDemoBot(p.id)).length;
     if (bots >= (game.demoBots ?? 0)) return false;
-    return this.joinGame(game.roomCode, makeDemoBot(bots));
+    return this.joinGame(game.roomCode, makeDemoBot(bots)).ok;
   }
 
   /** Bots answer at human-ish pace once the question is live on the TV. */
@@ -287,7 +302,12 @@ export class GameManager {
     switch (game.status) {
       case 'LOBBY': {
         while (game.players.filter((p) => isDemoBot(p.id)).length < (game.demoBots ?? 0)) {
-          this.joinGame(game.roomCode, makeDemoBot(game.players.filter((p) => isDemoBot(p.id)).length));
+          const before = game.players.length;
+          const joined = this.joinGame(
+            game.roomCode,
+            makeDemoBot(game.players.filter((p) => isDemoBot(p.id)).length),
+          );
+          if (!joined.ok || game.players.length === before) break;
         }
         // Keep the same question set across back/forward jumps.
         const kept = game.gameQuestions.length
@@ -359,59 +379,79 @@ export class GameManager {
     game.lastActivityAt = Date.now();
   }
 
-  joinGame(roomCode: string, player: Player): boolean {
+  joinGame(roomCode: string, player: Player): JoinResult {
     const game = this.games.get(roomCode);
-    if (!game) return false;
+    if (!game) return { ok: false, reason: 'not_found' };
     this.touch(game);
-    
+
     if (player.id === game.hostId) {
       game.hostConnected = true;
-      return true;
+      game.hostDisconnectedAt = undefined;
+      return { ok: true, reclaimed: true };
     }
-    
-    // Check if player with same name already existed (reconnection attempt via join)
-    const existingByName = game.players.find(p => p.name.trim().toLowerCase() === player.name.trim().toLowerCase());
+
+    const name = normalizePlayerName(player.name);
+    if (!name) return { ok: false, reason: 'bad_name' };
+    player.name = name;
+    player.avatar = String(player.avatar || 'default').slice(0, 120);
+
+    // Same nickname reconnects a dropped seat. A second phone with that name
+    // does not take over someone who is still connected.
+    const existingByName = game.players.find((p) => samePlayerName(p.name, name));
     if (existingByName) {
-      const oldId = existingByName.id;
-      existingByName.id = player.id;
-      existingByName.connected = true;
-      if (player.avatar && player.avatar !== 'default') {
-        existingByName.avatar = player.avatar;
+      if (existingByName.id !== player.id && existingByName.connected !== false) {
+        return { ok: false, reason: 'name_taken' };
       }
-      
-      // Migrate answers & submissions
-      if (game.answers[oldId] !== undefined) {
-        game.answers[player.id] = game.answers[oldId];
-        delete game.answers[oldId];
-      }
-      if (game.confidenceWindows && game.confidenceWindows[oldId] !== undefined) {
-        game.confidenceWindows[player.id] = game.confidenceWindows[oldId];
-        delete game.confidenceWindows[oldId];
-      }
-      if (game.surveyResponses && game.surveyResponses[oldId] !== undefined) {
-        game.surveyResponses[player.id] = game.surveyResponses[oldId];
-        delete game.surveyResponses[oldId];
-      }
-      if (game.surveyReady && game.surveyReady[oldId] !== undefined) {
-        game.surveyReady[player.id] = game.surveyReady[oldId];
-        delete game.surveyReady[oldId];
-      }
-      return true;
+      const previousSocketId = existingByName.id;
+      this.adoptSocket(game, existingByName, player.id, player.avatar);
+      return {
+        ok: true,
+        reclaimed: true,
+        previousSocketId: previousSocketId === player.id ? undefined : previousSocketId,
+      };
     }
 
-    // Only add new players in LOBBY
-    if (game.status === 'LOBBY') {
-      const existing = game.players.find(p => p.id === player.id);
-      if (!existing) {
-        player.connected = true;
-        player.joinOrder = game.nextPlayerJoinOrder;
-        game.nextPlayerJoinOrder += 1;
-        game.players.push(player);
-      }
-      return true;
-    }
+    if (game.status !== 'LOBBY') return { ok: false, reason: 'started' };
+    if (game.players.length >= MAX_PLAYERS) return { ok: false, reason: 'full' };
 
-    return false;
+    const existing = game.players.find((p) => p.id === player.id);
+    if (!existing) {
+      player.connected = true;
+      player.joinOrder = game.nextPlayerJoinOrder;
+      game.nextPlayerJoinOrder += 1;
+      game.players.push(player);
+    } else {
+      existing.connected = true;
+      existing.name = name;
+    }
+    return { ok: true, reclaimed: false };
+  }
+
+  /** Move score, answers, and survey rows onto a new socket without dropping the seat. */
+  private adoptSocket(game: GameState, player: Player, newId: string, avatar?: string) {
+    const oldId = player.id;
+    if (oldId !== newId) {
+      this.moveKeyedRecords(game, oldId, newId);
+      player.id = newId;
+    }
+    player.connected = true;
+    if (avatar && avatar !== 'default') player.avatar = avatar;
+  }
+
+  private moveKeyedRecords(game: GameState, oldId: string, newId: string) {
+    if (oldId === newId) return;
+    const shift = <T,>(rec: Record<string, T> | undefined) => {
+      if (!rec || !Object.prototype.hasOwnProperty.call(rec, oldId)) return;
+      rec[newId] = rec[oldId] as T;
+      delete rec[oldId];
+    };
+    shift(game.answers);
+    shift(game.answerTimestamps);
+    shift(game.confidenceWindows);
+    shift(game.surveyResponses);
+    shift(game.surveyReady);
+    shift(game.ctaClicks);
+    shift(game.previousScores);
   }
 
   updateAvatar(roomCode: string, playerId: string, avatar: string): GameState | null {
@@ -436,41 +476,71 @@ export class GameManager {
     return game;
   }
 
-  reconnectPlayer(roomCode: string, playerName: string, newSocketId: string): Player | null {
+  reconnectPlayer(roomCode: string, playerName: string, newSocketId: string): { player: Player; previousSocketId: string } | null {
     const game = this.games.get(roomCode);
     if (!game || game.status === 'GAME_OVER') return null;
 
-    const player = game.players.find(p => p.name.trim().toLowerCase() === playerName.trim().toLowerCase());
-    if (player) {
-      this.touch(game);
-      const oldId = player.id;
-      player.id = newSocketId;
-      player.connected = true;
-      
-      if (game.answers[oldId] !== undefined) {
-        game.answers[newSocketId] = game.answers[oldId];
-        delete game.answers[oldId];
-      }
-      if (game.confidenceWindows && game.confidenceWindows[oldId] !== undefined) {
-        game.confidenceWindows[newSocketId] = game.confidenceWindows[oldId];
-        delete game.confidenceWindows[oldId];
-      }
-      if (game.surveyResponses && game.surveyResponses[oldId] !== undefined) {
-        game.surveyResponses[newSocketId] = game.surveyResponses[oldId];
-        delete game.surveyResponses[oldId];
-      }
-      if (game.surveyReady && game.surveyReady[oldId] !== undefined) {
-        game.surveyReady[newSocketId] = game.surveyReady[oldId];
-        delete game.surveyReady[oldId];
-      }
-      
-      return player;
+    const name = normalizePlayerName(playerName);
+    if (!name) return null;
+    const player = game.players.find((p) => samePlayerName(p.name, name));
+    if (!player) return null;
+
+    this.touch(game);
+    const previousSocketId = player.id;
+    this.adoptSocket(game, player, newSocketId);
+    return { player, previousSocketId };
+  }
+
+  /** Host removes a lobby seat. In-progress seats stay so scores and the export survive. */
+  kickPlayer(roomCode: string, hostId: string, playerId: string): GameState | null {
+    const game = this.games.get(roomCode);
+    if (!game || game.hostId !== hostId || game.status !== 'LOBBY') return null;
+    if (!this.removeLobbySeat(game, playerId)) return null;
+    return game;
+  }
+
+  /**
+   * Player leaves on purpose.
+   * Lobby: the seat is gone. Live game: they drop off the "in the room" count
+   * but keep their score.
+   */
+  leavePlayer(roomCode: string, playerId: string): { game: GameState; removed: boolean } | null {
+    const game = this.games.get(roomCode);
+    if (!game || playerId === game.hostId) return null;
+    const player = game.players.find((p) => p.id === playerId);
+    if (!player) return null;
+    this.touch(game);
+    if (game.status === 'LOBBY') {
+      this.removeLobbySeat(game, playerId);
+      return { game, removed: true };
     }
-    return null;
+    player.connected = false;
+    return { game, removed: false };
+  }
+
+  /** Lobby grace timer: drop a seat that never came back. */
+  dropDisconnectedLobbyPlayer(roomCode: string, playerId: string): boolean {
+    const game = this.games.get(roomCode);
+    if (!game || game.status !== 'LOBBY') return false;
+    const player = game.players.find((p) => p.id === playerId);
+    if (!player || player.connected !== false) return false;
+    return this.removeLobbySeat(game, playerId);
+  }
+
+  private removeLobbySeat(game: GameState, playerId: string): boolean {
+    const index = game.players.findIndex((p) => p.id === playerId);
+    if (index < 0) return false;
+    game.players.splice(index, 1);
+    this.touch(game);
+    return true;
   }
 
   getGame(roomCode: string): GameState | undefined {
     return this.games.get(roomCode);
+  }
+
+  findRoomCode(raw: unknown): string | null {
+    return resolveRoomCode(raw, (code) => this.games.has(code));
   }
 
   isHost(roomCode: string, playerId: string): boolean {
@@ -1055,20 +1125,26 @@ export class GameManager {
     return { changed: false, game };
   }
 
-  removePlayer(socketId: string) {
+  /**
+   * Socket dropped. The room stays up.
+   * Lobby players are only removed after a grace period (see the socket plugin)
+   * so a refresh can reclaim the same seat.
+   */
+  markSocketDisconnected(socketId: string): { roomCode: string; playerId?: string; lobbyDrop: boolean } | null {
     for (const game of this.games.values()) {
       if (game.hostId === socketId) {
         game.hostConnected = false;
         game.hostDisconnectedAt = Date.now();
         console.log(`[GameManager] Host socket ${socketId} disconnected from room ${game.roomCode}. Room preserved for reconnect.`);
-        return game.roomCode;
+        return { roomCode: game.roomCode, lobbyDrop: false };
       }
-      
-      const player = game.players.find(p => p.id === socketId);
+
+      const player = game.players.find((p) => p.id === socketId);
       if (player) {
         player.connected = false;
+        const lobbyDrop = game.status === 'LOBBY' && !isDemoBot(player.id);
         console.log(`[GameManager] Player ${player.name} (${socketId}) marked disconnected in room ${game.roomCode}.`);
-        return game.roomCode;
+        return { roomCode: game.roomCode, playerId: player.id, lobbyDrop };
       }
     }
     return null;
@@ -1106,7 +1182,15 @@ export class GameManager {
   }
 
   private generateRoomCode(): string {
-    return Math.random().toString(36).substring(2, 6).toUpperCase();
+    const alphabet = ROOM_CODE_ALPHABET;
+    for (let attempt = 0; attempt < 32; attempt++) {
+      let code = '';
+      for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
+        code += alphabet[randomInt(alphabet.length)];
+      }
+      if (!this.games.has(code)) return code;
+    }
+    throw new Error('Failed to allocate a unique room code');
   }
 }
 

@@ -487,7 +487,10 @@ const extraPlayersCount = computed(() => Math.max(0, props.players.length - visi
             v-for="player in visiblePlayers"
             :key="player.id"
             class="hqb-player-card"
-            :class="answers[player.id] !== undefined ? 'is-ready' : 'is-waiting'"
+            :class="[
+              answers[player.id] !== undefined ? 'is-ready' : 'is-waiting',
+              player.connected === false ? 'is-offline' : '',
+            ]"
           >
             <div v-if="answers[player.id] !== undefined" class="hqb-ready-ribbon">
               ГОТОВ!
@@ -939,6 +942,11 @@ const extraPlayersCount = computed(() => Math.max(0, props.players.length - visi
 .hqb-player-card.is-waiting {
   opacity: 0.72;
   filter: saturate(0.75);
+}
+
+.hqb-player-card.is-offline {
+  opacity: 0.4;
+  filter: grayscale(0.85);
 }
 
 .hqb-player-card.is-ready {
