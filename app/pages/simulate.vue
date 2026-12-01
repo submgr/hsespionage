@@ -2,13 +2,14 @@
 import { io } from 'socket.io-client';
 import ResearchAuthWall from '~/components/ResearchAuthWall.vue';
 import type { Socket } from 'socket.io-client';
+import { MAX_PLAYERS } from '~~/shared/roomMembership';
 
 const { isAuthenticated, restore } = useResearchAuth();
 const authReady = ref(false);
 
 // Simulator state
 const roomCode = ref('');
-const playerCount = ref(100);
+const playerCount = ref(MAX_PLAYERS);
 const status = ref<'idle' | 'connecting' | 'done' | 'error'>('idle');
 const joinedCount = ref(0);
 const errorMessage = ref('');
@@ -19,7 +20,7 @@ const DEFAULT_AVATAR = 'default|48dbfb|default|smile';
 
 const joinAsBots = async () => {
   const code = roomCode.value.trim().toUpperCase();
-  const count = Math.min(500, Math.max(1, playerCount.value));
+  const count = Math.min(MAX_PLAYERS, Math.max(1, playerCount.value));
 
   if (!code || code.length !== 4) {
     errorMessage.value = 'Введите 4-буквенный код комнаты';
@@ -125,12 +126,12 @@ onUnmounted(() => {
           >
         </div>
         <div>
-          <label class="block text-purple-200 text-sm font-bold mb-1">Number of players (1–500)</label>
+          <label class="block text-purple-200 text-sm font-bold mb-1">Number of players (1–{{ MAX_PLAYERS }})</label>
           <input
             v-model.number="playerCount"
             type="number"
             min="1"
-            max="500"
+            :max="MAX_PLAYERS"
             class="game-input w-full text-center"
             :disabled="status === 'connecting'"
           >

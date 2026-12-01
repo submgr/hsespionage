@@ -22,10 +22,32 @@ const emit = defineEmits<{
 
 const nameInputEl = ref<HTMLInputElement | null>(null);
 const roomInputEl = ref<HTMLInputElement | null>(null);
+const formError = ref('');
 
 const focusRoom = () => {
   roomInputEl.value?.focus();
 };
+
+const submit = () => {
+  const who = name.value.trim();
+  const code = room.value.trim();
+  if (!who) {
+    formError.value = 'Напишите, как вас звать';
+    nameInputEl.value?.focus();
+    return;
+  }
+  if (code.length < 4) {
+    formError.value = 'Код комнаты — четыре символа с экрана ведущего';
+    roomInputEl.value?.focus();
+    return;
+  }
+  formError.value = '';
+  emit('join');
+};
+
+watch([name, room], () => {
+  if (formError.value) formError.value = '';
+});
 
 defineExpose({ focusRoom });
 </script>
@@ -65,7 +87,7 @@ defineExpose({ focusRoom });
       <div class="home-sheet">
       <h1 class="home-title">Присоединиться к игре</h1>
 
-      <label class="home-field">
+      <label class="home-field" :class="{ 'is-invalid': !!formError && !name.trim() }">
         <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" stroke="currentColor" stroke-width="1.8"/>
           <path d="M4 20c1.4-3.2 4.3-5 8-5s6.6 1.8 8 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -76,13 +98,15 @@ defineExpose({ focusRoom });
           type="text"
           class="home-input"
           placeholder="Как вас звать?"
+          maxlength="16"
           autocomplete="nickname"
           enterkeyhint="next"
+          :aria-invalid="formError && !name.trim() ? 'true' : undefined"
           @keydown.enter.prevent="focusRoom"
         >
       </label>
 
-      <label class="home-field">
+      <label class="home-field" :class="{ 'is-invalid': !!formError && !!name.trim() && room.trim().length < 4 }">
         <svg class="home-field-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <rect x="3" y="8" width="18" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/>
           <path d="M8 8V7a4 4 0 0 1 8 0v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -101,12 +125,15 @@ defineExpose({ focusRoom });
           autocomplete="one-time-code"
           enterkeyhint="go"
           spellcheck="false"
+          :aria-invalid="formError && room.trim().length < 4 ? 'true' : undefined"
           @input="room = room.toUpperCase()"
-          @keydown.enter.prevent="emit('join')"
+          @keydown.enter.prevent="submit"
         >
       </label>
 
-      <button type="button" class="home-go" @click="emit('join')">
+      <p v-if="formError" class="home-form-error" role="alert">{{ formError }}</p>
+
+      <button type="button" class="home-go" @click="submit">
         Начать
       </button>
 
@@ -458,6 +485,22 @@ defineExpose({ focusRoom });
   text-transform: none;
 }
 
+.home-field:focus-within {
+  box-shadow: 0 0 0 3px rgba(12, 35, 74, 0.16);
+}
+
+.home-field.is-invalid {
+  box-shadow: 0 0 0 3px rgba(224, 80, 154, 0.4);
+}
+
+.home-form-error {
+  margin: 2px 4px 8px;
+  color: #9f1239;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
 .home-go {
   width: 100%;
   margin-top: 6px;
@@ -466,8 +509,20 @@ defineExpose({ focusRoom });
   background: #e0509a;
   color: #fff;
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 800;
   padding: 14px 16px;
+  cursor: pointer;
+}
+
+.home-go:hover {
+  background: #ef6aaa;
+}
+
+.home-go:focus-visible,
+.home-ghost:focus-visible,
+.home-reconnect-tab:focus-visible {
+  outline: 3px solid #0c234a;
+  outline-offset: 3px;
 }
 
 .home-go:active {
@@ -505,6 +560,12 @@ defineExpose({ focusRoom });
   color: #16385c;
   font-size: 15px;
   font-weight: 700;
+  cursor: pointer;
+}
+
+.home-ghost:hover {
+  background: #fff;
+  box-shadow: inset 0 0 0 2px rgba(12, 35, 74, 0.12);
 }
 
 .home-note {

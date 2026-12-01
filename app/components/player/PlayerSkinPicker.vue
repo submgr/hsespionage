@@ -70,6 +70,7 @@ const randomize = () => {
 <template>
   <div class="home-sheet skin-sheet" :class="{ 'is-lobby': lobby }">
     <h1 class="home-title skin-title">{{ lobby ? 'Твой персонаж' : 'Создай персонажа' }}</h1>
+    <p v-if="lobby" class="skin-wait">Вы в комнате. Смотрите на большой экран — ведущий запускает игру.</p>
     <p v-if="!lobby" class="skin-lede">
       {{ playerName || 'Игрок' }}, выбери цвет и аксессуары
     </p>
@@ -132,6 +133,14 @@ const randomize = () => {
 
 .skin-title {
   margin: 0 0 10px;
+}
+
+.skin-wait {
+  margin: -4px 0 10px;
+  color: #3d5673;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
 }
 
 .skin-sheet.is-lobby .skin-title {

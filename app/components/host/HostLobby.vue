@@ -2,6 +2,7 @@
 import QRCode from 'qrcode';
 import type { Player } from '~~/server/utils/gameState';
 import { joinHostLabel, joinPageUrl } from '~/utils/joinLink';
+import { MAX_PLAYERS } from '~~/shared/roomMembership';
 
 const props = defineProps<{
   roomCode: string;
@@ -11,6 +12,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   start: [];
   rename: [playerId: string];
+  kick: [playerId: string];
 }>();
 
 const lastClickAt = new Map<string, number>();
@@ -36,7 +38,14 @@ onMounted(() => {
 const joinUrl = computed(() => joinPageUrl(pageOrigin.value, props.roomCode));
 const joinHost = computed(() => joinHostLabel(pageOrigin.value));
 const qrSrc = ref('');
-const canStart = computed(() => props.players.length >= 1);
+const onlineCount = computed(() => props.players.filter((player) => player.connected !== false).length);
+const canStart = computed(() => onlineCount.value >= 1);
+const rosterLabel = computed(() => {
+  if (onlineCount.value === props.players.length) {
+    return `Агенты в игре · ${props.players.length} из ${MAX_PLAYERS}`;
+  }
+  return `В сети ${onlineCount.value} · всего ${props.players.length} из ${MAX_PLAYERS}`;
+});
 
 watch(joinUrl, async (url) => {
   qrSrc.value = await QRCode.toDataURL(url, {
@@ -88,19 +97,35 @@ watch(joinUrl, async (url) => {
 
       <!-- Agents header -->
       <div class="hl-agents-label">
-        АГЕНТЫ В ИГРЕ · {{ players.length }}
+        {{ rosterLabel }}
       </div>
 
       <!-- Player Cards Row: Tall white squircle cards -->
       <div class="hl-players-row">
-        <button
+        <div v-if="!players.length" class="hl-empty">
+          <p class="hl-empty-title">Пока никого нет</p>
+          <p class="hl-empty-copy">Покажите код или QR — игроки появятся в этом ряду.</p>
+        </div>
+        <div
           v-for="player in players"
           :key="player.id"
-          type="button"
           class="hl-player-card"
-          :title="`Сменить имя: ${player.name || 'Агент'}`"
+          :class="{ 'is-offline': player.connected === false }"
+          role="button"
+          tabindex="0"
+          :title="`Двойной клик — другое имя: ${player.name || 'Агент'}`"
           @click="onPlayerClick(player.id)"
+          @keydown.enter.prevent="emit('rename', player.id)"
         >
+          <button
+            type="button"
+            class="hl-kick"
+            :aria-label="`Убрать из комнаты: ${player.name || 'Агент'}`"
+            @click.stop="emit('kick', player.id)"
+          >
+            ×
+          </button>
+          <span v-if="player.connected === false" class="hl-offline-dot" title="Нет связи" />
           <div class="hl-player-avatar" aria-hidden="true">
             <PlayerGameAvatar
               :avatar="player.avatar"
@@ -109,9 +134,10 @@ watch(joinUrl, async (url) => {
             />
           </div>
           <span class="hl-player-name">{{ player.name || 'Агент' }}</span>
-        </button>
+        </div>
 
       </div>
+      <p v-if="players.length" class="hl-hint">Двойной клик — новое имя. Крестик — убрать из комнаты.</p>
 
       <!-- Bottom Button / Bar: Hexagonal with pointed chevron ends -->
       <button
@@ -123,7 +149,7 @@ watch(joinUrl, async (url) => {
       >
         <span class="hl-status-dot" />
         <span class="hl-action-text">
-          {{ canStart ? 'НАЧАТЬ ИГРУ' : 'ЖДЁМ ОСТАЛЬНЫХ...' }}
+          {{ canStart ? 'НАЧАТЬ ИГРУ' : (players.length ? 'ЖДЁМ СВЯЗИ...' : 'ЖДЁМ ИГРОКОВ') }}
         </span>
       </button>
     </section>
@@ -298,8 +324,35 @@ watch(joinUrl, async (url) => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  min-height: 220px;
+  min-height: 116px;
+  max-height: min(232px, 28vh);
+  overflow-y: auto;
   align-content: flex-start;
+}
+
+.hl-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 140px;
+  padding: 8px 4px 12px;
+  color: #fff;
+}
+
+.hl-empty-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+
+.hl-empty-copy {
+  margin: 6px 0 0;
+  max-width: 34ch;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.84);
 }
 
 .hl-player-card {
@@ -323,8 +376,55 @@ watch(joinUrl, async (url) => {
   appearance: none;
 }
 
+.hl-player-card.is-offline {
+  opacity: 0.55;
+}
+
 .hl-player-card:hover {
   transform: translateY(-2px);
+}
+
+.hl-kick {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: #0c234a;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.hl-kick:hover {
+  background: #ff3b8d;
+}
+
+.hl-offline-dot {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+.hl-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.82);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 .hl-player-card:active {

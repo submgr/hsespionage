@@ -23,6 +23,7 @@ import HostDemoBar from '~/components/host/HostDemoBar.vue';
 import { demoStageIndex } from '~~/server/utils/demoGame';
 import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
+import { everyoneConnectedHasAnswered, normalizeRoomCodeInput } from '~~/shared/roomMembership';
 import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
@@ -69,7 +70,7 @@ const readRoomFromRoute = (): string => {
   const raw = route.query.room ?? route.query.code;
   const value = Array.isArray(raw) ? raw[0] : raw;
   if (typeof value !== 'string' || !value.trim()) return '';
-  return value.trim().toUpperCase();
+  return normalizeRoomCodeInput(value);
 };
 
 // Round definitions (matches server)
@@ -97,6 +98,8 @@ const isHostMode = ref(false); // Spectator host mode
 const isReconnecting = ref(false);
 const savedSession = ref<{ roomCode: string; playerName?: string; avatar?: string; isHost: boolean } | null>(null);
 const reconnectErrorMsg = ref('');
+/** This tab lost the seat (another tab or another host device took it). Don't auto-steal it back. */
+const yieldedSeat = ref(false);
 const currentHostDisplay = ref('hsespionage.ru');
 
 // Audio state (declared early so scene helpers and watchers never hit TDZ before initialization)
@@ -198,6 +201,7 @@ const emitSessionReconnect = (session: { roomCode: string; playerName?: string; 
 
 const triggerManualReconnect = () => {
   if (!savedSession.value) return;
+  yieldedSeat.value = false;
   reconnectErrorMsg.value = '';
   isReconnecting.value = true;
   prefillFromSession(savedSession.value);
@@ -3325,7 +3329,7 @@ onMounted(() => {
   };
 
   const trySessionRecovery = () => {
-    if (previewActive.value) return;
+    if (previewActive.value || yieldedSeat.value) return;
     if (readRoomFromRoute()) {
       currentPlayerId.value = socket.id || '';
       isReconnecting.value = false;
@@ -3370,6 +3374,7 @@ onMounted(() => {
   // Handle successful player reconnection
   socket.on('reconnect-success', ({ player, game: gameData }) => {
     if (previewActive.value) return;
+    yieldedSeat.value = false;
     if (gameData.status === 'GAME_OVER') {
       dismissStaleSession('Прошлая игра уже завершена');
       return;
@@ -3396,6 +3401,7 @@ onMounted(() => {
 
   socket.on('reconnect-host-success', ({ game: gameData }) => {
     if (previewActive.value) return;
+    yieldedSeat.value = false;
     if (gameData.status === 'GAME_OVER') {
       dismissStaleSession('Прошлая игра уже завершена');
       return;
@@ -3425,6 +3431,72 @@ onMounted(() => {
     reconnectErrorMsg.value = text;
     errorMsg.value = text;
     setTimeout(() => { errorMsg.value = ''; }, 3500);
+    // This socket is not in the room. Drop the stale screen; the saved session stays for another try.
+    if (game.value) {
+      game.value = null;
+      isHostMode.value = false;
+    }
+  });
+
+  const yieldSeat = (message: string) => {
+    yieldedSeat.value = true;
+    clearReconnectWatchdog();
+    isReconnecting.value = false;
+    isHostMode.value = false;
+    game.value = null;
+    errorMsg.value = message;
+    setTimeout(() => { errorMsg.value = ''; }, 5000);
+  };
+
+  socket.on('join-ok', ({ player, game: joinedGame }: { player: Player; game?: GameState }) => {
+    if (previewActive.value || !player) return;
+    yieldedSeat.value = false;
+    isHostMode.value = false;
+    isReconnecting.value = false;
+    currentPlayerId.value = player.id;
+    name.value = player.name;
+    const sessionRoom = joinedGame?.roomCode || game.value?.roomCode || roomInput.value;
+    if (sessionRoom) {
+      if (joinedGame?.roomCode) roomInput.value = joinedGame.roomCode;
+      saveSession({
+        roomCode: sessionRoom,
+        playerName: player.name,
+        avatar: player.avatar,
+        isHost: false,
+      });
+    }
+  });
+
+  socket.on('session-moved', () => {
+    if (previewActive.value) return;
+    yieldSeat('Это имя уже открыто в другой вкладке');
+  });
+
+  socket.on('host-replaced', () => {
+    if (previewActive.value) return;
+    yieldSeat('Комната открыта на другом устройстве ведущего');
+  });
+
+  socket.on('kicked', (msg: string) => {
+    if (previewActive.value) return;
+    yieldedSeat.value = false;
+    clearReconnectWatchdog();
+    isReconnecting.value = false;
+    isHostMode.value = false;
+    game.value = null;
+    clearSession();
+    errorMsg.value = typeof msg === 'string' ? msg : 'Ведущий убрал вас из комнаты';
+    setTimeout(() => { errorMsg.value = ''; }, 5000);
+  });
+
+  socket.on('left-room', () => {
+    if (previewActive.value) return;
+    yieldedSeat.value = false;
+    clearReconnectWatchdog();
+    isReconnecting.value = false;
+    isHostMode.value = false;
+    game.value = null;
+    clearSession();
   });
 
   // Handle host reconnect (via host-mode + update-game)
@@ -3439,7 +3511,7 @@ onMounted(() => {
   });
 
   socket.on('update-game', (updatedGame: GameState) => {
-    if (previewActive.value) return;
+    if (previewActive.value || yieldedSeat.value) return;
     const prev = game.value;
     if (handleDemoJump(prev, updatedGame)) return;
     // A newer state supersedes one still waiting out the results fall (it carries everything).
@@ -3497,7 +3569,6 @@ onMounted(() => {
   const applyGameUpdate = (prev: GameState | null, updatedGame: GameState) => {
     const oldPlayerCount = prev?.players.length || 0;
     const newPlayerCount = updatedGame.players.length;
-    const oldAnswersCount = prev ? Object.keys(prev.answers).length : 0;
 
     if (newPlayerCount > oldPlayerCount && updatedGame.status === 'LOBBY') {
       playPlayerJoinSting();
@@ -3509,10 +3580,24 @@ onMounted(() => {
 
     if (!isHostMode.value) {
       const me = updatedGame.players.find((p) => p.id === currentPlayerId.value || p.id === socket.id);
-      if (me?.name && me.name !== name.value) {
-        name.value = me.name;
+      if (me) {
+        if (me.name && me.name !== name.value) name.value = me.name;
         const session = savedSession.value;
-        if (session && !session.isHost) saveSession({ ...session, playerName: me.name });
+        const nextSession = {
+          roomCode: updatedGame.roomCode,
+          playerName: me.name,
+          avatar: me.avatar,
+          isHost: false,
+        };
+        if (
+          !session
+          || session.isHost
+          || session.roomCode !== nextSession.roomCode
+          || session.playerName !== nextSession.playerName
+          || session.avatar !== nextSession.avatar
+        ) {
+          saveSession(nextSession);
+        }
       }
     }
 
@@ -3522,8 +3607,9 @@ onMounted(() => {
     }
 
     if (updatedGame.status === 'PLAYING') {
-      const allAnswered = Object.keys(updatedGame.answers).length === updatedGame.players.length;
-      if (allAnswered && oldAnswersCount < updatedGame.players.length && updatedGame.players.length > 0) {
+      const allAnswered = everyoneConnectedHasAnswered(updatedGame.players, updatedGame.answers);
+      const previouslyAll = prev ? everyoneConnectedHasAnswered(prev.players, prev.answers) : false;
+      if (allAnswered && !previouslyAll) {
         playSfx('all_ready.mp3', 0.5);
         // Don't cut the question-start line if the room answered instantly.
         if (isHostMode.value && !voiceHost.isPlaying.value) {
@@ -3616,6 +3702,11 @@ onUnmounted(() => {
   socket.off('timer-update');
   socket.off('game-ended');
   socket.off('error');
+  socket.off('join-ok');
+  socket.off('session-moved');
+  socket.off('host-replaced');
+  socket.off('kicked');
+  socket.off('left-room');
 });
 
 // Fast, High-Energy Staggered Reveal (~1.2 - 1.5s total for any player count up to 32)
@@ -4043,7 +4134,10 @@ const applyJoinScan = (payload: { room?: string; href?: string }) => {
 
 const joinGame = async () => {
   if (previewActive.value) return;
-  if (!name.value || !roomInput.value) return error('Введите имя и код комнаты');
+  const roomCode = normalizeRoomCodeInput(roomInput.value);
+  const playerName = name.value.trim().replace(/\s+/g, ' ');
+  if (!playerName || !roomCode) return error('Введите имя и код комнаты');
+  if (roomCode.length !== 4) return error('Код комнаты — 4 символа');
   try {
     await randomizeKit();
   } catch {
@@ -4051,21 +4145,17 @@ const joinGame = async () => {
   }
   if (!kitSelection.value) return error('Не удалось собрать скин');
   startMusic();
-  
-  const roomCode = roomInput.value.toUpperCase();
-  const playerName = name.value;
+
   const avatarData = encodeAvatarSelection(kitSelection.value);
   
   const emitJoin = () => {
-    socket.emit('join-game', { 
-      roomCode, 
+    yieldedSeat.value = false;
+    currentPlayerId.value = socket.id || '';
+    socket.emit('join-game', {
+      roomCode,
       name: playerName,
       avatar: avatarData
     });
-    
-    // Save session for reconnection
-    saveSession({ roomCode, playerName, avatar: avatarData, isHost: false });
-    
     showAvatarSelect.value = false;
   };
 
@@ -4105,6 +4195,16 @@ const startGame = () => {
 const renameLobbyPlayer = (playerId: string) => {
     if (!game.value || !isHostMode.value) return;
     socket.emit('rename-player', { roomCode: game.value.roomCode, playerId });
+};
+
+const kickLobbyPlayer = (playerId: string) => {
+    if (!game.value || !isHostMode.value) return;
+    socket.emit('kick-player', { roomCode: game.value.roomCode, playerId });
+};
+
+const leaveRoom = () => {
+    if (!game.value || isHostMode.value) return;
+    socket.emit('leave-room', { roomCode: game.value.roomCode });
 };
 
 const submitGuess = () => {
@@ -4415,9 +4515,19 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         <!-- Controls moved to top right corner -->
         <div class="absolute right-2 md:right-4 top-2 md:top-4 flex items-center gap-2 md:gap-4">
           <!-- Room Code (only for players, host has big display) -->
-          <div v-if="game && !isHostMode" class="bg-black/40 backdrop-blur px-3 md:px-6 py-1 md:py-2 rounded-full border-2 border-white/20">
-            <span class="text-purple-200 text-xs md:text-sm font-bold">Код:</span>
-            <span class="font-mono font-black text-base md:text-2xl ml-1 md:ml-2 text-white">{{ game.roomCode }}</span>
+          <div v-if="game && !isHostMode" class="flex items-center gap-2">
+            <div class="bg-black/40 backdrop-blur px-3 md:px-6 py-1 md:py-2 rounded-full border-2 border-white/20">
+              <span class="text-[#c9d8f2] text-xs md:text-sm font-bold">Код:</span>
+              <span class="font-mono font-black text-base md:text-2xl ml-1 md:ml-2 text-white">{{ game.roomCode }}</span>
+            </div>
+            <button
+              v-if="isPlayerLobby"
+              type="button"
+              class="bg-black/40 backdrop-blur px-3 md:px-4 py-1 md:py-2 rounded-full border-2 border-white/20 text-xs md:text-sm font-bold text-white/90 hover:bg-white/15"
+              @click="leaveRoom"
+            >
+              Выйти
+            </button>
           </div>
           
           <!-- Music Control (when standalone) -->
@@ -4447,20 +4557,21 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
 
       <!-- Reconnecting Overlay -->
       <Transition name="fade">
-        <div v-if="isReconnecting" class="fixed inset-0 z-[100] flex items-center justify-center" style="background: rgba(0,0,0,0.95);">
-          <div class="text-center">
-            <div class="text-4xl mb-4 animate-bounce"><span class="emo">🔄</span></div>
-            <div class="text-xl font-black text-white mb-2">Переподключение...</div>
-            <div class="text-purple-300 text-sm">Восстанавливаем твою сессию</div>
+        <div v-if="isReconnecting" class="screen-reconnect" role="status">
+          <div class="screen-reconnect-card">
+            <div class="screen-spinner" aria-hidden="true"></div>
+            <div class="screen-reconnect-title">Переподключение</div>
+            <p class="screen-reconnect-sub">Возвращаем вас в комнату</p>
           </div>
         </div>
       </Transition>
 
     <!-- Error Toast -->
       <Transition name="bounce">
-        <div v-if="errorMsg" class="fixed top-24 bg-red-500/90 backdrop-blur px-8 py-4 rounded-2xl shadow-2xl z-50 border border-red-400">
-          <span class="font-bold">{{ errorMsg }}</span>
-    </div>
+        <div v-if="errorMsg" class="screen-toast" role="alert">
+          <span class="screen-toast-mark" aria-hidden="true">!</span>
+          <span>{{ errorMsg }}</span>
+        </div>
       </Transition>
 
     <!-- VIEW: LANDING -->
@@ -4516,6 +4627,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           :players="game.players"
           @start="startGame"
           @rename="renameLobbyPlayer"
+          @kick="kickLobbyPlayer"
         />
 
         <!-- PLAYER VIEW: Waiting during game intro (Docked bottom white sheet) -->
@@ -5553,6 +5665,90 @@ body {
 .is-frozen * {
   animation-play-state: paused !important;
   transition: none !important;
+}
+
+.screen-reconnect {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 21, 48, 0.92);
+}
+
+.screen-reconnect-card {
+  width: min(320px, 100%);
+  padding: 28px 22px 24px;
+  border-radius: 28px;
+  background: rgba(246, 249, 252, 0.96);
+  color: #16385c;
+  text-align: center;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+
+.screen-reconnect-title {
+  margin-top: 14px;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.screen-reconnect-sub {
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: #3d5673;
+}
+
+.screen-spinner {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto;
+  border-radius: 50%;
+  border: 3px solid #d5e3f0;
+  border-top-color: #e0509a;
+  animation: screen-spin 0.8s linear infinite;
+}
+
+@keyframes screen-spin {
+  to { transform: rotate(360deg); }
+}
+
+.screen-toast {
+  position: fixed;
+  z-index: 80;
+  top: max(16px, env(safe-area-inset-top));
+  left: 16px;
+  right: 16px;
+  width: min(440px, calc(100% - 32px));
+  margin: 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: #16385c;
+  color: #fff;
+  box-shadow: 0 12px 32px rgba(8, 21, 48, 0.35);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.screen-toast-mark {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffe14d;
+  color: #0c234a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 900;
 }
 
 </style>
