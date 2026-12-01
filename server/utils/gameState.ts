@@ -8,6 +8,16 @@ import {
   type SessionEndRecord
 } from './s3Service';
 import { pickSillyName } from './sillyNames';
+import {
+  DEMO_DEFAULT_BOTS,
+  DEMO_MAX_BOTS,
+  buildDemoStages,
+  demoBotGuess,
+  demoStageIndex,
+  isDemoBot,
+  makeDemoBot,
+  type DemoStage,
+} from './demoGame';
 
 export interface Player {
   id: string;
@@ -32,6 +42,9 @@ export interface ResearchConfig {
 
 export interface CreateGameOptions extends ResearchConfig {
   preset?: string;
+  /** Demo match: bots play, the host can step between stages, nothing is exported for research. */
+  demo?: boolean;
+  demoBots?: number;
 }
 
 export interface Question {
@@ -158,6 +171,13 @@ export interface GameState {
   createdAt: number;
   lastActivityAt: number;
   gameOverAt?: number;
+
+  /** Demo match (see server/utils/demoGame.ts). Never exported to research storage. */
+  demo?: boolean;
+  /** How many bots join the demo lobby (they trickle in one per second). */
+  demoBots?: number;
+  /** Every stage of the match in order — the client shows it on the ◀ ▶ demo bar. */
+  demoStages?: DemoStage[];
 }
 
 const GAME_OVER_TTL_MS = 10 * 60 * 1000;
@@ -210,7 +230,117 @@ export class GameManager {
       createdAt: Date.now(),
       lastActivityAt: Date.now(),
     });
+    if (opts.demo) {
+      const game = this.games.get(roomCode)!;
+      game.demo = true;
+      game.demoBots = Math.min(DEMO_MAX_BOTS, Math.max(1, Math.round(opts.demoBots ?? DEMO_DEFAULT_BOTS)));
+      game.demoStages = buildDemoStages(ROUNDS);
+    }
     return roomCode;
+  }
+
+  // ==========================================
+  // DEMO MATCH (bots + stage stepping)
+  // ==========================================
+
+  /** One bot joins the demo lobby per tick, like phones scanning the QR code. */
+  private tickDemoLobby(game: GameState): boolean {
+    if (!game.demo || game.status !== 'LOBBY') return false;
+    const bots = game.players.filter((p) => isDemoBot(p.id)).length;
+    if (bots >= (game.demoBots ?? 0)) return false;
+    return this.joinGame(game.roomCode, makeDemoBot(bots));
+  }
+
+  /** Bots answer at human-ish pace once the question is live on the TV. */
+  private tickDemoBots(game: GameState) {
+    if (!game.demo || game.status !== 'PLAYING' || game.questionReady === false) return;
+    for (const player of game.players) {
+      if (!isDemoBot(player.id) || game.answers[player.id] !== undefined) continue;
+      if (Math.random() > 0.22) continue;
+      const guess = demoBotGuess(game);
+      if (guess !== null) this.submitGuess(game.roomCode, player.id, guess);
+    }
+  }
+
+  private fillDemoAnswers(game: GameState) {
+    for (const player of game.players) {
+      if (!isDemoBot(player.id) || game.answers[player.id] !== undefined) continue;
+      const guess = demoBotGuess(game);
+      if (guess !== null) this.submitGuess(game.roomCode, player.id, guess);
+    }
+  }
+
+  /** Exactly the transition the live game would make next from the current status. */
+  private demoAdvance(game: GameState): boolean {
+    switch (game.status) {
+      case 'LOBBY': {
+        while (game.players.filter((p) => isDemoBot(p.id)).length < (game.demoBots ?? 0)) {
+          this.joinGame(game.roomCode, makeDemoBot(game.players.filter((p) => isDemoBot(p.id)).length));
+        }
+        // Keep the same question set across back/forward jumps.
+        const kept = game.gameQuestions.length
+          ? { q: game.gameQuestions, pairs: game.questionPairs, triplet: game.questionTriplet }
+          : null;
+        this.startGame(game.roomCode);
+        if (kept) {
+          game.gameQuestions = kept.q;
+          game.questionPairs = kept.pairs;
+          game.questionTriplet = kept.triplet;
+          game.currentTriplet = kept.triplet;
+        }
+        return true;
+      }
+      case 'ROUND_INTRO':
+        return !!this.startRoundQuestions(game.roomCode);
+      case 'PLAYING':
+        game.questionReady = true;
+        this.fillDemoAnswers(game);
+        return !!this.endRound(game.roomCode);
+      case 'ROUND_RESULTS':
+        return !!this.nextQuestion(game.roomCode);
+      case 'ROUND_LEADERBOARD':
+        return !!this.advanceFromRoundLeaderboard(game.roomCode);
+      case 'SURVEY':
+        game.status = 'GAME_OVER';
+        game.timer = 0;
+        game.gameOverAt = Date.now();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Host pressed ◀ / ▶ in a demo match. Forward makes the next real transition; back rebuilds
+   * the match from the lobby through the same transitions up to the previous stage.
+   */
+  demoStep(roomCode: string, dir: 1 | -1): GameState | null {
+    const game = this.games.get(roomCode);
+    if (!game?.demo || !game.demoStages) return null;
+    this.touch(game);
+    if (dir > 0) return this.demoAdvance(game) ? game : null;
+
+    const target = demoStageIndex(game, game.demoStages) - 1;
+    if (target < 0) return null;
+    game.status = 'LOBBY';
+    game.currentRound = 0;
+    game.currentRoundType = ROUNDS[0]!.type;
+    game.currentQuestionInRound = 0;
+    game.answers = {};
+    game.answerTimestamps = {};
+    game.previousScores = {};
+    game.telemetry = [];
+    game.gameOverAt = undefined;
+    game.players.forEach((p) => {
+      p.score = 0;
+      p.currentGuess = undefined;
+    });
+    let guard = 0;
+    while (demoStageIndex(game, game.demoStages) < target && guard < 200) {
+      if (!this.demoAdvance(game)) break;
+      guard += 1;
+    }
+    return game;
   }
 
   private touch(game: GameState) {
@@ -768,8 +898,8 @@ export class GameManager {
     game.gameOverAt = Date.now();
     this.touch(game);
 
-    // Trigger async S3 and local export
-    void this.exportSessionToS3(game);
+    // Trigger async S3 and local export (demo matches are bots — never research data)
+    if (!game.demo) void this.exportSessionToS3(game);
 
     return game;
   }
@@ -845,6 +975,11 @@ export class GameManager {
   tickTimer(roomCode: string): { changed: boolean; game: GameState | null } {
     const game = this.games.get(roomCode);
     if (!game) return { changed: false, game: null };
+
+    if (game.demo) {
+      if (this.tickDemoLobby(game)) return { changed: true, game };
+      this.tickDemoBots(game);
+    }
     
     if (game.status === 'PLAYING' && game.questionReady === false) {
       game.questionWaitSafetyTicks = (game.questionWaitSafetyTicks ?? QUESTION_ENTER_SAFETY_SECONDS) - 1;

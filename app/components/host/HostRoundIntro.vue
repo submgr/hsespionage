@@ -53,7 +53,7 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
             <span class="text-[11px] md:text-xs font-black tracking-widest text-white/70 uppercase">HSE SPIONAGE • ЭФИР</span>
           </div>
           <div class="text-[11px] md:text-xs font-bold tracking-wider text-purple-300/70 uppercase">
-            КОД: <span class="font-mono text-yellow-300 font-black tracking-widest">{{ roomCode || 'GAME' }}</span>
+            КОД: <span class="font-mono text-white font-black tracking-widest">{{ roomCode || 'GAME' }}</span>
           </div>
         </div>
       </div>
@@ -62,7 +62,7 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
         <div class="w-full max-w-xl px-4 flex flex-col items-center gap-1.5 pb-2">
           <div class="flex justify-between w-full text-xs font-bold text-white/70 tracking-wider">
             <span class="uppercase">Приготовьтесь к раунду</span>
-            <span class="text-yellow-300 font-black text-xs uppercase tracking-wider">🎙 Ведущий объясняет правила</span>
+            <span class="text-white font-black text-xs uppercase tracking-wider">🎙 Ведущий объясняет правила</span>
           </div>
           <!-- Cinematic hold progress bar -->
           <div class="w-full h-2.5 bg-black/60 rounded-full overflow-hidden p-0.5 border border-white/20">
@@ -77,9 +77,9 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
         <!-- STAMP: ROUND NUMBER BADGE -->
         <div class="cinematic-stamp-wrapper mb-2 md:mb-4">
           <div class="cinematic-round-stamp">
-            <span class="cinematic-stamp-star text-yellow-300">★</span>
+            <span class="cinematic-stamp-star text-white">★</span>
             <span class="cinematic-stamp-text">{{ theme.numberLabel }} ИЗ 3</span>
-            <span class="cinematic-stamp-star text-yellow-300">★</span>
+            <span class="cinematic-stamp-star text-white">★</span>
             <div class="cinematic-stamp-sub">{{ theme.subtitle }}</div>
           </div>
         </div>
@@ -172,7 +172,7 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
                   <!-- 2a. DEVICE DELIVERY VISUAL -->
                   <div v-else-if="activeFact.visualType === 'device'" class="flex items-center justify-center gap-2 text-xs font-black">
                     <span class="px-2.5 py-1 rounded-xl bg-pink-500 text-white border border-white/60">❓ ВОПРОС</span>
-                    <span class="text-yellow-300">→</span>
+                    <span class="text-white">→</span>
                     <span class="px-2.5 py-1 rounded-xl bg-yellow-400 text-black border border-white/60">📲 ТЕЛЕФОН</span>
                   </div>
 
@@ -193,7 +193,7 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
                     <div class="flex-1 py-1.5 px-3 rounded-xl bg-blue-600/90 border-2 border-blue-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#1e3a8a]">
                       ВАРИАНТ А
                     </div>
-                    <span class="text-xs font-black text-yellow-300">VS</span>
+                    <span class="text-xs font-black text-white">VS</span>
                     <div class="flex-1 py-1.5 px-3 rounded-xl bg-amber-600/90 border-2 border-amber-300 text-center text-white font-black text-xs sm:text-sm shadow-[0_3px_0_#78350f]">
                       ВАРИАНТ Б
                     </div>
@@ -251,7 +251,7 @@ const activeFact = computed(() => props.facts[props.slideIndex % props.facts.len
 
               <div class="flex items-center gap-1 font-mono text-white/70">
                 <span>Слайд</span>
-                <span class="text-yellow-300 font-bold">{{ slideIndex + 1 }}</span>
+                <span class="text-white font-bold">{{ slideIndex + 1 }}</span>
                 <span>/</span>
                 <span>{{ facts.length }}</span>
               </div>

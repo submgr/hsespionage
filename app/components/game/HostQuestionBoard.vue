@@ -30,6 +30,11 @@ const props = defineProps<{
   muted?: boolean;
 }>();
 
+const emit = defineEmits<{
+  /** true while the question text is being typed out, false once it is done. */
+  typing: [active: boolean];
+}>();
+
 const topicColor = computed(() => topicColorFor(props.topicLabel));
 const topicTextColor = computed(() => topicTextColorFor(topicColor.value));
 
@@ -251,9 +256,12 @@ watch(questionKey, () => {
   if (isMounted) startTypingSequence();
 });
 
+watch(typingFinished, (done) => emit('typing', !done), { immediate: true });
+
 onBeforeUnmount(() => {
   isMounted = false;
   clearTypingTimers();
+  emit('typing', false);
 });
 
 const compactPlayers = computed(() => props.players.length > 8);
@@ -584,7 +592,7 @@ const extraPlayersCount = computed(() => Math.max(0, props.players.length - visi
 }
 
 .hqb-ribbon-num {
-  color: #ffe14d;
+  color: #ffffff;
 }
 
 .hqb-topic-shadow {
@@ -1003,8 +1011,8 @@ const extraPlayersCount = computed(() => Math.max(0, props.players.length - visi
 
 .hqb-extra-badge {
   padding: 6px 12px;
-  background: #0c234a;
-  color: #ffe14d;
+  background: #ffe14d;
+  color: #0c234a;
   font-size: 13px;
   font-weight: 900;
   clip-path: polygon(8% 0, 96% 4%, 100% 88%, 90% 100%, 2% 96%, 0 16%);

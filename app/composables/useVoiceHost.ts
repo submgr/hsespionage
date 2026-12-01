@@ -186,6 +186,16 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
     return playFromPool('question_general', ['question_start_1.mp3', 'question_start4.mp3', 'question_start5.mp3'], onDuck);
   };
 
+  /**
+   * Over the topic wheel's entrance (studio slot only, no legacy files).
+   * `preferTake` picks that studio take when it is in the pool (e.g. the opener for the first question).
+   */
+  const playTopicWheel = async (preferTake?: string, onDuck?: (d: boolean) => void) => {
+    const pool = await voicePoolAsync('topic_wheel', []);
+    const preferred = preferTake ? pool.find((file) => file.includes(preferTake)) : undefined;
+    return playVoice(preferred ?? pickRandom(pool), { onDuck });
+  };
+
   const playTimerHurry = (onDuck?: (d: boolean) => void) =>
     playFromPool('timer_hurry', ['timer_hurry_1.mp3', 'timer_hurry_2.mp3', 'timer_hurry_3.mp3', 'timer_hurry_4.mp3'], onDuck);
 
@@ -294,6 +304,7 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
     playCountdownGo,
     playRoundIntro,
     playQuestionStart,
+    playTopicWheel,
     playTimerHurry,
     playAllIn,
     playTimesUp,

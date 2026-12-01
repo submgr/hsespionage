@@ -1,0 +1,164 @@
+{
+  "_about": "ElevenLabs sound-effect prompts. Key = file name in public/audio/sfx/el/ and the sample key in app/utils/soundSynthesizer.ts. duration: seconds (0.5-30, null = let ElevenLabs decide). influence: 0-1, how literally the prompt is followed.",
+  "_style": "Cartoon TV game show, bright, playful, clean studio mix, no music bed, no voice.",
+  "tap": {
+    "text": "single soft crisp UI button click, short plastic tap, clean, no reverb",
+    "duration": 0.5,
+    "influence": 0.6
+  },
+  "chime": {
+    "text": "short bright positive notification chime, two-note glockenspiel ding, cheerful game show",
+    "duration": 0.8,
+    "influence": 0.5
+  },
+  "error": {
+    "text": "short playful wrong-answer buzz, low cartoon bonk, soft, not harsh",
+    "duration": 0.6,
+    "influence": 0.5
+  },
+  "count_beep": {
+    "text": "single loud taiko drum hit, real drum recorded live, deep punchy boom, short natural decay, one hit",
+    "duration": 0.9,
+    "influence": 0.6
+  },
+  "count_go": {
+    "text": "one big live acoustic drum hit, kick drum and crash cymbal together, real drummer recorded in a studio, energetic, natural decay, no synth, no music",
+    "duration": 1.4,
+    "influence": 0.7
+  },
+  "timer_urgent": {
+    "text": "one single tick of a real mechanical stopwatch, crisp metallic tick-tock recorded close up with a real microphone, natural foley, dry room, one hit only, no beep, no synth, no music",
+    "duration": 0.5,
+    "influence": 0.75
+  },
+  "time_up_buzzer": {
+    "text": "game show time's up buzzer, loud retro TV buzzer, one second",
+    "duration": 1.0,
+    "influence": 0.6
+  },
+  "radial_step": {
+    "text": "tiny soft electronic blip tick, single short ping, clean",
+    "duration": 0.5,
+    "influence": 0.7
+  },
+  "radial_lock": {
+    "text": "satisfying mechanical lock-in clunk with a bright sparkle, result locked, game show",
+    "duration": 0.8,
+    "influence": 0.5
+  },
+  "whoosh": {
+    "text": "quick airy whoosh swoosh transition, cartoon, clean",
+    "duration": 0.6,
+    "influence": 0.5
+  },
+  "fanfare": {
+    "text": "short triumphant brass fanfare, winner reveal, cartoon game show, two seconds",
+    "duration": 2.0,
+    "influence": 0.4
+  },
+  "game_start": {
+    "text": "energetic game show start stinger, rising synth swell into a bright hit, playful",
+    "duration": 1.8,
+    "influence": 0.4
+  },
+  "player_join": {
+    "text": "cheerful pop bubble with a sparkle, new player joined the lobby, cartoon",
+    "duration": 0.7,
+    "influence": 0.5
+  },
+  "all_ready": {
+    "text": "bright ascending three-note arpeggio chime, everyone is ready, game show",
+    "duration": 1.0,
+    "influence": 0.5
+  },
+  "suspense_buildup": {
+    "text": "short suspense riser, snare drum roll building tension before a reveal, game show",
+    "duration": 2.5,
+    "influence": 0.4
+  },
+  "percentage_reveal": {
+    "text": "big reveal hit, impact with sparkle shimmer, the answer is revealed, game show",
+    "duration": 1.2,
+    "influence": 0.5
+  },
+  "points_pop_perfect": {
+    "text": "jackpot ding with coins and sparkle, perfect answer bonus, cartoon game show",
+    "duration": 1.2,
+    "influence": 0.5
+  },
+  "points_pop_good": {
+    "text": "pleasant score pop with a soft ding, points awarded, cartoon",
+    "duration": 0.7,
+    "influence": 0.5
+  },
+  "points_pop_zero": {
+    "text": "deflating sad trombone blip, zero points, short cartoon wah",
+    "duration": 0.9,
+    "influence": 0.5
+  },
+  "card_slide": {
+    "text": "paper card sliding quickly across a table, short swish",
+    "duration": 0.5,
+    "influence": 0.6
+  },
+  "applause": {
+    "text": "small studio audience applause and light cheering, short burst",
+    "duration": 2.5,
+    "influence": 0.5
+  },
+  "answer_lock": {
+    "text": "solid click-lock confirm sound, answer submitted, satisfying UI",
+    "duration": 0.5,
+    "influence": 0.6
+  },
+  "question_appear": {
+    "text": "playful pop-in reveal with a light shimmer, new question appears, game show",
+    "duration": 0.8,
+    "influence": 0.5
+  },
+  "crt_glitch": {
+    "text": "short digital TV glitch, static burst with scanline crackle",
+    "duration": 0.6,
+    "influence": 0.6
+  },
+  "crt_power_off": {
+    "text": "old CRT television switching off, electric zap collapsing to silence",
+    "duration": 1.0,
+    "influence": 0.6
+  },
+  "relay_click": {
+    "text": "single heavy electrical relay click, studio switch",
+    "duration": 0.5,
+    "influence": 0.7
+  },
+  "comic_pop": {
+    "text": "light cartoon pop, cork-like bubble pop, short and cute",
+    "duration": 0.5,
+    "influence": 0.6
+  },
+  "spotlight_on": {
+    "text": "heavy industrial breaker switch thrown, big knife switch lever slammed down, a hard metallic clunk with a deep boom echoing in a large dark empty studio, cinematic stadium lights turning on, single hit, no music",
+    "duration": 1.5,
+    "influence": 0.6
+  },
+  "wheel_rise": {
+    "text": "heavy mechanical stage lift rising fast from under the floor, hydraulic motor whir and gear rumble accelerating upward, big game show set piece, no impact at the end",
+    "duration": 1.0,
+    "influence": 0.6
+  },
+  "stage_impact": {
+    "text": "huge cinematic impact boom, heavy metal set piece slamming into place with a metallic clang and crackling sparks, short big-room reverb, game show",
+    "duration": 1.5,
+    "influence": 0.55
+  },
+  "zoom_through": {
+    "text": "fast whoosh rushing straight toward the camera with a rising airy swell, cinematic zoom-in transition, ends abruptly",
+    "duration": 0.9,
+    "influence": 0.6
+  },
+  "iris_pop": {
+    "text": "cartoon iris-out transition, bright pop with a magical sparkle shimmer opening up, playful game show",
+    "duration": 0.9,
+    "influence": 0.55
+  }
+}

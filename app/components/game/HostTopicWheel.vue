@@ -1,8 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { synthChime, synthComicPop, synthTap, synthWhoosh } from '~/utils/soundSynthesizer'
+import {
+  playSfxSample,
+  synthChime,
+  synthComicPop,
+  synthRelayClick,
+  synthSpotlightOn,
+  synthTap,
+  synthWhoosh,
+} from '~/utils/soundSynthesizer'
 import { TOPIC_WHEEL_LABELS, topicColor, topicIcon, topicKey } from '~/utils/topicColors'
-import { TOPIC_WHEEL_INTRO_MS, TOPIC_WHEEL_SPIN_MS } from '~/utils/topicWheel'
+import {
+  TOPIC_WHEEL_ARRIVE_MS,
+  TOPIC_WHEEL_LIGHT_CUES_MS,
+  TOPIC_WHEEL_OUTRO_MS,
+  TOPIC_WHEEL_SPIN_MS,
+  TOPIC_WHEEL_STAGE_MS,
+  TOPIC_WHEEL_TOTAL_MS,
+} from '~/utils/topicWheel'
 
 interface WheelSlot {
   uid: number
@@ -100,8 +115,52 @@ const wheelSlots = ref<WheelSlot[]>([])
 const wheelPos = ref(START_POS)
 const wheelVelocity = ref(0)
 const wheelLocked = ref(false)
-/** enter: wheel arrives and settles · spin: cards racing past the pointer · locked: topic chosen */
-const phase = ref<'enter' | 'spin' | 'locked'>('enter')
+/**
+ * stage: dark studio, spotlights slam on one by one · enter: the wheel rises out of the floor
+ * already turning, slams into place, ticks to a stop · spin: cards racing past the pointer ·
+ * locked: topic chosen · outro: the winning card flies into the camera (then iris-out).
+ */
+const phase = ref<'stage' | 'enter' | 'spin' | 'locked' | 'outro'>('stage')
+/** True for a moment when the risen wheel slams into place (shake, sparks, fog puff). */
+const impact = ref(false)
+/**
+ * Lighting level: 0 dark · 1 left beam · 2 right beam (both slam on with a sound) ·
+ * 3 full studio — the center spot just glows up with the wheel, no separate hit.
+ */
+const lightsOn = ref(0)
+const FULL_LIGHTS = TOPIC_WHEEL_LIGHT_CUES_MS.length + 1
+
+// Entrance: the wheel rides up out of the floor (stage-lift) already turning — cards whip past
+// along the arc from the right (the way it spins) — and slams into place at RISE_MS. It keeps
+// turning, ticks down peg by peg, and seats with a mechanical clunk before the real spin.
+const RISE_MS = 700
+const IMPACT_SHOW_MS = 650
+const ROLL_SLOTS = 20
+const ROLL_DELAY_MS = 0
+const ROLL_MS = 2200
+// The wheel gets the screen to itself for a beat: title, letters and hint arrive 1.5 s after the landing.
+const TEXT_AT_MS = RISE_MS + 1500
+const stageStyle = { '--tw-text-at': `${TEXT_AT_MS}ms` }
+
+// Non-breaking space keeps the word gap when each letter is its own inline-block.
+const HEADLINE_CHARS = Array.from('ВЫБИРАЕМ\u00a0ТЕМУ')
+
+// Spark streaks thrown off the rim on impact: three emitters (pointer + both sides), fanned up.
+const SPARKS = Array.from({ length: 21 }, (_, i) => {
+  const emitter = i % 3 // 0 center · 1 left · 2 right
+  const fan = emitter === 0 ? 150 : 90
+  const tilt = emitter === 1 ? -25 : emitter === 2 ? 25 : 0
+  return {
+    id: i,
+    style: {
+      left: `calc(${emitter === 1 ? -30 : emitter === 2 ? 30 : 0} * var(--u))`,
+      top: `calc(${emitter === 0 ? -1.5 : 0.5} * var(--u))`,
+      '--ang': `${(tilt + (Math.random() - 0.5) * fan).toFixed(1)}deg`,
+      '--dist': (6 + Math.random() * 9).toFixed(2),
+      '--delay': `${Math.round(Math.random() * 70)}ms`,
+    } as Record<string, string>,
+  }
+})
 const pointerKick = ref(false)
 const pegsHit = ref(0)
 
@@ -109,6 +168,8 @@ let rafId = 0
 let kickTimer = 0
 let introTimer = 0
 let lastTapAt = 0
+let stageTimers: number[] = []
+let impactTimer = 0
 
 const stopWheelAnimation = () => {
   if (rafId) {
@@ -123,6 +184,13 @@ const stopWheelAnimation = () => {
     window.clearTimeout(introTimer)
     introTimer = 0
   }
+  stageTimers.forEach((id) => window.clearTimeout(id))
+  stageTimers = []
+  if (impactTimer) {
+    window.clearTimeout(impactTimer)
+    impactTimer = 0
+  }
+  impact.value = false
 }
 
 /**
@@ -175,20 +243,65 @@ const startWheel = () => {
     wheelPos.value = TARGET_POS
     wheelVelocity.value = 0
     wheelLocked.value = true
+    lightsOn.value = FULL_LIGHTS
     phase.value = 'locked'
     pointerKick.value = false
     emit('locked')
     return
   }
 
-  wheelPos.value = START_POS
+  // Off the arc to the right: nothing visible until the roll-in brings the cards round.
+  wheelPos.value = START_POS - ROLL_SLOTS
   wheelVelocity.value = 0
   wheelLocked.value = false
   pointerKick.value = false
-  phase.value = 'enter'
+  lightsOn.value = 0
+  phase.value = 'stage'
 
-  // Let the wheel arrive (CSS entrance) before it starts spinning, so the beat reads as
-  // "here comes the topic draw" instead of cards already flying when the screen appears.
+  // Cinematic opener: the studio sits dark, then each side spotlight slams on — "PUM… PUM" —
+  // and only then does the wheel arrive (header/pointer entrances play when .tw-stage mounts).
+  TOPIC_WHEEL_LIGHT_CUES_MS.forEach((atMs, index) => {
+    stageTimers.push(window.setTimeout(() => {
+      if (!props.active) return
+      lightsOn.value = index + 1
+      if (!props.muted) {
+        const weight = index / Math.max(1, TOPIC_WHEEL_LIGHT_CUES_MS.length - 1)
+        try { synthSpotlightOn(0.42 + weight * 0.14, weight) } catch { /* ignore */ }
+      }
+    }, atMs))
+  })
+  stageTimers.push(window.setTimeout(() => {
+    if (!props.active) return
+    lightsOn.value = FULL_LIGHTS
+    phase.value = 'enter'
+    if (!props.muted) playSfxSample('wheel_rise', 0.5, () => synthWhoosh(0.24))
+  }, TOPIC_WHEEL_STAGE_MS))
+  stageTimers.push(window.setTimeout(() => {
+    if (!props.active) return
+    rollIn()
+  }, TOPIC_WHEEL_STAGE_MS + ROLL_DELAY_MS))
+  stageTimers.push(window.setTimeout(() => {
+    if (!props.active) return
+    impact.value = true
+    if (!props.muted) playSfxSample('stage_impact', 0.62, () => synthSpotlightOn(0.6, 1))
+    impactTimer = window.setTimeout(() => {
+      impactTimer = 0
+      impact.value = false
+    }, IMPACT_SHOW_MS)
+  }, TOPIC_WHEEL_STAGE_MS + RISE_MS))
+
+  // Outro: fly into the winning card; the overlay's leave transition then irises open.
+  stageTimers.push(window.setTimeout(() => {
+    if (!props.active || !wheelLocked.value) return
+    phase.value = 'outro'
+  }, TOPIC_WHEEL_TOTAL_MS - TOPIC_WHEEL_OUTRO_MS))
+  stageTimers.push(window.setTimeout(() => {
+    if (!props.active || props.muted || phase.value !== 'outro') return
+    playSfxSample('zoom_through', 0.5, () => synthWhoosh(0.3))
+  }, TOPIC_WHEEL_TOTAL_MS - TOPIC_WHEEL_OUTRO_MS + 380))
+
+  // Let the wheel arrive before it starts spinning, so the beat reads as
+  // "here comes the topic draw" instead of cards already flying when it appears.
   introTimer = window.setTimeout(() => {
     introTimer = 0
     if (!props.active) return
@@ -197,7 +310,56 @@ const startWheel = () => {
       try { synthWhoosh(0.2) } catch { /* ignore */ }
     }
     spin()
-  }, TOPIC_WHEEL_INTRO_MS)
+  }, TOPIC_WHEEL_STAGE_MS + TOPIC_WHEEL_ARRIVE_MS)
+}
+
+/** Ease-out with a small overshoot (~0.2 slot, short of the next peg) so the wheel visibly seats. */
+const rollCurve = (u: number) => {
+  const c1 = 0.6
+  const c3 = c1 + 1
+  return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2)
+}
+
+const rollIn = () => {
+  if (rafId) cancelAnimationFrame(rafId)
+  const from = START_POS - ROLL_SLOTS
+  let startedAt = 0
+  let lastNow = 0
+  let lastPos = from
+  let lastPegSlot = Math.round(from)
+
+  const tick = (now: number) => {
+    if (!props.active) return
+    if (!startedAt) {
+      startedAt = now
+      lastNow = now
+    }
+    const u = Math.min(1, (now - startedAt) / ROLL_MS)
+    const nextPos = from + rollCurve(u) * ROLL_SLOTS
+    const dt = Math.max(8, now - lastNow)
+    wheelVelocity.value = Math.min(1, Math.abs(nextPos - lastPos) / (dt * 0.02))
+    wheelPos.value = nextPos
+    lastPos = nextPos
+    lastNow = now
+
+    const nearestSlot = Math.round(nextPos)
+    if (nearestSlot !== lastPegSlot) {
+      lastPegSlot = nearestSlot
+      triggerPegKick()
+    }
+
+    if (u < 1) {
+      rafId = requestAnimationFrame(tick)
+      return
+    }
+    wheelPos.value = START_POS
+    wheelVelocity.value = 0
+    rafId = 0
+    if (!props.muted) {
+      try { synthRelayClick(0.24) } catch { /* ignore */ }
+    }
+  }
+  rafId = requestAnimationFrame(tick)
 }
 
 const spin = () => {
@@ -259,8 +421,12 @@ watch(
     if (active) {
       startWheel()
     } else {
+      // Leaving from the outro: the iris opens onto the question — give it its pop, and keep
+      // the zoomed card as it is (resetting the lock would shrink it back mid-transition).
+      const leavingFromOutro = phase.value === 'outro'
+      if (leavingFromOutro && !props.muted) playSfxSample('iris_pop', 0.42, () => synthComicPop(0.2))
       stopWheelAnimation()
-      wheelLocked.value = false
+      if (!leavingFromOutro) wheelLocked.value = false
     }
   },
   { immediate: true },
@@ -297,6 +463,8 @@ const visibleSlots = computed(() => {
     const liftU = isDimmed ? 2.2 : 0
     const scale = isWinner ? 1.42 : isDimmed ? 0.78 : 1
     const skewDeg = wheelLocked.value ? 0 : -Math.min(5.5, wheelVelocity.value * 5.2)
+    const flyIn = isWinner && phase.value === 'outro'
+    const blurPx = wheelLocked.value ? 0 : Math.min(3.2, wheelVelocity.value * 3)
 
     items.push({
       slot: list[i],
@@ -306,9 +474,13 @@ const visibleSlots = computed(() => {
         '--card-color': list[i].color,
         zIndex: isWinner ? '12' : String(10 - Math.min(9, Math.round(Math.abs(offset)))),
         opacity: isDimmed ? '0' : String(edgeFade),
-        transform:
-          `translate3d(calc(${xU.toFixed(3)} * var(--u)), calc(${(yU + liftU).toFixed(3)} * var(--u)), 0) `
-          + `rotate(${angleDeg.toFixed(3)}deg) skewX(${skewDeg.toFixed(2)}deg) scale(${scale})`,
+        // Fly-in: lift toward screen center and blow up past the frame (accelerating).
+        transform: flyIn
+          ? `translate3d(0, calc(-14 * var(--u)), 0) rotate(0deg) scale(19)`
+          : `translate3d(calc(${xU.toFixed(3)} * var(--u)), calc(${(yU + liftU).toFixed(3)} * var(--u)), 0) `
+            + `rotate(${angleDeg.toFixed(3)}deg) skewX(${skewDeg.toFixed(2)}deg) scale(${scale})`,
+        ...(flyIn ? { transition: `transform ${TOPIC_WHEEL_OUTRO_MS}ms cubic-bezier(0.7, 0, 0.84, 0)` } : {}),
+        ...(blurPx > 0.15 ? { filter: `blur(${blurPx.toFixed(2)}px)` } : {}),
       },
     })
   }
@@ -347,16 +519,26 @@ const activeCenterColor = computed(() => {
     <div
       v-if="active"
       class="topic-wheel-overlay"
-      :class="[`is-${phase}`, { 'is-locked': wheelLocked }]"
+      :class="[`is-${phase}`, `lights-${lightsOn}`, { 'is-locked': wheelLocked, 'is-impact': impact }]"
       :style="{ '--spot-color': activeCenterColor }"
     >
       <div class="tw-backdrop" />
       <div class="tw-halftone" />
-      <div class="tw-beam tw-beam-a" />
-      <div class="tw-beam tw-beam-b" />
-      <div class="tw-spotlight" />
+      <div class="tw-beam tw-beam-a" :class="{ 'is-on': lightsOn >= 1 }" />
+      <div class="tw-beam tw-beam-b" :class="{ 'is-on': lightsOn >= 2 }" />
+      <div class="tw-spotlight" :class="{ 'is-on': lightsOn >= FULL_LIGHTS }" />
+      <!-- Lamp-strike flashes: a hot burst at each side beam's source as it slams on -->
+      <div class="tw-strike tw-strike-a" :class="{ 'is-on': lightsOn >= 1 }" aria-hidden="true" />
+      <div class="tw-strike tw-strike-b" :class="{ 'is-on': lightsOn >= 2 }" aria-hidden="true" />
+      <!-- Floor haze the beams cut through; puffs out when the wheel lands -->
+      <div class="tw-fog" aria-hidden="true">
+        <span class="tw-fog-layer l1" />
+        <span class="tw-fog-layer l2" />
+      </div>
+      <div class="tw-vignette" aria-hidden="true" />
+      <div class="tw-impact-flash" aria-hidden="true" />
 
-      <div class="tw-stage">
+      <div v-if="phase !== 'stage'" class="tw-stage" :style="stageStyle">
         <div class="tw-header">
           <div class="tw-round-pill">
             <span class="tw-star">★</span>
@@ -366,13 +548,27 @@ const activeCenterColor = computed(() => {
           </div>
 
           <h2 class="tw-headline" :class="{ 'is-locked': wheelLocked }">
-            {{ wheelLocked ? 'ТЕМА ВЫБРАНА!' : 'ВЫБИРАЕМ ТЕМУ' }}
+            <template v-if="wheelLocked">ТЕМА ВЫБРАНА!</template>
+            <!-- Letters stamp in one by one right after the wheel lands -->
+            <template v-else>
+              <span
+                v-for="(ch, i) in HEADLINE_CHARS"
+                :key="i"
+                class="tw-letter"
+                :style="{ '--i': i }"
+              >{{ ch }}</span>
+            </template>
           </h2>
         </div>
 
         <div class="tw-wheel-zone">
           <!-- Off-screen wheel rim peeking smoothly across ±10° -->
           <div class="tw-rim-arc" aria-hidden="true" />
+
+          <!-- Sparks thrown off the rim as the wheel slams into place -->
+          <div v-if="impact" class="tw-sparks" aria-hidden="true">
+            <span v-for="spark in SPARKS" :key="spark.id" class="tw-spark-streak" :style="spark.style" />
+          </div>
 
           <!-- Clicker pegs travelling with the hidden giant wheel rim -->
           <div class="tw-pegs-layer" aria-hidden="true">
@@ -506,7 +702,8 @@ const activeCenterColor = computed(() => {
    Vertical budget at 16:9 (56.25u): 4 + ~9 header + 7.5 pointer room + 25 wheel + ~3 footer + 4.2 ≈ 53u. */
 .tw-header {
   margin-top: auto;
-  animation: twHeaderDrop 0.55s cubic-bezier(0.22, 1.3, 0.36, 1) 0.08s backwards;
+  /* Drops in TEXT_AT_MS after .tw-stage mounts (1.5 s after the wheel lands). */
+  animation: twHeaderDrop 0.5s cubic-bezier(0.22, 1.3, 0.36, 1) calc(var(--tw-text-at) - 0.04s) backwards;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -571,7 +768,7 @@ const activeCenterColor = computed(() => {
 }
 
 .tw-headline.is-locked {
-  color: #ffe14d;
+  color: #ff3b8d;
   transform: scale(1.06);
 }
 
@@ -601,7 +798,6 @@ const activeCenterColor = computed(() => {
   box-shadow: inset 0 calc(0.9 * var(--u)) calc(2.4 * var(--u)) rgba(0, 180, 255, 0.28);
   transition: opacity 0.6s ease;
   pointer-events: none;
-  animation: twFadeIn 0.5s ease-out 0.3s backwards;
 }
 
 .topic-wheel-overlay.is-locked .tw-rim-arc {
@@ -616,7 +812,6 @@ const activeCenterColor = computed(() => {
   height: 0;
   z-index: 14;
   transition: opacity 0.5s ease;
-  animation: twFadeIn 0.5s ease-out 0.3s backwards;
 }
 
 .topic-wheel-overlay.is-locked .tw-pegs-layer {
@@ -651,7 +846,7 @@ const activeCenterColor = computed(() => {
   transition: transform 0.08s ease-out;
   filter: drop-shadow(0 calc(0.55 * var(--u)) 0 #0c234a);
   /* `backwards`, not `both`: a finished fill would pin transform and kill the peg kicks. */
-  animation: twPointerDrop 0.5s cubic-bezier(0.22, 1.4, 0.36, 1) 0.3s backwards;
+  animation: twPointerDrop 0.38s cubic-bezier(0.3, 1.5, 0.4, 1) 0.7s backwards;
 }
 
 .tw-pointer.is-kicked {
@@ -699,7 +894,7 @@ const activeCenterColor = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: twTrackRise 0.75s cubic-bezier(0.2, 1.25, 0.3, 1) 0.42s backwards;
+  /* No rise: the cards arrive by rolling in along the arc (rollIn). */
 }
 
 .tw-card {
@@ -821,7 +1016,7 @@ const activeCenterColor = computed(() => {
 
 .tw-footer-hint {
   margin-top: auto;
-  animation: twFadeIn 0.5s ease-out 0.75s backwards;
+  animation: twFadeIn 0.5s ease-out calc(var(--tw-text-at) + 0.55s) backwards;
   padding: calc(0.55 * var(--u)) calc(1.6 * var(--u));
   border-radius: 999px;
   background: rgba(12, 35, 74, 0.72);
@@ -844,20 +1039,138 @@ const activeCenterColor = computed(() => {
 /* ==================== TRANSITIONS & KEYFRAMES ==================== */
 /* No fade-in: the overlay is opaque from its first frame (it replaces the fallen results
    screen / round intro), and the content choreographs itself in. Fade out into the question. */
+/* Leave = cartoon iris-out: a hole opens in the middle of the (card-coloured) screen and
+   grows until the question video underneath fills the frame. */
+@property --tw-iris {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
 .tw-fade-leave-active {
-  transition: opacity 0.45s ease;
+  --tw-iris: 0px;
+  -webkit-mask-image: radial-gradient(circle at 50% 46%, transparent var(--tw-iris), #000 calc(var(--tw-iris) + 2px));
+  mask-image: radial-gradient(circle at 50% 46%, transparent var(--tw-iris), #000 calc(var(--tw-iris) + 2px));
+  transition: --tw-iris 0.62s cubic-bezier(0.55, 0, 0.25, 1);
 }
 .tw-fade-leave-to {
+  --tw-iris: 80vmax;
+}
+/* Leaving any other way (no outro: debug, cancelled flow) just fades. */
+.topic-wheel-overlay:not(.is-outro).tw-fade-leave-active {
+  -webkit-mask-image: none;
+  mask-image: none;
+  transition: opacity 0.45s ease;
+}
+.topic-wheel-overlay:not(.is-outro).tw-fade-leave-to {
   opacity: 0;
 }
 
 .tw-backdrop {
-  animation: twBackdropIn 0.7s ease-out backwards;
+  /* Slow camera push-in across the whole opener (brightness is driven by the lights below). */
+  animation: twBackdropIn 3.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* ==================== CINEMATIC OPENER (spotlights) ==================== */
+/* Dark studio → each lamp slams on with a flicker and a hot strike at its source.
+   The studio brightens step by step; the wheel mounts once all three are on. */
+.tw-backdrop,
+.tw-halftone {
+  transition: filter 0.22s ease-out, opacity 0.22s ease-out;
+}
+.topic-wheel-overlay.is-stage .tw-backdrop,
+.topic-wheel-overlay.is-enter .tw-backdrop {
+  transition: filter 0.7s ease-out;
+}
+.topic-wheel-overlay.lights-0 .tw-backdrop { filter: brightness(0.2) saturate(0.7); }
+.topic-wheel-overlay.lights-1 .tw-backdrop { filter: brightness(0.42) saturate(0.85); }
+.topic-wheel-overlay.lights-2 .tw-backdrop { filter: brightness(0.66); }
+.topic-wheel-overlay.lights-0 .tw-halftone { opacity: 0.03; }
+.topic-wheel-overlay.lights-1 .tw-halftone { opacity: 0.07; }
+.topic-wheel-overlay.lights-2 .tw-halftone { opacity: 0.1; }
+
+.tw-beam {
+  opacity: 0;
+}
+.tw-beam.is-on {
+  opacity: 1;
+}
+.tw-beam-a.is-on {
+  animation:
+    twBeamSweepA 5.5s ease-in-out infinite alternate,
+    twLampOn 0.6s linear both;
+}
+.tw-beam-b.is-on {
+  animation:
+    twBeamSweepB 5.5s ease-in-out infinite alternate,
+    twLampOn 0.6s linear both;
+}
+
+.tw-spotlight {
+  opacity: 0;
+}
+.tw-spotlight.is-on {
+  /* No hit of its own: the center glow simply comes up with the wheel. */
+  opacity: 0.24;
+  transition: opacity 0.9s ease-out, transform 0.35s ease;
+}
+
+.tw-strike {
+  position: absolute;
+  z-index: 1;
+  width: calc(46 * var(--u));
+  height: calc(46 * var(--u));
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgba(255, 252, 230, 0.95) 0%, rgba(255, 225, 77, 0.45) 22%, transparent 62%);
+  mix-blend-mode: screen;
+  opacity: 0;
+  pointer-events: none;
+}
+.tw-strike-a { left: 26%; top: -4%; }
+.tw-strike-b { left: 74%; top: -4%; }
+.tw-strike.is-on {
+  animation: twStrike 0.75s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tw-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 52%, transparent 38%, rgba(0, 0, 0, 0.78) 100%);
+  opacity: 0.35;
+  transition: opacity 0.35s ease-out;
+}
+.topic-wheel-overlay.lights-0 .tw-vignette { opacity: 1; }
+.topic-wheel-overlay.lights-1 .tw-vignette { opacity: 0.85; }
+.topic-wheel-overlay.lights-2 .tw-vignette { opacity: 0.62; }
+
+/* Lamp ignition: hard strike, a couple of electrical stutters, then steady. */
+@keyframes twLampOn {
+  0% { opacity: 0; filter: blur(12px) brightness(1); }
+  6% { opacity: 1; filter: blur(9px) brightness(2.6); }
+  14% { opacity: 0.3; filter: blur(12px) brightness(1.4); }
+  24% { opacity: 1; filter: blur(10px) brightness(2); }
+  34% { opacity: 0.72; filter: blur(12px) brightness(1.3); }
+  100% { opacity: 1; filter: blur(12px) brightness(1); }
+}
+
+@keyframes twStrike {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.55); }
+  8% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.35); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tw-beam.is-on,
+  .tw-strike.is-on {
+    animation: none;
+  }
 }
 
 @keyframes twBackdropIn {
-  from { transform: scale(1.08); filter: brightness(0.55); }
-  to { transform: none; filter: none; }
+  from { transform: scale(1.1); }
+  to { transform: none; }
 }
 
 @keyframes twHeaderDrop {
@@ -868,11 +1181,6 @@ const activeCenterColor = computed(() => {
 @keyframes twPointerDrop {
   from { opacity: 0; transform: translateX(-50%) translateY(calc(-6 * var(--u))); }
   to { opacity: 1; transform: translateX(-50%); }
-}
-
-@keyframes twTrackRise {
-  from { opacity: 0; transform: translateY(calc(26 * var(--u))); }
-  to { opacity: 1; transform: none; }
 }
 
 @keyframes twFadeIn {
@@ -926,6 +1234,191 @@ const activeCenterColor = computed(() => {
 @keyframes twSpark4 {
   0% { opacity: 1; transform: translate(calc(10 * var(--u)), calc(5 * var(--u))) scale(0.5); }
   100% { opacity: 0; transform: translate(calc(19 * var(--u)), calc(10 * var(--u))) scale(1.3); }
+}
+
+/* ==================== WHEEL ENTRANCE: STAGE-LIFT + LANDING ==================== */
+/* Camera starts pushed in on the dark stage and dollies out as the wheel arrives. */
+.tw-stage {
+  animation: twDollyOut 1.7s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+/* The whole wheel (rim, pegs, pointer room, cards) rides up out of the floor, accelerating,
+   and stops dead at RISE_MS — the impact sells the landing. */
+.tw-wheel-zone {
+  animation: twWheelRise 0.7s cubic-bezier(0.5, 0, 0.92, 0.55) backwards;
+}
+
+.topic-wheel-overlay.is-impact {
+  animation: twShake 0.5s linear;
+}
+
+.topic-wheel-overlay.is-impact .tw-rim-arc {
+  animation: twRimFlash 0.65s ease-out;
+}
+
+.tw-impact-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 62%, rgba(255, 246, 210, 0.55) 0%, transparent 60%);
+  opacity: 0;
+}
+.topic-wheel-overlay.is-impact .tw-impact-flash {
+  animation: twImpactFlash 0.45s ease-out;
+}
+
+.tw-sparks {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 16;
+  pointer-events: none;
+}
+.tw-spark-streak {
+  position: absolute;
+  width: calc(0.32 * var(--u));
+  height: calc(2.1 * var(--u));
+  margin-left: calc(-0.16 * var(--u));
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fffbe6 0%, #ffe14d 45%, rgba(255, 120, 40, 0) 100%);
+  box-shadow: 0 0 calc(0.8 * var(--u)) rgba(255, 210, 80, 0.9);
+  transform-origin: 50% 100%;
+  opacity: 0;
+  animation: twSparkFly 0.6s cubic-bezier(0.2, 0.8, 0.4, 1) var(--delay) both;
+}
+
+/* Floor haze — visible in the beams while the studio is dark, puffs out on the landing. */
+.tw-fog {
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  bottom: -6%;
+  height: 46%;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.5;
+  transition: opacity 0.8s ease;
+}
+.topic-wheel-overlay.is-stage .tw-fog { opacity: 0.85; }
+.topic-wheel-overlay.is-outro .tw-fog { opacity: 0; }
+.tw-fog-layer {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 38% 55% at 28% 78%, rgba(170, 195, 255, 0.22) 0%, transparent 70%),
+    radial-gradient(ellipse 42% 60% at 72% 82%, rgba(170, 195, 255, 0.2) 0%, transparent 70%),
+    radial-gradient(ellipse 60% 45% at 50% 100%, rgba(200, 215, 255, 0.18) 0%, transparent 72%);
+  filter: blur(18px);
+}
+.tw-fog-layer.l1 { animation: twFogDrift 9s ease-in-out infinite alternate; }
+.tw-fog-layer.l2 {
+  transform: scaleX(-1);
+  opacity: 0.7;
+  animation: twFogDrift 12s ease-in-out -4s infinite alternate-reverse;
+}
+.topic-wheel-overlay.is-impact .tw-fog {
+  animation: twFogPuff 1s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* "ВЫБИРАЕМ ТЕМУ" — letters stamp down one after another with the header. */
+.tw-letter {
+  display: inline-block;
+  animation: twLetterStamp 0.34s cubic-bezier(0.3, 1.6, 0.5, 1) calc(var(--tw-text-at) + 0.04s + var(--i) * 0.035s) backwards;
+}
+
+/* ==================== OUTRO: FLY INTO THE WINNING CARD ==================== */
+.topic-wheel-overlay.is-outro .tw-header {
+  transition: translate 0.55s cubic-bezier(0.6, 0, 0.8, 0.2), opacity 0.4s ease;
+  translate: 0 calc(-26 * var(--u));
+  opacity: 0;
+}
+.topic-wheel-overlay.is-outro .tw-footer-hint {
+  transition: translate 0.55s cubic-bezier(0.6, 0, 0.8, 0.2), opacity 0.4s ease;
+  translate: 0 calc(14 * var(--u));
+  opacity: 0;
+}
+.topic-wheel-overlay.is-outro .tw-lock-burst,
+.topic-wheel-overlay.is-outro .tw-pointer,
+.topic-wheel-overlay.is-outro .tw-pegs-layer {
+  transition: opacity 0.25s ease;
+  opacity: 0;
+}
+.topic-wheel-overlay.is-outro .tw-card.is-winner .tw-card-badge,
+.topic-wheel-overlay.is-outro .tw-card.is-winner .tw-card-label {
+  transition: opacity 0.22s ease;
+  opacity: 0;
+}
+.topic-wheel-overlay.is-outro .tw-backdrop {
+  transition: scale 0.85s cubic-bezier(0.7, 0, 0.84, 0);
+  scale: 1.45;
+}
+.topic-wheel-overlay.is-outro .tw-beam {
+  transition: opacity 0.5s ease;
+  opacity: 0;
+}
+
+@keyframes twDollyOut {
+  from { scale: 1.16; }
+  to { scale: 1; }
+}
+
+@keyframes twWheelRise {
+  from { translate: 0 calc(42 * var(--u)); }
+  to { translate: 0 0; }
+}
+
+@keyframes twShake {
+  0% { translate: 0 0; }
+  8% { translate: calc(-0.5 * var(--u)) calc(0.9 * var(--u)); }
+  18% { translate: calc(0.55 * var(--u)) calc(-0.6 * var(--u)); }
+  30% { translate: calc(-0.4 * var(--u)) calc(0.45 * var(--u)); }
+  44% { translate: calc(0.28 * var(--u)) calc(-0.25 * var(--u)); }
+  60% { translate: calc(-0.14 * var(--u)) calc(0.12 * var(--u)); }
+  80% { translate: calc(0.06 * var(--u)) 0; }
+  100% { translate: 0 0; }
+}
+
+@keyframes twRimFlash {
+  0% { border-top-color: #fffbe6; filter: drop-shadow(0 0 calc(2.2 * var(--u)) #ffe14d); }
+  100% { border-top-color: rgba(255, 225, 77, 0.45); filter: none; }
+}
+
+@keyframes twImpactFlash {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes twSparkFly {
+  0% { opacity: 1; transform: rotate(var(--ang)) translateY(0) scaleY(0.4); }
+  25% { opacity: 1; transform: rotate(var(--ang)) translateY(calc(var(--dist) * -0.45 * var(--u))) scaleY(1.2); }
+  100% { opacity: 0; transform: rotate(var(--ang)) translateY(calc(var(--dist) * -1 * var(--u))) scaleY(0.3); }
+}
+
+@keyframes twFogDrift {
+  from { translate: -4% 0; }
+  to { translate: 4% -2%; }
+}
+
+@keyframes twFogPuff {
+  0% { opacity: 0.5; scale: 1; }
+  25% { opacity: 1; scale: 1.12 1.3; }
+  100% { opacity: 0.5; scale: 1; }
+}
+
+@keyframes twLetterStamp {
+  from { opacity: 0; transform: scale(2.6) rotate(-8deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topic-wheel-overlay.is-impact,
+  .tw-stage,
+  .tw-spark-streak {
+    animation: none;
+  }
 }
 </style>
 

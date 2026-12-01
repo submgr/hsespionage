@@ -457,7 +457,7 @@ onUnmounted(() => {
       <div v-if="restPlayers.length > 0" class="rest-players-ribbon">
         <div class="flex items-center justify-between px-4 py-2 bg-black/70 backdrop-blur-md rounded-2xl border border-white/20 shadow-xl">
           <div class="flex items-center gap-2 sm:gap-3 min-w-0">
-            <span class="text-xs sm:text-sm font-black text-yellow-300 uppercase whitespace-nowrap">
+            <span class="text-xs sm:text-sm font-black text-white uppercase whitespace-nowrap">
               Места 9–{{ ranked.length }}:
             </span>
             <div class="flex items-center gap-2 overflow-x-auto max-w-[50vw] sm:max-w-[65vw] custom-scrollbar py-0.5">
@@ -470,13 +470,13 @@ onUnmounted(() => {
                 <span class="font-black text-white inline-block w-[90px] shrink-0">
                   <ScrollingName :name="p.name" />
                 </span>
-                <span class="font-mono font-black text-yellow-300">{{ p.score }}</span>
+                <span class="font-mono font-black text-white">{{ p.score }}</span>
               </div>
             </div>
           </div>
           <button
             type="button"
-            class="text-xs font-black uppercase text-yellow-300 hover:text-yellow-200 px-3 py-1.5 rounded-xl bg-yellow-500/20 border border-yellow-400/50 ml-3 whitespace-nowrap active:scale-95 transition-transform"
+            class="text-xs font-black uppercase text-white hover:text-white/80 px-3 py-1.5 rounded-xl bg-yellow-500/20 border border-yellow-400/50 ml-3 whitespace-nowrap active:scale-95 transition-transform"
             @click="showAllDrawer = !showAllDrawer"
           >
             {{ showAllDrawer ? '✕ Закрыть' : `Все ${ranked.length} мест ▾` }}
@@ -498,7 +498,7 @@ onUnmounted(() => {
                   <ScrollingName :name="p.name" />
                 </span>
               </div>
-              <span class="font-mono font-black text-yellow-300 ml-2">{{ p.score }}</span>
+              <span class="font-mono font-black text-white ml-2">{{ p.score }}</span>
             </div>
           </div>
         </div>
@@ -734,7 +734,7 @@ onUnmounted(() => {
   font-family: 'Unbounded', 'Rubik', sans-serif;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
-  color: #facc15;
+  color: #ffffff;
   line-height: 1.05;
 }
 
@@ -761,7 +761,7 @@ onUnmounted(() => {
 }
 
 .winner-tap-hint {
-  color: #facc15;
+  color: #ffffff;
   font-weight: bold;
 }
 
@@ -1235,7 +1235,7 @@ onUnmounted(() => {
   font-family: 'Unbounded', 'Rubik', sans-serif;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
-  color: #facc15;
+  color: #ffffff;
   line-height: 1.05;
 }
 

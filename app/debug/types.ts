@@ -38,6 +38,8 @@ export interface DebugRuntime {
   setReconnectPreview: (enabled: boolean) => void;
   isReconnectPreview: () => boolean;
   exitPreview: () => void;
+  /** Real server match played by bots; the host steps between stages with ◀ ▶. */
+  startDemo: (bots?: number) => void;
 }
 
 export interface DebugPanel {

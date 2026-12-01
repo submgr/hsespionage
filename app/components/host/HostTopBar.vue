@@ -31,8 +31,7 @@ const emit = defineEmits<{ 'toggle-mute': [] }>();
           :class="questionStage ? 'text-[#a8c4fa]' : 'text-purple-300'"
         >Играйте на:</span>
         <span
-          class="font-mono font-black tracking-wider"
-          :class="questionStage ? 'text-[#ffe14d]' : 'text-yellow-300'"
+          class="font-mono font-black tracking-wider text-white"
         >{{ hostDisplay }}</span>
       </div>
     </div>

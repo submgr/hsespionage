@@ -18,9 +18,12 @@ import HostRoundIntro from '~/components/host/HostRoundIntro.vue';
 import HostSurveyProgress from '~/components/host/HostSurveyProgress.vue';
 import HostTopBar from '~/components/host/HostTopBar.vue';
 import HostRoundResults from '~/components/host/HostRoundResults.vue';
+import HostTimeUpTransition from '~/components/host/HostTimeUpTransition.vue';
+import HostDemoBar from '~/components/host/HostDemoBar.vue';
+import { demoStageIndex } from '~~/server/utils/demoGame';
 import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
-import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
+import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
 import PlayerWaitSheet from '~/components/player/PlayerWaitSheet.vue';
@@ -37,8 +40,7 @@ import {
   synthWhoosh,
   synthRelayClick,
   synthFanfare,
-  synthCrtPowerOff,
-  synthCrtGlitch,
+  playSfxSample,
   synthRadialStep,
   synthRadialLock,
   playSynthesizedSfx,
@@ -483,12 +485,22 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
     reject(new Error('stale'));
   };
 
+  // Round 1: the tension bed starts here from 0:00 and carries on into the question.
+  const wheelStartsBed = isHostMode.value && isRound1Question(game.value);
+
   if (isHostMode.value) {
     wheelHoldsMusic.value = true;
     lobbyMusic.value?.pause();
     intenseMusic.value?.pause();
 
-    if (!isMuted.value) {
+    // Narrator opens the beat right away; the wheel's spotlights are cut to her words.
+    // The game's very first question always gets "Свет, камера… колесо тем!".
+    const firstQuestion = (game.value?.currentRound ?? 0) === 0 && (game.value?.currentQuestionInRound ?? 0) === 0;
+    void voiceHost.playTopicWheel(firstQuestion ? TOPIC_WHEEL_OPENER_TAKE : undefined);
+
+    if (wheelStartsBed) {
+      startTensionBed(0);
+    } else if (!isMuted.value) {
       const audio = new Audio('/audio/music/topic-wheel.mp3');
       audio.volume = TOPIC_WHEEL_VOLUME;
       topicWheelAudio = audio;
@@ -663,7 +675,15 @@ const OPENING_LOOP_SRC = '/video/round-loop.mp4';
 const OPENING_EXIT_SRC = '/video/round-exit.mp4';
 const OPENING_INTRO_MS = 87700;
 const OPENING_ENTER_MS = 5100;
-const OPENING_LOOP_HOLD_MS = 48800;
+// Round-1 intro track timeline (studio take v_mwr1clds, 59.0s), shared clock with the videos:
+//   0.0  clouds rise (round-enter.mp4, 5.04s) — music only
+//   5.0  cloud loop (round-loop.mp4, 10s) ×5 — narration 6.5–50.1s
+//  55.0  last loop ends → clouds leave (round-exit.mp4) on the music swell (54.8–58.3s)
+// The exit is armed once the 5th loop pass has begun; the reel then plays it at that pass's end.
+const ROUND1_INTRO_EXIT_ARM_AT_S = 47.5;
+// Muted fallback (no audio clock): same point measured from the loop start.
+const OPENING_LOOP_HOLD_MS = 42500;
+let round1IntroVoice: Promise<unknown> | null = null;
 
 type OpeningReelHandle = {
   playOnce: (src: string, phase: 'cutscene' | 'in' | 'out', isCurrent: () => boolean) => Promise<void>;
@@ -825,13 +845,30 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
       releaseMusicForReel();
       return;
     }
+    // Warm the round-1 intro track during the cutscene so it starts in step with the clouds.
+    void voicePoolAsync('round1_intro', ['round1_intro.mp3']).then((pool) => {
+      if (!pool[0]) return;
+      const warm = new Audio(pool[0]);
+      warm.preload = 'auto';
+      warm.load();
+    }).catch(() => {});
     await reel.playOnce(OPENING_INTRO_SRC, 'cutscene', isCurrent);
     if (!isCurrent()) return;
+    // The round-1 intro track opens with ~5s of music for the clouds rising (round-enter.mp4
+    // has no audio of its own), so it starts together with that clip and runs through the
+    // loop and the exit as one continuous soundtrack. playRoundIntro picks it up.
+    round1IntroVoice = voiceHost.playRoundIntro(0);
     await reel.playOnce(OPENING_ENTER_SRC, 'in', isCurrent);
     if (!isCurrent()) return;
     hostRoundOnReel.value = true;
   } finally {
-    if (!isCurrent()) stopOpeningReel();
+    if (!isCurrent()) {
+      if (round1IntroVoice) {
+        round1IntroVoice = null;
+        voiceHost.stopVoice();
+      }
+      stopOpeningReel();
+    }
   }
 };
 
@@ -874,14 +911,16 @@ const playRoundIntro = async (isCurrent: () => boolean) => {
   // Await the file itself. Do not treat "flow cancelled" as "audio finished" —
   // that used to skip round 1's 37s explanation after the countdown line.
   if (isMuted.value && onReel) {
+    round1IntroVoice = null;
     await waitOpening(OPENING_LOOP_HOLD_MS, isCurrent);
   } else {
-    const voicePromise = voiceHost.playRoundIntro(roundIndex);
+    // Round 1 on the reel: the track already started with the clouds rising (playGameIntro).
+    const pending = onReel ? round1IntroVoice : null;
+    round1IntroVoice = null;
+    const voicePromise = pending ?? voiceHost.playRoundIntro(roundIndex);
     if (onReel) {
-      // Speech explanation finishes at ~37.2s, while background music plays until 48.5s.
-      // Wait for the speech to complete (~37.2s), then begin exitLoop immediately so the
-      // background music continues playing uninterrupted while the clouds are exiting!
-      const SPEECH_DONE_MS = 37200;
+      // Arm the exit once the last loop pass has begun (see ROUND1_INTRO_EXIT_ARM_AT_S); the
+      // track keeps playing, so the exit lands on its closing swell without a music change.
       await new Promise<void>((resolve) => {
         let checkTimer: number | null = null;
         const finish = () => {
@@ -895,9 +934,10 @@ const playRoundIntro = async (isCurrent: () => boolean) => {
             return;
           }
           const audio = voiceHost.getActiveAudio?.();
-          if (audio && audio.currentTime >= 37.2) {
+          if (audio && audio.currentTime >= ROUND1_INTRO_EXIT_ARM_AT_S) {
             finish();
-          } else if (performance.now() - started >= SPEECH_DONE_MS) {
+          } else if (performance.now() - started >= OPENING_LOOP_HOLD_MS + 2000) {
+            // Safety net if the audio clock is unavailable (stalled load, blocked autoplay).
             finish();
           }
         }, 100);
@@ -1054,9 +1094,149 @@ const QUESTION_ENTER_FALLBACK_MS = 23000;
 const QUESTION_ENTER_VOLUME = 0.62;
 const QUESTION_LOOP_VOLUME = 0.38;
 const QUESTION_LOOP_DUCK_VOLUME = 0.13;
-const ROUND1_QUESTION_MUSIC_SRC = '/audio/music/round1-question.mp3';
-const ROUND1_QUESTION_MUSIC_VOLUME = 0.28;
-const ROUND1_QUESTION_MUSIC_DUCK_VOLUME = 0.10;
+// "Ticking Clock Tension" (full track, 183s). One continuous bed per question: it starts at
+// 0:00 when the topic wheel spins (the intriguing build-up) and runs on into the question.
+// Past the end it wraps to 0:16, where the steady tension part begins.
+// Volumes are chosen so the played loudness lands with the other beds
+// (lobby ≈ -24.3, intense ≈ -22.7 LUFS); the 0:16+ part is -14.3 LUFS in the file.
+const ROUND1_QUESTION_MUSIC_SRC = '/audio/music/question-tension.mp3';
+const ROUND1_QUESTION_MUSIC_TENSION_AT_S = 16;
+const ROUND1_QUESTION_MUSIC_VOLUME = 0.35; // ≈ -23.4 LUFS played
+const ROUND1_QUESTION_MUSIC_TYPING_VOLUME = 0.18; // -6 dB while the question text types out
+const ROUND1_QUESTION_MUSIC_URGENT_VOLUME = 0.17; // final 5 seconds, under the countdown ticks
+const ROUND1_QUESTION_MUSIC_DUCK_VOLUME = 0.12; // under the narrator
+const ROUND1_QUESTION_MUSIC_RAMP_MS = 350;
+const questionTyping = ref(false);
+let r1MusicRampRaf: number | null = null;
+const rampRound1QuestionMusic = (audio: HTMLAudioElement, target: number) => {
+  if (r1MusicRampRaf !== null) cancelAnimationFrame(r1MusicRampRaf);
+  r1MusicRampRaf = null;
+  const from = audio.volume;
+  if (Math.abs(from - target) < 0.005) {
+    audio.volume = target;
+    return;
+  }
+  const started = performance.now();
+  const step = () => {
+    const k = Math.min(1, (performance.now() - started) / ROUND1_QUESTION_MUSIC_RAMP_MS);
+    audio.volume = from + (target - from) * k;
+    r1MusicRampRaf = k < 1 ? requestAnimationFrame(step) : null;
+  };
+  r1MusicRampRaf = requestAnimationFrame(step);
+};
+const round1QuestionMusicTarget = (urgent: boolean) => {
+  if (voiceHost.isPlaying.value) return ROUND1_QUESTION_MUSIC_DUCK_VOLUME;
+  if (urgent) return ROUND1_QUESTION_MUSIC_URGENT_VOLUME;
+  if (questionTyping.value) return ROUND1_QUESTION_MUSIC_TYPING_VOLUME;
+  return ROUND1_QUESTION_MUSIC_VOLUME;
+};
+
+// ============ RESULTS TENSION BED ============
+// "Ticking Clock Tension 2" from 1:20 (loudness-matched to question-tension.mp3). It starts on the
+// time-up stamp and carries the whole reveal; the answer locks on the track's own hits.
+const RESULTS_MUSIC_SRC = '/audio/music/results-tension.mp3';
+const RESULTS_MUSIC_VOLUME = 0.35;
+const RESULTS_MUSIC_DUCK_VOLUME = 0.14; // under the narrator
+const RESULTS_MUSIC_RAMP_MS = 350;
+/**
+ * Landmarks in results-tension.mp3 (seconds; original track minus 80 s):
+ *   3.9–4.7  the music drops out for a breath → the colour bands wipe off, results appear
+ *   17.9–18.75 second drop-out, re-entry with a big hit at 18.75 → the answer slams here
+ *   26.0     accent hit after a dip → fallback slam when the narrator ran long
+ * The time-up interstitial is ~3.5 s, so the results screen lands on the 4.7 s re-entry.
+ */
+const RESULTS_BED_SLAMS_S = [18.75, 26.0] as const;
+/** Don't hold an empty chart longer than this waiting for the next musical hit. */
+const RESULTS_BED_MAX_WAIT_S = 8;
+/** Where the bed starts when results open without the time-up interstitial (debug, reconnect). */
+const RESULTS_BED_DIRECT_START_S = 3.5;
+const resultsHoldsMusic = ref(false);
+let resultsBed: HTMLAudioElement | null = null;
+let resultsBedRampRaf: number | null = null;
+let resultsBedFadeTimer = 0;
+
+const rampResultsBed = (target: number, ms = RESULTS_MUSIC_RAMP_MS, onDone?: () => void) => {
+  const audio = resultsBed;
+  if (!audio) return;
+  if (resultsBedRampRaf !== null) cancelAnimationFrame(resultsBedRampRaf);
+  const from = audio.volume;
+  const started = performance.now();
+  const step = () => {
+    const k = Math.min(1, (performance.now() - started) / ms);
+    audio.volume = Math.min(1, Math.max(0, from + (target - from) * k));
+    if (k < 1) {
+      resultsBedRampRaf = requestAnimationFrame(step);
+    } else {
+      resultsBedRampRaf = null;
+      onDone?.();
+    }
+  };
+  resultsBedRampRaf = requestAnimationFrame(step);
+};
+
+const resultsBedTarget = () => (voiceHost.isPlaying.value ? RESULTS_MUSIC_DUCK_VOLUME : RESULTS_MUSIC_VOLUME);
+
+const startResultsBed = (fromS = 0) => {
+  if (!isHostMode.value || typeof Audio === 'undefined') return;
+  window.clearTimeout(resultsBedFadeTimer);
+  if (resultsBedRampRaf !== null) cancelAnimationFrame(resultsBedRampRaf);
+  resultsBedRampRaf = null;
+  resultsBed?.pause();
+  const audio = new Audio(RESULTS_MUSIC_SRC);
+  audio.preload = 'auto';
+  audio.volume = resultsBedTarget();
+  audio.currentTime = fromS;
+  resultsBed = audio;
+  resultsHoldsMusic.value = true;
+  lobbyMusic.value?.pause();
+  intenseMusic.value?.pause();
+  if (!isMuted.value) void audio.play().catch(() => {});
+};
+
+/** Seconds into the bed, or null when it is not audibly running (muted, blocked, not started). */
+const resultsBedTime = () => {
+  const audio = resultsBed;
+  if (!audio || audio.paused || isMuted.value || audio.readyState < 2) return null;
+  return audio.currentTime;
+};
+
+const isResultsBedPlaying = () => resultsBedTime() !== null;
+
+const stopResultsBed = (fadeMs = 900, resumeMusic = false) => {
+  const audio = resultsBed;
+  const hadHold = resultsHoldsMusic.value;
+  resultsHoldsMusic.value = false;
+  if (audio) {
+    const finish = () => {
+      audio.pause();
+      if (resultsBed === audio) resultsBed = null;
+    };
+    if (fadeMs > 0 && !audio.paused) {
+      rampResultsBed(0, fadeMs, finish);
+      window.clearTimeout(resultsBedFadeTimer);
+      resultsBedFadeTimer = window.setTimeout(finish, fadeMs + 100);
+    } else {
+      finish();
+    }
+  }
+  if (resumeMusic && hadHold && musicStarted.value && !isMuted.value && !reelHoldsMusic.value
+    && !wheelHoldsMusic.value && !questionHoldsMusic.value) {
+    playTrack(currentTrack.value);
+  }
+};
+
+/** Resolves once the bed reaches `atS` (or right away if it is not running / we went stale). */
+const waitForResultsBed = (atS: number, live: () => boolean) => new Promise<void>((resolve) => {
+  const tick = () => {
+    const t = resultsBedTime();
+    if (!live() || t === null || t >= atS) {
+      resolve();
+      return;
+    }
+    window.setTimeout(tick, Math.min(40, Math.max(8, (atS - t) * 1000 - 8)));
+  };
+  tick();
+});
 
 type HostQuestionClip = 'off' | 'enter' | 'loop';
 const hostQuestionClip = ref<HostQuestionClip>('off');
@@ -1087,12 +1267,42 @@ const ensureRound1QuestionMusic = () => {
   if (typeof Audio === 'undefined') return null;
   if (!round1QuestionMusic.value) {
     const audio = new Audio(ROUND1_QUESTION_MUSIC_SRC);
-    audio.loop = true;
+    audio.loop = false;
     audio.preload = 'auto';
     audio.volume = ROUND1_QUESTION_MUSIC_VOLUME;
+    audio.addEventListener('ended', () => {
+      if (!questionHoldsMusic.value) return;
+      try { audio.currentTime = ROUND1_QUESTION_MUSIC_TENSION_AT_S; } catch {}
+      void audio.play().catch(() => {});
+    });
     round1QuestionMusic.value = audio;
   }
   return round1QuestionMusic.value;
+};
+
+/**
+ * Start the round-1 tension bed at `fromS` (restarting it if it's already playing).
+ * Holds the lobby/intense tracks off while it plays.
+ */
+const startTensionBed = (fromS: number) => {
+  const audio = ensureRound1QuestionMusic();
+  if (!audio) return;
+  questionHoldsMusic.value = true;
+  lobbyMusic.value?.pause();
+  intenseMusic.value?.pause();
+  if (r1MusicRampRaf !== null) cancelAnimationFrame(r1MusicRampRaf);
+  r1MusicRampRaf = null;
+  try {
+    audio.currentTime = fromS;
+    audio.volume = round1QuestionMusicTarget(false);
+    audio.muted = isMuted.value;
+    if (!isMuted.value) void audio.play().catch(() => {});
+  } catch {}
+};
+
+const isTensionBedPlaying = () => {
+  const audio = round1QuestionMusic.value;
+  return !!audio && !audio.paused && !audio.ended;
 };
 
 const syncQuestionVideoVolumes = () => {
@@ -1123,11 +1333,7 @@ const syncQuestionVideoVolumes = () => {
   }
   const r1Music = round1QuestionMusic.value;
   if (r1Music) {
-    r1Music.volume = voiceHost.isPlaying.value
-      ? ROUND1_QUESTION_MUSIC_DUCK_VOLUME
-      : isUrgentFinal5
-        ? 0.14
-        : ROUND1_QUESTION_MUSIC_VOLUME;
+    rampRound1QuestionMusic(r1Music, round1QuestionMusicTarget(isUrgentFinal5));
     const shouldMuteR1 =
       isMuted.value
       || tvFrozen
@@ -1153,20 +1359,23 @@ const clearQuestionStageTimers = () => {
   }
 };
 
-const stopHostQuestionVideos = (resumeMusic = false) => {
+/** @param keepBed leave the tension bed playing (wheel → question hand-off). */
+const stopHostQuestionVideos = (resumeMusic = false, keepBed = false) => {
   questionStageToken += 1;
   clearQuestionStageTimers();
   questionStageReady.value = false;
   hostQuestionClip.value = 'off';
   const hadHold = questionHoldsMusic.value;
-  questionHoldsMusic.value = false;
-  try {
-    if (round1QuestionMusic.value) {
-      round1QuestionMusic.value.muted = true;
-      round1QuestionMusic.value.pause();
-      round1QuestionMusic.value.currentTime = 0;
-    }
-  } catch {}
+  if (!keepBed) {
+    questionHoldsMusic.value = false;
+    try {
+      if (round1QuestionMusic.value) {
+        round1QuestionMusic.value.muted = true;
+        round1QuestionMusic.value.pause();
+        round1QuestionMusic.value.currentTime = 0;
+      }
+    } catch {}
+  }
   try {
     if (hostQuestionEnterVideo.value) {
       hostQuestionEnterVideo.value.muted = true;
@@ -1251,32 +1460,23 @@ const activateHostQuestionLoop = async (
 const startHostQuestionStage = async (
   opts: { forceSkipIntro?: boolean; immediateTimer?: boolean; silent?: boolean } = {},
 ) => {
-  stopHostQuestionVideos(false);
+  const r1 = isRound1Question(game.value);
+  // Round 1: the tension bed started with the topic wheel — keep it running, don't restart.
+  stopHostQuestionVideos(false, r1 && isTensionBedPlaying());
   const token = questionStageToken;
   timerVisible.value = false;
 
   if (!isHostMode.value) return;
 
-  // Pause lobby/intense tracks; Round 1 plays its dedicated question track from the very start (including Q1 intro).
+  // Pause lobby/intense tracks while the question stage owns the music.
   questionHoldsMusic.value = true;
   preloadTypewriterKeys();
   lobbyMusic.value?.pause();
   intenseMusic.value?.pause();
 
-  if (isRound1Question(game.value)) {
-    const r1Music = ensureRound1QuestionMusic();
-    if (r1Music) {
-      try {
-        r1Music.currentTime = 0;
-        r1Music.volume = voiceHost.isPlaying.value
-          ? ROUND1_QUESTION_MUSIC_DUCK_VOLUME
-          : ROUND1_QUESTION_MUSIC_VOLUME;
-        r1Music.muted = isMuted.value;
-        if (!isMuted.value) {
-          void r1Music.play().catch(() => {});
-        }
-      } catch {}
-    }
+  // No wheel before this question (reconnect, skipped intro): join the bed at its tense part.
+  if (r1 && !isTensionBedPlaying()) {
+    startTensionBed(ROUND1_QUESTION_MUSIC_TENSION_AT_S);
   }
 
   const qIndex = game.value?.currentQuestionInRound ?? 0;
@@ -1334,6 +1534,7 @@ watch(
     () => isMuted.value,
     hostQuestionClip,
     () => timerVisible.value && timer.value > 0 && timer.value <= 5,
+    questionTyping,
   ],
   () => {
     if (hostQuestionClip.value !== 'off') {
@@ -1341,6 +1542,16 @@ watch(
     }
   },
 );
+
+watch([() => voiceHost.isPlaying.value, () => isMuted.value], () => {
+  if (!resultsBed || !resultsHoldsMusic.value) return;
+  if (isMuted.value) {
+    resultsBed.pause();
+    return;
+  }
+  if (resultsBed.paused) void resultsBed.play().catch(() => {});
+  rampResultsBed(resultsBedTarget());
+});
 
 watch(isQuestionLive, (live) => {
   if (live && !isHostMode.value && currentScene.value === 'question') {
@@ -1618,7 +1829,7 @@ const playTrack = (track: 'lobby' | 'intense') => {
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
   currentTrack.value = track;
-  if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value) {
+  if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value || resultsHoldsMusic.value) {
     lobbyMusic.value.pause();
     intenseMusic.value.pause();
     return;
@@ -1650,13 +1861,21 @@ const toggleMute = () => {
     storyBed?.pause();
     silenceTopicWheelAudio();
   }
-  
+
+  // Tension bed (round-1 wheel + question): follow the mute toggle while it holds the music.
+  const bed = round1QuestionMusic.value;
+  if (bed && questionHoldsMusic.value) {
+    bed.muted = isMuted.value;
+    // currentTime 0 + paused = deliberately stopped (time-out freeze): leave it.
+    if (!isMuted.value && bed.paused && bed.currentTime > 0) void bed.play().catch(() => {});
+  }
+
   if (!lobbyMusic.value || !intenseMusic.value) return;
   
   if (isMuted.value) {
     lobbyMusic.value.pause();
     intenseMusic.value.pause();
-  } else if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value) {
+  } else if (reelHoldsMusic.value || wheelHoldsMusic.value || questionHoldsMusic.value || resultsHoldsMusic.value) {
     lobbyMusic.value.pause();
     intenseMusic.value.pause();
   } else {
@@ -1730,6 +1949,8 @@ function playTimeOutSlam() {
 
 type HostTvPhase = 'idle' | 'freeze' | 'collapse' | 'black' | 'on';
 const hostTvPhase = ref<HostTvPhase>('idle');
+/** Stamp + ribbon on the time-up interstitial (HostTimeUpTransition). */
+const timeUpStamp = ref({ stamp: 'ВРЕМЯ ВЫШЛО!', ribbon: 'ответы приняты' });
 let tvOffToken = 0;
 let hostTvOffDone: Promise<void> | null = null;
 let tvOffTimers: number[] = [];
@@ -1740,6 +1961,8 @@ function clearTvOffTimers() {
   tvOffTimers = [];
   hostTvOffDone = null;
   hostTvPhase.value = 'idle';
+  // A cancelled time-up (not one that already reached the results) takes its music with it.
+  if (resultsHoldsMusic.value && currentScene.value !== 'results') stopResultsBed(300);
 }
 
 function beginQuestionTimeOut(onBlack: () => void) {
@@ -1757,6 +1980,11 @@ function beginQuestionTimeOut(onBlack: () => void) {
 
   clearTvOffTimers();
   const token = tvOffToken;
+  const players = game.value?.players?.length ?? 0;
+  const answered = Object.keys(game.value?.answers ?? {}).length;
+  timeUpStamp.value = players > 0 && answered >= players
+    ? { stamp: 'ВСЕ ОТВЕТИЛИ!', ribbon: 'ответы приняты' }
+    : { stamp: 'ВРЕМЯ ВЫШЛО!', ribbon: 'ручки вверх!' };
   hostTvPhase.value = 'freeze';
   timer.value = 0;
   if (game.value) {
@@ -1784,29 +2012,30 @@ function beginQuestionTimeOut(onBlack: () => void) {
     synthTimeUpBuzzer(0.42);
   }
   playTimeOutSlam();
+  // The reveal's music starts on the stamp, so there's no dead air between question and results.
+  startResultsBed(0);
 
   let resolveDone!: () => void;
   hostTvOffDone = new Promise((resolve) => {
     resolveDone = resolve;
   });
 
-  // 1) Hold exact frozen frame for 2.0s, then power-off TV like a CRT into pitch black.
+  // 1) Frozen frame + "ВРЕМЯ ВЫШЛО!" stamp for 2.0s, 2) colour bands sweep in and cover,
+  // 3) "А ТЕПЕРЬ — ОТВЕТ!" title card while results mount underneath, 4) bands wipe off.
   const FREEZE_MS = 2000;
   const COLLAPSE_MS = 680;
-  const BLACK_HOLD_MS = 280;
+  const BLACK_HOLD_MS = 850;
 
   tvOffTimers.push(window.setTimeout(() => {
     if (token !== tvOffToken) return;
     hostTvPhase.value = 'collapse';
-    if (!isMuted.value) {
-      synthCrtPowerOff(0.46);
-      synthCrtGlitch(0.24);
-    }
+    if (!isMuted.value) playSfxSample('whoosh', 0.55, () => synthWhoosh(0.32));
 
     // 2) After 680ms CRT collapse -> hold brief pure black + fading phosphor dot
     tvOffTimers.push(window.setTimeout(() => {
       if (token !== tvOffToken) return;
       hostTvPhase.value = 'black';
+      if (!isMuted.value) playSfxSample('comic_pop', 0.5);
 
       // 3) Immediately enter results scene and sweep CRT beam open
       tvOffTimers.push(window.setTimeout(() => {
@@ -1819,6 +2048,7 @@ function beginQuestionTimeOut(onBlack: () => void) {
           console.error('[time-out] failed to enter results', err);
         }
         hostTvPhase.value = 'on';
+        if (!isMuted.value) playSfxSample('whoosh', 0.45, () => synthWhoosh(0.28));
 
         tvOffTimers.push(window.setTimeout(() => {
           if (token !== tvOffToken) return;
@@ -2143,6 +2373,8 @@ const startResultsScene = async () => {
   }
   // Show the (still hidden-answer) reveal stage right away with drifting entry — the wait below is the suspense.
   resultsRevealReady.value = false;
+  // Results opened without the time-up interstitial (debug, reconnect): start the bed where it would be.
+  if (isHostMode.value && !resultsHoldsMusic.value && !hostTvOffDone) startResultsBed(RESULTS_BED_DIRECT_START_S);
 
   if (hostTvOffDone) {
     const pending = hostTvOffDone;
@@ -2176,6 +2408,17 @@ const startResultsScene = async () => {
     // Let the room read the question and the empty chart before anything moves.
     await pause(RESULTS_SETTLE_MS - (performance.now() - shownAt));
     if (!live()) return;
+    // Start the drum roll so the answer locks on the bed's next big hit (the music drops out
+    // right before it, the roll fills the gap, and the track crashes back in on the slam).
+    const bedT = resultsBedTime();
+    if (bedT !== null) {
+      const lead = RADIAL_FILL_SEC + 0.24; // roll's lock point + Audio start latency (measured ≈0.23 s)
+      const startAt = RESULTS_BED_SLAMS_S.map((slam) => slam - lead).find((at) => at >= bedT);
+      if (startAt !== undefined && startAt - bedT <= RESULTS_BED_MAX_WAIT_S) {
+        await waitForResultsBed(startAt, live);
+        if (!live()) return;
+      }
+    }
     await animatePercentage(game.value?.currentQuestion?.correctPercentage || 0);
     if (!live()) return;
     await pause(RESULTS_LIST_DELAY_MS);
@@ -2357,6 +2600,124 @@ const startDebugQuestionTimer = (fullAnswers: GameState['answers']) => {
   }, 120);
 };
 
+/** Cuts everything the host stage may be playing (voice, music beds, reels, wheel, videos, transitions). */
+const stopHostStagePlayback = () => {
+  debugHoldSlide = false;
+  flow.cancel();
+  stopDebugQuestionTimer();
+  voiceHost.stopVoice();
+  stopResultsBed(0);
+  stopHostVoice();
+  stopOpeningReel(true);
+  stopTopicWheel(false);
+  stopHostQuestionVideos();
+  clearTvOffTimers();
+  resultsTearTween?.kill();
+  resultsTearTween = null;
+  resultsScreenFalling.value = false;
+};
+
+// ============ DEMO MATCH (real server game with bots, ◀ ▶ between stages) ============
+const { savedPassword: researchPassword } = useResearchAuth();
+const isDemoGame = computed(() => isHostMode.value && !previewActive.value && !!game.value?.demo);
+const demoStages = computed(() => game.value?.demoStages ?? []);
+const demoIndex = computed(() => (game.value ? demoStageIndex(game.value, demoStages.value) : -1));
+/** Set while a ◀ / ▶ request is in flight; the next update-game is that jump. */
+let pendingDemoJump: { dir: 1 | -1 } | null = null;
+const demoBusy = ref(false);
+
+const startDemoGame = (bots = 6) => {
+  if (previewActive.value) exitDebugPreview();
+  stopHostStagePlayback();
+  // Creating a room needs the host password (same as /create); ask once if this tab has none.
+  const password = researchPassword.value
+    || sessionStorage.getItem('hse_research_pwd')
+    || window.prompt('Пароль ведущего для демо-игры')
+    || '';
+  if (!password) return;
+  sessionStorage.setItem('hse_research_pwd', password);
+  isHostMode.value = true;
+  game.value = null;
+  socket.once('update-game', (created: GameState) => {
+    if (!created?.demo) return;
+    saveSession({ roomCode: created.roomCode, isHost: true });
+    startMusic();
+  });
+  socket.once('error', (msg: string) => {
+    if (game.value) return;
+    isHostMode.value = false;
+    errorMsg.value = typeof msg === 'string' ? msg : 'Не удалось создать демо-игру';
+    window.setTimeout(() => { errorMsg.value = ''; }, 3500);
+  });
+  const create = () => socket.emit('create-game', {
+    password,
+    demo: true,
+    demoBots: bots,
+    preset: 'sci-belonging',
+    condition: 'treatment',
+    groupName: 'DEMO',
+  });
+  // The landing page doesn't hold a socket open yet.
+  if (socket.connected) {
+    create();
+  } else {
+    socket.once('connect', create);
+    socket.connect();
+  }
+};
+
+const stepDemo = (dir: 1 | -1) => {
+  if (!game.value?.demo || demoBusy.value) return;
+  pendingDemoJump = { dir };
+  demoBusy.value = true;
+  window.setTimeout(() => { demoBusy.value = false; }, 700);
+  socket.emit('demo-step', { roomCode: game.value.roomCode, dir });
+};
+
+const exitDemoGame = () => {
+  pendingDemoJump = null;
+  stopHostStagePlayback();
+  flow.go('lobby');
+  clearSession();
+  game.value = null;
+  isHostMode.value = false;
+};
+
+/**
+ * Enter a stage the demo jumped to, with the same cinematics a live match plays there
+ * (game intro / round rules, topic wheel → question, results reveal, leaderboard, ...).
+ */
+const enterDemoStage = (next: GameState) => {
+  stopHostStagePlayback();
+  game.value = next;
+  timer.value = next.timer;
+  hasGuessed.value = false;
+  timerVisible.value = false;
+  if (next.status === 'ROUND_INTRO') {
+    void flow.playSequence(next.currentRound === 0 ? 'openRound' : 'nextRound', canEnterQuestion);
+  } else if (next.status === 'PLAYING') {
+    void flow.playSequence('nextQuestion', canEnterQuestion);
+  } else {
+    flow.syncFromServer(next);
+  }
+};
+
+/**
+ * Forward steps the live flow already stages well (time-up → results, results fall → next
+ * question, ...) run through the normal update path. Back jumps, and leaving a round intro
+ * the client is still narrating, re-enter the stage explicitly.
+ */
+const handleDemoJump = (prev: GameState | null, next: GameState): boolean => {
+  const jump = pendingDemoJump;
+  if (!jump || !next.demo || !next.demoStages) return false;
+  // A bot answer / timer tick that raced the jump: not the jump itself.
+  if (prev && demoStageIndex(prev, next.demoStages) === demoStageIndex(next, next.demoStages)) return false;
+  pendingDemoJump = null;
+  if (jump.dir > 0 && !!prev && prev.status !== 'ROUND_INTRO') return false;
+  enterDemoStage(next);
+  return true;
+};
+
 const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
   const roundType = opts?.roundType ?? 'slider';
   const play = opts?.play ?? false;
@@ -2364,6 +2725,7 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
   flow.cancel();
   stopDebugQuestionTimer();
   voiceHost.stopVoice();
+  stopResultsBed(0);
   stopHostVoice();
   stopOpeningReel(true);
   stopTopicWheel(false);
@@ -2659,6 +3021,7 @@ const exitDebugPreview = () => {
   clearTvOffTimers();
   stopDebugQuestionTimer();
   voiceHost.stopVoice();
+  stopResultsBed(0);
   stopHostVoice();
   stopOpeningReel(true);
   stopTopicWheel(false);
@@ -2710,7 +3073,9 @@ const currentRoundTheme = computed(() => roundTheme(game.value?.currentRound ?? 
 
 // Exact beat timestamps (ms from round_intro start) synced to the 48.56s Round 1 narrator + BG music track:
 // 0–8.8s title, 8.8–16.4s survey, 16.4–30.2s device, 30.2–38.6s slider, 38.6–48.6s scoring.
-const ROUND1_REEL_CUES_MS = [16400, 30200, 38600] as const;
+// Slide changes, measured from the cloud loop start (= 5.04s into the round-1 intro track).
+// Each lands in a narration pause: track 18.9s, 34.2s, 42.6s.
+const ROUND1_REEL_CUES_MS = [13900, 29200, 37600] as const;
 
 const currentRoundSlide = ref(0);
 let roundSlideTimer: number | null = null;
@@ -2849,6 +3214,7 @@ onMounted(() => {
     setReconnectPreview: setDebugReconnectPreview,
     isReconnectPreview: () => debugReconnectPreview,
     exitPreview: exitDebugPreview,
+    startDemo: startDemoGame,
   });
 
   if (route.query.debug === '1' || route.query.debug === 'true') {
@@ -3075,6 +3441,7 @@ onMounted(() => {
   socket.on('update-game', (updatedGame: GameState) => {
     if (previewActive.value) return;
     const prev = game.value;
+    if (handleDemoJump(prev, updatedGame)) return;
     // A newer state supersedes one still waiting out the results fall (it carries everything).
     if (playerNextQuestionTimer !== null) {
       window.clearTimeout(playerNextQuestionTimer);
@@ -3207,9 +3574,16 @@ onMounted(() => {
   });
 });
 
+// The reveal's music lives exactly as long as the results screen (it fades out as the screen falls away).
+watch(currentScene, (next, prev) => {
+  if (prev === 'results' && next !== 'results' && resultsHoldsMusic.value) stopResultsBed(900, true);
+});
+
 watch(currentScene, (next, prev) => {
   if (prev === 'question_intro' && next !== 'question_intro') {
     stopTopicWheel(false);
+    // The round-1 tension bed only carries on into the question; anywhere else it stops.
+    if (next !== 'question' && isTensionBedPlaying()) stopHostQuestionVideos(true);
   }
   if (prev === 'question' && next !== 'question') {
     stopDebugQuestionTimer();
@@ -3798,7 +4172,6 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
     :class="[
       !game && !isHostMode ? 'bg-[#b9d4ea]' : 'bg-[#0a0515]',
       hostTvPhase === 'freeze' && 'is-frozen',
-      hostTvPhase === 'collapse' && 'crt-picture-off',
     ]"
   >
     <Teleport to="body">
@@ -3827,20 +4200,16 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         @locked="categoryText = topicWheelTarget"
       />
 
-      <!-- Fallback simple TV blackout for non-host or background safety -->
-      <div
-        v-if="hostTvPhase !== 'idle'"
-        class="tv-blackout"
-        :class="{
-          'is-behind': hostTvPhase === 'collapse',
-          'is-cover': hostTvPhase === 'black' || hostTvPhase === 'on',
-          'is-on': hostTvPhase === 'on',
-        }"
-        aria-hidden="true"
-      >
-        <div v-if="hostTvPhase === 'black'" class="tv-off-dot"></div>
-        <div v-if="hostTvPhase === 'on'" class="tv-on-beam"></div>
-      </div>
+      <!-- Question → results: time-up stamp, colour-band wipe, title card -->
+      <HostTimeUpTransition :phase="hostTvPhase" :stamp="timeUpStamp.stamp" :ribbon="timeUpStamp.ribbon" />
+      <HostDemoBar
+        v-if="isDemoGame && demoStages.length"
+        :stages="demoStages"
+        :index="demoIndex"
+        :busy="demoBusy"
+        @step="stepDemo"
+        @exit="exitDemoGame"
+      />
     </Teleport>
     <!-- Background Image / looping player idle -->
     <div
@@ -4180,8 +4549,8 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
                     style="text-shadow: 0 0 60px rgba(168,85,247,0.8), 0 0 120px rgba(236,72,153,0.5);"
                   >{{ countdownNumber }}</div>
                   <div v-else 
-                    class="text-[8rem] md:text-[12rem] font-black text-yellow-400 leading-none"
-                    style="text-shadow: 0 0 60px rgba(250,204,21,0.8);"
+                    class="text-[8rem] md:text-[12rem] font-black text-[#ff3b8d] leading-none"
+                    style="text-shadow: 0 0 60px rgba(255,59,141,0.7);"
                   >GO!</div>
                 </div>
               </Transition>
@@ -4281,6 +4650,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
             :players="game.players"
             :answers="game.answers"
             :muted="isMuted"
+            @typing="questionTyping = $event"
           />
         </Transition>
 
@@ -5178,103 +5548,11 @@ body {
   }
 }
 
-/* Host time-out: first freeze every animation for 2s, then collapse picture like a CRT into black. */
+/* Host time-out: freeze every animation on the question while the time-up stamp shows (HostTimeUpTransition). */
 .is-frozen,
 .is-frozen * {
   animation-play-state: paused !important;
   transition: none !important;
 }
 
-.crt-picture-off {
-  z-index: 80;
-  transform-origin: 50% 50%;
-  animation: crt-picture-off 0.68s cubic-bezier(0.45, 0, 0.2, 1) forwards;
-}
-
-@keyframes crt-picture-off {
-  0% {
-    transform: scale3d(1, 1, 1);
-    filter: brightness(1);
-  }
-  16% {
-    transform: scale3d(1, 1.04, 1);
-    filter: brightness(1.85);
-  }
-  52% {
-    transform: scale3d(1, 0.0032, 1);
-    filter: brightness(3.2);
-  }
-  100% {
-    transform: scale3d(0, 0.0032, 1);
-    filter: brightness(4);
-  }
-}
-
-.tv-blackout {
-  position: fixed;
-  inset: 0;
-  background: #000;
-  pointer-events: none;
-}
-
-.tv-blackout.is-behind {
-  z-index: 20;
-}
-
-.tv-blackout.is-cover {
-  z-index: 500;
-}
-
-.tv-blackout.is-on {
-  animation: tv-black-lift 0.64s ease-in forwards;
-}
-
-.tv-off-dot {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 5px;
-  height: 5px;
-  margin: -2px 0 0 -2px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 10px 3px rgba(190, 245, 255, 0.95);
-  animation: tv-dot-fade 0.4s ease-out forwards;
-}
-
-.tv-on-beam {
-  position: absolute;
-  inset: 0;
-  background: #f4fdff;
-  transform-origin: center;
-  animation: crt-on-beam 0.64s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
-}
-
-@keyframes tv-dot-fade {
-  0% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0.15); }
-}
-
-@keyframes crt-on-beam {
-  0% { transform: scale(0, 0.002); opacity: 1; }
-  38% { transform: scale(1, 0.002); opacity: 1; }
-  100% { transform: scale(1, 1); opacity: 0; }
-}
-
-@keyframes tv-black-lift {
-  0%, 42% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .crt-picture-off {
-    animation: none;
-    opacity: 0;
-  }
-  .tv-off-dot,
-  .tv-on-beam,
-  .tv-blackout.is-on {
-    animation: none;
-  }
-}
 </style>

@@ -114,12 +114,14 @@ const startLoopIntro = () => {
   if (!props.muted) {
     try { synthComicPop(0.065) } catch { /* ignore */ }
   }
+  // Measured from the loop start (= 5.04s into the round-1 intro track): the header docks
+  // and the beats appear in the pause before the explanation starts (track 12.5s).
   introGlideTimer = window.setTimeout(() => {
     headerDocked.value = true
-  }, 7100)
+  }, 4600)
   introBeatsTimer = window.setTimeout(() => {
     beatsVisible.value = true
-  }, 8800)
+  }, 6300)
 }
 
 const stopBeatAnimations = () => {
@@ -253,6 +255,71 @@ onBeforeUnmount(() => {
   stopBeatAnimations()
 })
 
+// ── Seam mask ────────────────────────────────────────────────────────────
+// The cloud clips (enter → loop → loop … → exit) don't line up perfectly at their cuts,
+// and swapping `src` on one <video> can flash an empty frame while the next clip loads.
+// At each cut we freeze the outgoing frame on a canvas laid over the video, switch clips
+// underneath, then dissolve the canvas away once the new clip's first frame is on screen.
+const SEAM_FADE_MS = 360
+const seamRef = ref<HTMLCanvasElement | null>(null)
+const seamState = ref<'off' | 'hold' | 'fade'>('off')
+let seamTimer = 0
+let seamToken = 0
+
+const clearSeamTimer = () => {
+  if (seamTimer) {
+    window.clearTimeout(seamTimer)
+    seamTimer = 0
+  }
+}
+
+const resetSeam = () => {
+  seamToken += 1
+  clearSeamTimer()
+  seamState.value = 'off'
+}
+
+/** Freeze the current frame over the video. Only for cuts between cloud clips. */
+const holdSeam = (video: HTMLVideoElement) => {
+  if (phase.value !== 'in' && phase.value !== 'loop' && phase.value !== 'out') return false
+  const canvas = seamRef.value
+  if (!canvas || video.readyState < 2 || !video.videoWidth) return false
+  try {
+    if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth
+    if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+  } catch {
+    return false
+  }
+  seamToken += 1
+  clearSeamTimer()
+  seamState.value = 'hold'
+  return true
+}
+
+/** Dissolve the frozen frame once the video presents a frame of the next clip. */
+const releaseSeam = (video: HTMLVideoElement) => {
+  if (seamState.value !== 'hold') return
+  const token = seamToken
+  let done = false
+  const fade = () => {
+    if (done || token !== seamToken) return
+    done = true
+    clearSeamTimer()
+    seamState.value = 'fade'
+    seamTimer = window.setTimeout(() => {
+      if (token === seamToken) seamState.value = 'off'
+    }, SEAM_FADE_MS + 40)
+  }
+  const rvfc = (video as HTMLVideoElement & {
+    requestVideoFrameCallback?: (cb: () => void) => number
+  }).requestVideoFrameCallback
+  if (typeof rvfc === 'function') rvfc.call(video, fade)
+  else video.addEventListener('playing', () => window.setTimeout(fade, 50), { once: true })
+  // Never leave a frozen frame up if the next clip stalls.
+  seamTimer = window.setTimeout(fade, 1500)
+}
+
 const clearHandlers = (video: HTMLVideoElement) => {
   video.onended = null
   video.onerror = null
@@ -288,6 +355,7 @@ const stop = () => {
   stopped = true
   generation += 1
   loopExitArmed = false
+  resetSeam()
   clearIntroTimers()
   headerDocked.value = false
   beatsVisible.value = false
@@ -328,6 +396,7 @@ const fadeOutAndStop = (durationMs = 850) => {
 }
 
 const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop'>, isCurrent: () => boolean) => {
+  const seamHeld = videoRef.value ? holdSeam(videoRef.value) : false
   stopped = false
   const gen = ++generation
   clearIntroTimers()
@@ -375,6 +444,7 @@ const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop
     video.load()
     const start = () => {
       if (gen !== generation || settled) return
+      if (seamHeld) releaseSeam(video)
       void video.play().catch(() => {
         video.muted = true
         void video.play().catch(() => {})
@@ -386,6 +456,7 @@ const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop
 }
 
 const beginLoop = async (src: string) => {
+  if (videoRef.value) holdSeam(videoRef.value)
   stopped = false
   generation += 1
   startLoopIntro()
@@ -402,6 +473,7 @@ const beginLoop = async (src: string) => {
   video.src = src
   video.load()
   const start = () => {
+    releaseSeam(video)
     void video.play().catch(() => {})
   }
   video.onloadeddata = start
@@ -414,6 +486,8 @@ const beginLoop = async (src: string) => {
       done()
       return
     }
+    // The loop's last and first frames don't quite match: mask the wrap too.
+    if (holdSeam(video)) releaseSeam(video)
     try {
       video.currentTime = 0
     } catch {
@@ -461,6 +535,12 @@ defineExpose({ playOnce, beginLoop, exitLoop, stop, skip, fadeOutAndStop })
         playsinline
         webkit-playsinline
         preload="auto"
+      />
+      <canvas
+        ref="seamRef"
+        class="opening-reel-video opening-reel-seam is-cloud-clip"
+        :class="{ 'is-hold': seamState === 'hold', 'is-fade': seamState === 'fade' }"
+        aria-hidden="true"
       />
 
       <button
@@ -886,6 +966,26 @@ defineExpose({ playOnce, beginLoop, exitLoop, stop, skip, fadeOutAndStop })
 
 .opening-reel-video.is-cloud-clip {
   object-position: center 16%;
+}
+
+/* Frozen outgoing frame that dissolves over each cloud-clip cut (see holdSeam). */
+.opening-reel-seam {
+  background: transparent;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.opening-reel-seam.is-hold {
+  opacity: 1;
+  visibility: visible;
+  transition: none;
+}
+
+.opening-reel-seam.is-fade {
+  opacity: 0;
+  visibility: visible;
+  transition: opacity 360ms ease-in-out;
 }
 
 .opening-reel-skip {

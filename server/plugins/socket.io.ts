@@ -127,6 +127,8 @@ export default defineNitroPlugin((nitroApp) => {
                       currentRound: game.currentRound,
                       currentQuestionInRound: game.currentQuestionInRound,
                       questionReady: game.questionReady,
+                      players: game.players.length,
+                      answers: Object.keys(game.answers).length,
                     };
                     const { changed, game: updatedGame } = gameManager.tickTimer(roomCode);
                     if (changed && updatedGame) {
@@ -135,7 +137,9 @@ export default defineNitroPlugin((nitroApp) => {
                           const onlyTimer = before.status === updatedGame.status
                             && before.currentRound === updatedGame.currentRound
                             && before.currentQuestionInRound === updatedGame.currentQuestionInRound
-                            && before.questionReady === updatedGame.questionReady;
+                            && before.questionReady === updatedGame.questionReady
+                            && before.players === updatedGame.players.length
+                            && before.answers === Object.keys(updatedGame.answers).length;
                           if (onlyTimer) {
                             io.to(roomCode).emit('timer-update', { timer: updatedGame.timer });
                           } else {
@@ -282,6 +286,15 @@ export default defineNitroPlugin((nitroApp) => {
             socket.on('next-question', (roomCode) => {
                 if (!gameManager.isHost(roomCode, socket.id)) return;
                 const game = gameManager.nextQuestion(roomCode);
+                if (game) {
+                    io.to(roomCode).emit('update-game', game);
+                }
+            });
+
+            // Demo match: ◀ / ▶ between stages (host only, demo rooms only).
+            socket.on('demo-step', ({ roomCode, dir }: { roomCode: string; dir: number }) => {
+                if (!gameManager.isHost(roomCode, socket.id)) return;
+                const game = gameManager.demoStep(roomCode, dir < 0 ? -1 : 1);
                 if (game) {
                     io.to(roomCode).emit('update-game', game);
                 }

@@ -83,6 +83,10 @@ export const SLOT_SUGGESTIONS: Record<string, string[]> = {
     '[sarcastic] О, вы ещё думаете? [pause] Очень мило. Но время закончилось!',
     '[excited] Дзынь! Ответы приняты! [chuckles] А всё неотправленное остаётся вашей маленькой тайной.',
   ],
+  topic_wheel: [
+    '[dramatically] Свет, камера... [pause] [excited] колесо тем! Посмотрим, что выпадет.',
+    '[announcer voice] Дамы и господа... [pause] [excited] выбираем тему!',
+  ],
   reveal_suspense: [
     '[whispers] Открываем секретный архив... [long pause] [excited] Вот он, правильный ответ!',
     '[drumroll] [slowly] А на самом деле... [pause] вот так!',

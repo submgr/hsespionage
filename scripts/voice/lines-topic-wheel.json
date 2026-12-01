@@ -1,0 +1,7 @@
+{
+  "_comment": "Реплики ведущей для колеса тем (слот topic_wheel). node scripts/voice/generate.mjs --file scripts/voice/lines-topic-wheel.json",
+  "topic_wheel": [
+    "[dramatically] Свет, камера... [pause] [excited] колесо тем! Посмотрим, что выпадет.",
+    "[announcer voice] Дамы и господа... [pause] [excited] выбираем тему!"
+  ]
+}

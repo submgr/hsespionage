@@ -504,8 +504,11 @@ onBeforeUnmount(() => {
   --rs-white: #ffffff;
   --rs-dim: rgba(255, 255, 255, 0.58);
   --rs-faint: rgba(255, 255, 255, 0.14);
-  --rs-display: 'Rubik', 'Montserrat', system-ui, sans-serif;
-  --rs-num: 'Unbounded', 'Rubik', system-ui, sans-serif;
+  --rs-display: 'Rubik', 'Montserrat', 'Arial Black', system-ui, sans-serif;
+  --rs-num: 'Rubik', 'Montserrat', 'Arial Black', system-ui, sans-serif;
+  --navy: #0c234a;
+  --rs-yellow: #ffe14d;
+  --rs-blue: #2563eb;
   font-family: 'Rubik', 'Montserrat', system-ui, sans-serif;
   color: var(--rs-white);
 }
@@ -516,57 +519,47 @@ onBeforeUnmount(() => {
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
-  background: linear-gradient(140deg, #24155c 0%, var(--rs-bg) 55%, #0f0a2c 100%);
+  /* Same studio blue as the topic wheel, lit from behind the chart. */
+  background: radial-gradient(circle at 30% 62%, #2a5bc4 0%, #17408f 30%, #0f2c66 58%, #0a1f4a 100%);
 }
 
-/* Two slow colour fields: cool blue behind the chart, magenta in the far corner. */
+/* Game-show backdrop: slow sunburst behind the chart + halftone dots in the corner. */
 .results-backdrop-blob {
   position: absolute;
-  width: 70vmax;
-  height: 70vmax;
-  border-radius: 50%;
-  filter: blur(90px);
-  will-change: transform;
+  pointer-events: none;
+  transition: opacity 1.2s ease;
 }
 
 .results-backdrop:not(.is-ready) .results-backdrop-blob {
   opacity: 0;
 }
 
-.results-backdrop-blob {
-  transition: opacity 1.4s ease;
-}
-
 .results-backdrop-blob.is-a {
-  left: -22vmax;
-  bottom: -34vmax;
-  background: #3b4bdb;
-  opacity: 0.4;
-  animation: rs-blob-a 26s ease-in-out infinite alternate;
+  left: 30%;
+  top: 62%;
+  width: 240vmax;
+  height: 240vmax;
+  translate: -50% -50%;
+  background: repeating-conic-gradient(from 0deg, rgba(255, 255, 255, 0.07) 0deg 6deg, transparent 6deg 15deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 42%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 42%);
+  animation: rs-sunburst 120s linear infinite;
 }
 
 .results-backdrop-blob.is-b {
-  right: -26vmax;
-  top: -36vmax;
-  background: #b5179e;
-  opacity: 0.3;
-  animation: rs-blob-b 32s ease-in-out infinite alternate;
-}
-
-@keyframes rs-blob-a {
-  to { transform: translate(9vmax, -6vmax) scale(1.12); }
-}
-@keyframes rs-blob-b {
-  to { transform: translate(-8vmax, 7vmax) scale(0.9); }
-}
-
-/* Fine film grain so the gradients don't band on projectors/TVs. */
-.results-backdrop-grain {
-  position: absolute;
   inset: 0;
-  opacity: 0.22;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 2.5px, transparent 3px);
+  background-size: 30px 30px;
+  -webkit-mask-image: linear-gradient(225deg, #000 0%, transparent 45%);
+  mask-image: linear-gradient(225deg, #000 0%, transparent 45%);
+}
+
+@keyframes rs-sunburst {
+  to { rotate: 360deg; }
+}
+
+.results-backdrop-grain {
+  display: none;
 }
 
 /* Slam flash (fires once on lock) */
@@ -598,20 +591,32 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- Shared type ---------- */
+/* Sticker label: yellow pill, navy outline, hard drop shadow. */
 .rs-kicker {
-  display: flex;
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-self: flex-start;
+  width: fit-content;
   align-items: center;
   gap: 10px;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  padding: 7px 18px 8px;
+  border: 3px solid var(--navy);
+  border-radius: 999px;
+  background: var(--rs-yellow);
+  box-shadow: 0 4px 0 var(--navy);
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--rs-dim);
+  color: var(--navy);
+  rotate: -2deg;
 }
 
 .rs-kicker-dot {
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--navy);
   border-radius: 999px;
 }
 
@@ -635,29 +640,37 @@ onBeforeUnmount(() => {
 .rs-question {
   position: relative;
   z-index: 1;
-  margin: 12px 0 0;
-  max-width: 26ch;
+  width: fit-content;
+  margin: -12px 0 0;
+  max-width: 30ch;
+  padding: 26px 32px 24px;
+  border: 5px solid var(--navy);
+  border-radius: 26px;
+  background: #ffffff;
+  box-shadow: 0 10px 0 var(--navy);
   font-family: var(--rs-display);
-  font-weight: 700;
-  font-size: clamp(2rem, 2.9vw, 3.1rem);
-  line-height: 1.12;
-  letter-spacing: -0.015em;
-  color: var(--rs-white);
+  font-weight: 800;
+  font-size: clamp(1.6rem, 2.3vw, 2.5rem);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--navy);
   text-wrap: balance;
+  rotate: -0.6deg;
 }
 
 .rs-stage {
   display: flex;
   align-items: center;
   gap: 2vw;
-  margin-top: 0.5vh;
+  margin-top: 1.5vh;
 }
 
 .rs-pie {
   position: relative;
   isolation: isolate;
   flex-shrink: 0;
-  width: clamp(420px, 54vh, 600px);
+  /* Shrinks on short screens so a long question + chart never run under the top bar. */
+  width: clamp(300px, min(54vh, calc(100vh - 21rem)), 600px);
   aspect-ratio: 1;
   margin-left: -4%;
 }
@@ -673,19 +686,24 @@ onBeforeUnmount(() => {
   aspect-ratio: 1;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: repeating-radial-gradient(circle, transparent 0 68px, rgba(255, 255, 255, 0.075) 68px 70px);
-  -webkit-mask-image: radial-gradient(circle, #000 18%, transparent 68%);
-  mask-image: radial-gradient(circle, #000 18%, transparent 68%);
+  background: repeating-conic-gradient(from 0deg, rgba(255, 225, 77, 0.32) 0deg 8deg, transparent 8deg 20deg);
+  -webkit-mask-image: radial-gradient(circle, #000 12%, transparent 40%);
+  mask-image: radial-gradient(circle, #000 12%, transparent 40%);
+  opacity: 0;
 }
 
+/* On lock a yellow sunburst bursts out behind the chart and keeps turning. */
 .rs-pie.is-locked::before {
-  animation: rs-ripple 0.9s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation: rs-burst-in 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) both, rs-burst-turn 40s linear infinite;
 }
 
-@keyframes rs-ripple {
-  0% { transform: translate(-50%, -50%) scale(0.94); opacity: 1; }
-  35% { opacity: 1; }
-  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+@keyframes rs-burst-in {
+  0% { opacity: 0; scale: 0.3; }
+  100% { opacity: 1; scale: 1; }
+}
+
+@keyframes rs-burst-turn {
+  to { rotate: 360deg; }
 }
 
 .rs-pie-svg {
@@ -694,20 +712,26 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: visible;
+  filter: drop-shadow(0 14px 0 var(--navy));
 }
 
 .rs-pie-base {
-  fill: var(--rs-disc);
+  fill: #ffffff;
+  stroke: var(--navy);
+  stroke-width: 12;
 }
 
 .rs-pie-tick {
-  stroke: rgba(23, 15, 61, 0.45);
-  stroke-width: 4;
+  stroke: rgba(12, 35, 74, 0.28);
+  stroke-width: 5;
   stroke-linecap: round;
 }
 
 .rs-pie-wedge {
   fill: var(--rs-accent);
+  stroke: var(--navy);
+  stroke-width: 10;
+  stroke-linejoin: round;
 }
 
 .rs-pie-wedge-g {
@@ -715,7 +739,9 @@ onBeforeUnmount(() => {
 }
 
 .rs-pie-tip {
-  fill: var(--rs-white);
+  fill: var(--rs-yellow);
+  stroke: var(--navy);
+  stroke-width: 5;
 }
 
 .rs-pie-stem {
@@ -741,8 +767,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #4a3aa8;
-  box-shadow: 0 0 0 3px var(--rs-white), 0 6px 14px rgba(0, 0, 0, 0.35);
+  background: #e8f0ff;
+  box-shadow: 0 0 0 3px var(--rs-white), 0 0 0 6px var(--navy), 0 6px 0 4px var(--navy);
   transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.4), box-shadow 0.3s ease;
 }
 
@@ -781,11 +807,12 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 8px;
   padding: 8px 16px 9px;
-  border-radius: 12px;
+  border: 4px solid var(--navy);
+  border-radius: 16px;
   background: var(--rs-white);
-  color: #1b1140;
+  color: var(--navy);
   white-space: nowrap;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 0 var(--navy);
   animation: rs-tag-in 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.15s both;
 }
 
@@ -856,13 +883,40 @@ onBeforeUnmount(() => {
   letter-spacing: -0.05em;
   color: var(--rs-white);
   font-variant-numeric: tabular-nums;
+  -webkit-text-stroke: 0.075em var(--navy);
+  paint-order: stroke fill;
+  text-shadow: 0 0.06em 0 var(--navy);
+  position: relative;
+  isolation: isolate;
+  width: fit-content;
   transform-origin: 0% 70%;
   transition: color 0.2s ease;
 }
 
 .rs-number.is-locked {
-  color: var(--rs-accent);
-  animation: rs-lock 0.42s cubic-bezier(0.2, 0.9, 0.25, 1.3) both;
+  color: #ffffff;
+  rotate: -4deg;
+  animation: rs-lock 0.5s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+}
+
+/* Pink starburst sticker behind the locked answer. */
+.rs-number.is-locked::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 50%;
+  width: 1.85em;
+  aspect-ratio: 1;
+  translate: -50% -46%;
+  background: var(--rs-accent);
+  clip-path: polygon(50.0% 0.0%, 58.0% 14.9%, 71.7% 5.0%, 72.4% 21.9%, 89.1% 18.8%, 82.4% 34.4%, 98.7% 38.9%, 86.0% 50.0%, 98.7% 61.1%, 82.4% 65.6%, 89.1% 81.2%, 72.4% 78.1%, 71.7% 95.0%, 58.0% 85.1%, 50.0% 100.0%, 42.0% 85.1%, 28.3% 95.0%, 27.6% 78.1%, 10.9% 81.2%, 17.6% 65.6%, 1.3% 61.1%, 14.0% 50.0%, 1.3% 38.9%, 17.6% 34.4%, 10.9% 18.8%, 27.6% 21.9%, 28.3% 5.0%, 42.0% 14.9%);
+  animation: rs-star-in 0.5s cubic-bezier(0.2, 1.5, 0.4, 1) both, rs-burst-turn 24s linear infinite;
+}
+
+@keyframes rs-star-in {
+  0% { scale: 0; }
+  100% { scale: 1; }
 }
 
 .rs-number-pct {
@@ -872,33 +926,48 @@ onBeforeUnmount(() => {
 }
 
 @keyframes rs-lock {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.07); }
+  0% { transform: scale(1.6); }
+  60% { transform: scale(0.92); }
   100% { transform: scale(1); }
 }
 
 .rs-stats {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  margin: 28px 0 0 0.4em;
+  gap: 16px;
+  margin: 40px 0 0 0.2em;
+}
+
+.rs-stat {
+  width: fit-content;
+  padding: 10px 20px 12px;
+  border: 4px solid var(--navy);
+  border-radius: 18px;
+  background: #ffffff;
+  box-shadow: 0 6px 0 var(--navy);
+  rotate: -1.5deg;
+}
+
+.rs-stat:nth-child(2) {
+  rotate: 1.2deg;
+  margin-left: 18px;
 }
 
 .rs-stat dt {
   font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  font-weight: 900;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--rs-dim);
+  color: var(--rs-accent);
 }
 
 .rs-stat dd {
   margin: 2px 0 0;
   font-family: var(--rs-display);
-  font-weight: 800;
-  font-size: clamp(1.8rem, 2.4vw, 2.5rem);
+  font-weight: 900;
+  font-size: clamp(1.6rem, 2.2vw, 2.3rem);
   line-height: 1.05;
-  color: var(--rs-white);
+  color: var(--navy);
   white-space: nowrap;
 }
 
@@ -923,10 +992,14 @@ onBeforeUnmount(() => {
 .rs-ribbon-row.is-centered { justify-content: center; }
 .rs-ribbon {
   font-family: var(--rs-display);
-  font-weight: 800;
+  font-weight: 900;
   font-size: clamp(2.2rem, 3.2vw, 3.4rem);
   line-height: 1;
   color: var(--rs-white);
+  -webkit-text-stroke: 0.09em var(--navy);
+  paint-order: stroke fill;
+  text-shadow: 0 0.08em 0 var(--navy);
+  rotate: -2deg;
 }
 
 .ss-hl-card {
@@ -937,8 +1010,10 @@ onBeforeUnmount(() => {
   gap: 10px;
   min-height: 230px;
   padding: 30px 32px 28px;
-  border-radius: 6px;
-  background: var(--rs-disc);
+  border: 5px solid var(--navy);
+  border-radius: 24px;
+  background: var(--rs-blue);
+  box-shadow: 0 10px 0 var(--navy);
   color: var(--rs-white);
   text-align: left;
   transition: transform 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2), opacity 0.3s ease;
@@ -984,8 +1059,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 20px;
   padding: 14px 22px;
-  border-radius: 6px;
-  background: var(--rs-disc);
+  border: 5px solid var(--navy);
+  border-radius: 20px;
+  background: var(--rs-blue);
+  box-shadow: 0 8px 0 var(--navy);
 }
 
 .ss-order-rank {
@@ -1026,8 +1103,7 @@ onBeforeUnmount(() => {
 
 /* ---------- Results list (white cards) ---------- */
 .rs-row {
-  --navy: #1b1140;
-  filter: drop-shadow(0 5px 0 rgba(8, 4, 28, 0.75));
+  --navy: #0c234a;
 }
 
 .rs-row-card {
@@ -1042,8 +1118,14 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: -1;
   background: #ffffff;
-  clip-path: polygon(0.6% 3%, 99.4% 0, 100% 92%, 99% 100%, 0 97%);
+  border: 4px solid var(--navy);
+  border-radius: 18px;
+  box-shadow: 0 6px 0 var(--navy);
 }
+
+/* Hand-placed look: rows sit a little crooked, alternating. */
+.rs-row:nth-child(odd) .rs-row-card { rotate: -0.7deg; }
+.rs-row:nth-child(even) .rs-row-card { rotate: 0.6deg; }
 
 /* Spotlight: one of the three best guessers gets a bigger card for a moment. */
 .rs-row {
@@ -1070,7 +1152,17 @@ onBeforeUnmount(() => {
 }
 
 .rs-row.is-leader .rs-row-card::before {
-  background: var(--rs-accent);
+  background: var(--rs-yellow);
+}
+
+.rs-row.is-leader .rs-row-card::after {
+  content: '👑';
+  position: absolute;
+  left: -14px;
+  top: -22px;
+  font-size: 30px;
+  rotate: -18deg;
+  filter: drop-shadow(0 3px 0 var(--navy));
 }
 
 .rs-row.is-score-slammed .rs-row-card {
@@ -1084,8 +1176,13 @@ onBeforeUnmount(() => {
 }
 
 .rs-rank {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border-radius: 999px;
+  background: var(--navy);
   font-weight: 900;
-  color: var(--navy);
+  color: #ffffff;
   text-align: center;
 }
 
@@ -1095,7 +1192,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #efecfa;
+  border: 3px solid var(--navy);
+  background: #e8f0ff;
 }
 
 .rs-name {
@@ -1133,12 +1231,9 @@ onBeforeUnmount(() => {
   display: inline-block;
 }
 
-.rs-row.is-leader .rs-rank,
-.rs-row.is-leader .rs-name,
-.rs-row.is-leader .rs-score,
-.rs-row.is-leader .rs-verdict { color: #ffffff; }
-.rs-row.is-leader .rs-guess { color: rgba(255, 255, 255, 0.8); }
-.rs-row.is-leader .rs-row-avatar { background: rgba(255, 255, 255, 0.85); }
+.rs-row.is-leader .rs-rank { background: var(--rs-accent); color: #ffffff; }
+.rs-row.is-leader .rs-guess { color: rgba(12, 35, 74, 0.65); }
+.rs-row.is-leader .rs-row-avatar { background: #ffffff; }
 
 .rs-score.is-slammed {
   animation: rs-score-pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.4);
@@ -1155,15 +1250,18 @@ onBeforeUnmount(() => {
   right: -6px;
   top: -18px;
   z-index: 30;
-  padding: 3px 10px 4px;
-  font-size: 14px;
+  padding: 3px 12px 4px;
+  border: 3px solid var(--navy);
+  border-radius: 999px;
+  box-shadow: 0 3px 0 var(--navy);
+  font-size: 17px;
   font-weight: 900;
-  clip-path: polygon(4% 0, 100% 6%, 96% 100%, 0 94%);
+  rotate: 6deg;
 }
 
-.rs-points.is-gain { background: #4338ca; color: #ffffff; }
-.rs-points.is-jackpot { background: var(--navy); color: #ffffff; }
-.rs-points.is-zero { background: #cfcce0; color: var(--navy); }
+.rs-points.is-gain { background: var(--rs-green); color: var(--navy); }
+.rs-points.is-jackpot { background: var(--rs-accent); color: #ffffff; }
+.rs-points.is-zero { background: #d6dbe8; color: var(--navy); }
 
 /* Ensure no unwanted browser vertical scrollbar tracks on results screen / host display */
 body:has(.results-edge-list) {
