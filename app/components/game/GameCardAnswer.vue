@@ -70,3 +70,23 @@ const emit = defineEmits<{
     </div>
   </component>
 </template>
+
+<style scoped>
+button {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  width: 100%;
+  text-align: center;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 3px solid #0c234a;
+  outline-offset: 4px;
+  border-radius: 16px;
+}
+</style>
