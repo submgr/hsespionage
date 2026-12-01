@@ -7,6 +7,7 @@ export type PlayerChip = {
 
 const props = defineProps<{
   questionText: string;
+  progressLabel?: string;
   guessPercentage: number;
   hasGuessed: boolean;
   timer: number;
@@ -49,6 +50,7 @@ const percentFor = (player: PlayerChip): string => {
 
     <div class="pq-bottom">
       <div class="pq-sheet">
+        <p v-if="progressLabel" class="pq-progress">{{ progressLabel }}</p>
         <p class="pq-question">{{ hasGuessed ? 'Смотри на экран' : questionText }}</p>
 
         <div class="pq-panel">
@@ -68,6 +70,7 @@ const percentFor = (player: PlayerChip): string => {
                 max="100"
                 :value="guessPercentage"
                 class="pq-slider"
+                aria-label="Ваш процент"
                 @input="onSlider"
               >
               <span class="pq-edge pq-edge-right">100%</span>
@@ -75,7 +78,7 @@ const percentFor = (player: PlayerChip): string => {
 
             <div class="pq-actions">
               <button type="button" class="pq-go" @click="emit('submit')">
-                Готово
+                Отправить
               </button>
             </div>
           </template>
@@ -111,16 +114,23 @@ const percentFor = (player: PlayerChip): string => {
   position: absolute;
   top: max(18px, env(safe-area-inset-top));
   left: 20px;
-  width: 32px;
-  height: 32px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: none;
+  border-radius: 14px;
   background: none;
   color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
   filter: drop-shadow(0 1px 3px rgba(22, 56, 92, 0.35));
+}
+
+.pq-back:focus-visible {
+  outline: 3px solid #ffe14d;
+  outline-offset: 2px;
 }
 
 .pq-timer {
@@ -144,8 +154,10 @@ const percentFor = (player: PlayerChip): string => {
 }
 
 .pq-timer.is-low {
-  border-color: #fca5a5;
-  color: #fee2e2;
+  background: #e0509a;
+  border-color: #fff;
+  color: #fff;
+  text-shadow: none;
 }
 
 .pq-bottom {
@@ -162,6 +174,16 @@ const percentFor = (player: PlayerChip): string => {
   border-radius: 24px;
   padding: 6px;
   box-shadow: 0 10px 30px rgba(12, 35, 74, 0.28);
+}
+
+.pq-progress {
+  margin: 0;
+  padding: 12px 20px 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #8a6a45;
 }
 
 .pq-question {
@@ -239,6 +261,14 @@ const percentFor = (player: PlayerChip): string => {
   cursor: pointer;
 }
 
+.pq-slider:focus-visible {
+  outline: none;
+}
+
+.pq-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(12, 35, 74, 0.28);
+}
+
 .pq-actions {
   display: flex;
   justify-content: flex-end;
@@ -246,14 +276,24 @@ const percentFor = (player: PlayerChip): string => {
 }
 
 .pq-go {
-  min-width: 40%;
-  padding: 13px 34px;
+  min-width: 46%;
+  padding: 13px 28px;
   border: none;
   border-radius: 22px;
   background: #e0509a;
   color: #fff;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pq-go:hover:not(:disabled) {
+  background: #ef6aaa;
+}
+
+.pq-go:focus-visible {
+  outline: 3px solid #0c234a;
+  outline-offset: 3px;
 }
 
 .pq-go:disabled {
