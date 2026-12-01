@@ -18,6 +18,18 @@ import {
   makeDemoBot,
   type DemoStage,
 } from './demoGame';
+import {
+  canAdvanceFromLeaderboard,
+  canAdvanceFromResults,
+  canEndRound,
+  canStartGame,
+  canSubmitGuess,
+  canSubmitSurvey,
+  canTrackCta,
+  livePlayersHaveAnswered,
+  roundQuestionsAction,
+  surveyFinishAction,
+} from './phaseGate';
 
 export interface Player {
   id: string;
@@ -516,6 +528,8 @@ export class GameManager {
   startGame(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    const connected = game.players.filter((player) => player.connected !== false).length;
+    if (!canStartGame(game.status, connected)) return null;
     this.touch(game);
     
     const { sliderQuestions, pairs, triplet } = this.prepareGameQuestions(game.preset);
@@ -546,10 +560,14 @@ export class GameManager {
   startRoundQuestions(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    const action = roundQuestionsAction(game.status);
+    if (action === 'ignore') return null;
+    // Already past the intro: tell the host where the match is, without rewinding it.
+    if (action === 'confirm') return game;
     this.touch(game);
-    if (game.status === 'PLAYING') return game;
-    
+
     const round = ROUNDS[game.currentRound];
+    if (!round) return null;
     game.status = 'PLAYING';
     game.currentQuestionInRound = 0;
     game.answers = {};
@@ -602,8 +620,14 @@ export class GameManager {
 
   submitGuess(roomCode: string, playerId: string, guess: number | string | number[], windowSize?: number): boolean {
     const game = this.games.get(roomCode);
-    if (!game || game.status !== 'PLAYING') return false;
-    if (playerId === game.hostId) return false;
+    if (!game) return false;
+    const player = game.players.find(p => p.id === playerId);
+    if (!canSubmitGuess({
+      status: game.status,
+      questionReady: game.questionReady,
+      isHostSocket: playerId === game.hostId,
+      isConnectedPlayer: !!player && player.connected !== false,
+    })) return false;
     this.touch(game);
     
     game.answers[playerId] = guess;
@@ -614,7 +638,6 @@ export class GameManager {
       game.confidenceWindows[playerId] = windowSize;
     }
     
-    const player = game.players.find(p => p.id === playerId);
     if (player) {
       player.currentGuess = guess;
     }
@@ -624,13 +647,13 @@ export class GameManager {
 
   allPlayersGuessed(roomCode: string): boolean {
     const game = this.games.get(roomCode);
-    if (!game || game.players.length === 0) return false;
-    return Object.keys(game.answers).length >= game.players.length;
+    if (!game) return false;
+    return livePlayersHaveAnswered(game.players, game.answers);
   }
 
   endRound(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
-    if (!game || game.status !== 'PLAYING') return null;
+    if (!game || !canEndRound(game.status, game.questionReady)) return null;
     this.touch(game);
 
     // Store previous scores before calculating new ones
@@ -802,10 +825,11 @@ export class GameManager {
 
   nextQuestion(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
-    if (!game) return null;
+    if (!game || !canAdvanceFromResults(game.status)) return null;
     this.touch(game);
 
     const round = ROUNDS[game.currentRound];
+    if (!round) return null;
     game.currentQuestionInRound++;
     
     // Check if round is complete
@@ -835,7 +859,7 @@ export class GameManager {
 
   nextRound(roomCode: string): GameState | null {
     const game = this.games.get(roomCode);
-    if (!game) return null;
+    if (!game || !canAdvanceFromLeaderboard(game.status)) return null;
     this.touch(game);
 
     game.currentRound++;
@@ -858,7 +882,7 @@ export class GameManager {
 
   submitSurvey(roomCode: string, playerId: string, survey: Partial<PlayerSurveyData>): boolean {
     const game = this.games.get(roomCode);
-    if (!game) return false;
+    if (!game || !canSubmitSurvey(game.status, game.players.some((player) => player.id === playerId))) return false;
     this.touch(game);
 
     const existing = game.surveyResponses[playerId] || {
@@ -879,7 +903,7 @@ export class GameManager {
 
   trackCtaClick(roomCode: string, playerId: string): boolean {
     const game = this.games.get(roomCode);
-    if (!game) return false;
+    if (!game || !canTrackCta(game.status, game.players.some((player) => player.id === playerId))) return false;
     this.touch(game);
     game.ctaClicks[playerId] = new Date().toISOString();
     if (game.surveyResponses[playerId]) {
@@ -892,6 +916,9 @@ export class GameManager {
   async finishSurveyAndShowResults(roomCode: string): Promise<GameState | null> {
     const game = this.games.get(roomCode);
     if (!game) return null;
+    const action = surveyFinishAction(game.status);
+    if (action === 'ignore') return null;
+    if (action === 'confirm') return game;
 
     game.status = 'GAME_OVER';
     game.timer = 0;

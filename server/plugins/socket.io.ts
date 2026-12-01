@@ -51,13 +51,20 @@ let gameLoopInterval: NodeJS.Timeout | null = null;
 const LOBBY_DEBOUNCE_MS = 150;
 const lobbyBroadcastTimeouts = new Map<string, NodeJS.Timeout>();
 
+function cancelLobbyBroadcast(roomCode: string) {
+  const existing = lobbyBroadcastTimeouts.get(roomCode);
+  if (existing) clearTimeout(existing);
+  lobbyBroadcastTimeouts.delete(roomCode);
+}
+
 function scheduleLobbyBroadcast(roomCode: string) {
   const existing = lobbyBroadcastTimeouts.get(roomCode);
   if (existing) clearTimeout(existing);
   const timeout = setTimeout(() => {
     lobbyBroadcastTimeouts.delete(roomCode);
     const game = gameManager.getGame(roomCode);
-    if (game) io.to(roomCode).emit('update-game', game);
+    // A start that landed during the debounce must not be overwritten by a lobby snapshot.
+    if (game?.status === 'LOBBY') io.to(roomCode).emit('update-game', game);
   }, LOBBY_DEBOUNCE_MS);
   lobbyBroadcastTimeouts.set(roomCode, timeout);
 }
@@ -258,7 +265,14 @@ export default defineNitroPlugin((nitroApp) => {
                 if (!gameManager.isHost(roomCode, socket.id)) {
                     return;
                 }
-                
+                const existing = gameManager.getGame(roomCode);
+                if (!existing || existing.status !== 'LOBBY') return;
+                if (!existing.players.some((player) => player.connected !== false)) {
+                    socket.emit('error', 'Нужен хотя бы один игрок в сети');
+                    return;
+                }
+
+                cancelLobbyBroadcast(roomCode);
                 const game = gameManager.startGame(roomCode);
                 if (game) {
                     io.to(roomCode).emit('update-game', game);
