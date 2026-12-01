@@ -10,6 +10,7 @@ import {
   samePlayerName,
   type JoinFailureReason,
 } from '../../shared/roomMembership';
+import { ROUND_INTRO_SAFETY_SECONDS } from '../../shared/matchTiming';
 import {
   uploadSessionLogToS3,
   type TelemetryAction,
@@ -96,7 +97,7 @@ const QUESTION_LOOP_SAFETY_SECONDS = 22;
 
 // Safety fallbacks. The host screen drives these transitions when its narrator audio finishes;
 // the server only steps in if the host never does (e.g. host device offline).
-export const ROUND_INTRO_SAFETY_SECONDS = 120;
+export { ROUND_INTRO_SAFETY_SECONDS };
 export const LEADERBOARD_SAFETY_SECONDS = 120;
 
 export const ROUNDS: Round[] = [
