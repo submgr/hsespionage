@@ -1,17 +1,12 @@
 import type { GameState } from '~~/server/utils/gameState';
+import {
+  desiredCatchUpScene,
+  isStaleLobbySnapshot,
+  type FlowScene,
+} from '~/utils/gameScenes';
 
 /** Client presentation of the match. Server `status` is the source of truth; these are beats we play on top. */
-export type GameScene =
-  | 'lobby'
-  | 'game_intro'
-  | 'countdown'
-  | 'round_intro'
-  | 'question_intro'
-  | 'question'
-  | 'results'
-  | 'round_leaderboard'
-  | 'survey'
-  | 'game_over';
+export type GameScene = FlowScene;
 
 export type GameSequence = 'openRound' | 'nextQuestion' | 'nextRound';
 
@@ -86,18 +81,32 @@ export function useGameFlow(hooks: {
 }) {
   const scene = ref<GameScene>('lobby');
   let gen = 0;
-  /** After reconnect we jump to a beat without a running sequence; the next phase change must advance the UI. */
-  let catchUp = false;
+  /** Token of the cinematic currently playing. Null once it finishes or is cancelled. */
+  let activeSequence: number | null = null;
 
   const isCurrent = (token: number) => token === gen;
+  const sequenceActive = () => activeSequence !== null && activeSequence === gen;
 
   const cancel = () => {
     gen += 1;
+    activeSequence = null;
   };
 
   const go = (next: GameScene) => {
     cancel();
     scene.value = next;
+  };
+
+  /** Move to a scene, and fire the enter hook only when we actually arrive there. */
+  const settle = (next: GameScene) => {
+    if (scene.value === next) return;
+    const enterQuestion = next === 'question';
+    const enterResults = next === 'results';
+    const enterOver = next === 'game_over';
+    go(next);
+    if (enterQuestion) hooks.onEnterQuestion?.();
+    if (enterResults) hooks.onEnterResults?.();
+    if (enterOver) hooks.onEnterGameOver?.();
   };
 
   const playCountdown = async (token: number) => {
@@ -120,6 +129,7 @@ export function useGameFlow(hooks: {
 
   const playSequence = async (name: GameSequence, canEnterQuestion: () => boolean) => {
     const token = ++gen;
+    activeSequence = token;
     const live = () => isCurrent(token);
     try {
       for (const step of GAME_SEQUENCES[name]) {
@@ -152,7 +162,15 @@ export function useGameFlow(hooks: {
       }
     } catch {
       // Stale generation — a newer sequence or go() cancelled this run.
+    } finally {
+      if (activeSequence === token) activeSequence = null;
     }
+  };
+
+  const reconcile = (status: GameState['status']) => {
+    if (sequenceActive()) return;
+    const desired = desiredCatchUpScene(status, scene.value);
+    if (desired) settle(desired);
   };
 
   const applyServerPhase = (
@@ -162,94 +180,75 @@ export function useGameFlow(hooks: {
   ) => {
     const from = prev?.status;
     const to = next.status;
+    const sameRoom = !prev || prev.roomCode === next.roomCode;
+
+    if (isStaleLobbySnapshot(from, to, sameRoom)) return;
 
     if (to === 'GAME_OVER' && from !== 'GAME_OVER') {
-      go('game_over');
-      hooks.onEnterGameOver?.();
+      settle('game_over');
       return;
     }
     if (to === 'SURVEY' && from !== 'SURVEY') {
-      go('survey');
-      return;
-    }
-    if (to === 'ROUND_LEADERBOARD' && from !== 'ROUND_LEADERBOARD') {
-      go('round_leaderboard');
-      return;
-    }
-    if (to === 'ROUND_RESULTS' && from !== 'ROUND_RESULTS') {
-      // Do not abort intros — the host is still playing narrator audio for these beats.
-      if (
-        scene.value === 'game_intro'
-        || scene.value === 'countdown'
-        || scene.value === 'round_intro'
-      ) {
-        return;
-      }
-      go('results');
-      hooks.onEnterResults?.();
+      settle('survey');
       return;
     }
     if (to === 'LOBBY') {
-      go('lobby');
+      settle('lobby');
+      return;
+    }
+    if (to === 'ROUND_LEADERBOARD' && from !== 'ROUND_LEADERBOARD') {
+      settle('round_leaderboard');
       return;
     }
 
     if (from === 'LOBBY' && to === 'ROUND_INTRO') {
-      catchUp = false;
       void playSequence('openRound', canEnterQuestion);
       return;
     }
     if ((from === 'ROUND_RESULTS' || from === 'ROUND_LEADERBOARD') && to === 'ROUND_INTRO') {
-      catchUp = false;
       void playSequence('nextRound', canEnterQuestion);
       return;
     }
-    if (from === 'ROUND_RESULTS' && to === 'PLAYING') {
-      catchUp = false;
+    if (
+      (from === 'ROUND_RESULTS' && to === 'PLAYING')
+      || (
+        from === 'PLAYING'
+        && to === 'PLAYING'
+        && !!prev
+        && (
+          prev.currentQuestionInRound !== next.currentQuestionInRound
+          || prev.currentRound !== next.currentRound
+        )
+      )
+    ) {
       void playSequence('nextQuestion', canEnterQuestion);
       return;
     }
-    if (
-      from === 'PLAYING' &&
-      to === 'PLAYING' &&
-      prev &&
-      prev.currentQuestionInRound !== next.currentQuestionInRound &&
-      scene.value === 'question'
-    ) {
-      catchUp = false;
-      void playSequence('nextQuestion', canEnterQuestion);
+
+    if (to === 'ROUND_RESULTS' && from !== 'ROUND_RESULTS') {
+      settle('results');
       return;
     }
 
     if (from === 'ROUND_INTRO' && to === 'PLAYING') {
-      if (catchUp) {
-        catchUp = false;
-        go('question');
-        hooks.onEnterQuestion?.();
-        return;
-      }
-      // Active openRound/nextRound is waiting on canEnterQuestion — let it finish.
+      // The open / next-round sequence is waiting on the question. Let the wheel play.
+      if (sequenceActive()) return;
+      settle('question');
       return;
     }
 
-    // Safety: client is behind the server (reconnect / missed packet).
-    // Never replay openRound (countdown) here — that desyncs mid-match joins.
-    if (to === 'ROUND_INTRO' && scene.value === 'lobby') {
-      catchUp = true;
-      go('round_intro');
+    // Mid-match join: show the live beat, don't replay the opening countdown.
+    if (to === 'ROUND_INTRO' && scene.value === 'lobby' && !sequenceActive()) {
+      settle('round_intro');
       return;
     }
-    if (to === 'PLAYING' && scene.value === 'lobby') {
-      catchUp = false;
-      go('question');
-      hooks.onEnterQuestion?.();
-    }
+
+    reconcile(to);
   };
 
   /** Jump to the live server beat without cinematic replay (reconnect / catch-up). */
   const syncFromServer = (game: GameState) => {
     cancel();
-    catchUp = game.status === 'ROUND_INTRO' || game.status === 'PLAYING';
     switch (game.status) {
       case 'PLAYING':
         scene.value = 'question';

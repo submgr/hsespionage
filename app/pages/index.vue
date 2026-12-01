@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { GameState, Player, Question, RoundType, QuestionPair, QuestionTriplet, ROUNDS } from '~/server/utils/gameState';
+import { ROUND_INTRO_SAFETY_SECONDS } from '~/server/utils/gameState';
 import { bindDebugRuntime } from '~/debug/registry';
 import { topicColor as topicColorFor, topicTextColor as topicTextColorFor } from '~/utils/topicColors';
 import { createMockGame } from '~/debug/mockGame';
@@ -22,6 +23,7 @@ import HostTimeUpTransition from '~/components/host/HostTimeUpTransition.vue';
 import HostDemoBar from '~/components/host/HostDemoBar.vue';
 import { demoStageIndex } from '~~/server/utils/demoGame';
 import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
+import { roundProgressLabel, shouldReplayRoundIntro } from '~/utils/gameScenes';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
 import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
 import ScrollingName from '~/components/player/ScrollingName.vue';
@@ -3069,6 +3071,23 @@ const currentRoundInfo = computed(() => {
 });
 
 const currentRoundTheme = computed(() => roundTheme(game.value?.currentRound ?? 0));
+const playerRoundProgress = computed(() => roundProgressLabel(
+  currentRoundTheme.value.numberLabel,
+  game.value?.currentQuestionInRound ?? 0,
+  currentRoundInfo.value.questionCount,
+));
+const leaderboardWaitStatus = computed(() => (
+  isLastRound.value
+    ? 'Дальше короткий опрос, потом финал'
+    : 'Скоро следующий раунд'
+));
+const hostAway = computed(() => (
+  !!game.value
+  && !isHostMode.value
+  && game.value.hostConnected === false
+  && game.value.status !== 'LOBBY'
+  && game.value.status !== 'GAME_OVER'
+));
 
 
 // Exact beat timestamps (ms from round_intro start) synced to the 48.56s Round 1 narrator + BG music track:
@@ -3319,8 +3338,13 @@ onMounted(() => {
       hlRevealPhase.value = 'winner';
       orderRevealIndex.value = 2;
     } else if (gameData.status === 'ROUND_INTRO' && isHostMode.value) {
-      // Skip cinematic; ask the server for the live question if we're still in intro.
-      requestStartRoundQuestions();
+      // A refresh in the first moments of the rules replays them. Later, the phones
+      // have already been waiting, so open the question instead of the whole reel.
+      if (shouldReplayRoundIntro(gameData.timer, ROUND_INTRO_SAFETY_SECONDS)) {
+        void flow.playSequence(gameData.currentRound === 0 ? 'openRound' : 'nextRound', canEnterQuestion);
+      } else {
+        requestStartRoundQuestions();
+      }
     }
   };
 
@@ -3442,6 +3466,16 @@ onMounted(() => {
     if (previewActive.value) return;
     const prev = game.value;
     if (handleDemoJump(prev, updatedGame)) return;
+    // A lobby broadcast that was already queued must not rewind a match that has started.
+    // Demo ◀ back to the lobby is handled above and still applies.
+    if (
+      prev
+      && prev.roomCode === updatedGame.roomCode
+      && prev.status !== 'LOBBY'
+      && updatedGame.status === 'LOBBY'
+    ) {
+      return;
+    }
     // A newer state supersedes one still waiting out the results fall (it carries everything).
     if (playerNextQuestionTimer !== null) {
       window.clearTimeout(playerNextQuestionTimer);
@@ -4099,7 +4133,12 @@ watch(kitSelection, (sel) => {
 }, { deep: true });
 
 const startGame = () => {
-    socket.emit('start-game', game.value?.roomCode);
+    if (!game.value || game.value.status !== 'LOBBY') return;
+    if (!game.value.players.some((player) => player.connected !== false)) {
+      error('Нужен хотя бы один игрок в сети');
+      return;
+    }
+    socket.emit('start-game', game.value.roomCode);
 };
 
 const renameLobbyPlayer = (playerId: string) => {
@@ -4109,6 +4148,7 @@ const renameLobbyPlayer = (playerId: string) => {
 
 const submitGuess = () => {
     if (hasGuessed.value) return;
+    if (!previewActive.value && !isQuestionLive.value) return;
     playSfx('answer_lock.mp3', 0.7);
     
     const roundType = game.value?.currentRoundType;
@@ -4463,6 +4503,13 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
     </div>
       </Transition>
 
+      <div
+        v-if="hostAway"
+        class="fixed top-16 z-[60] px-5 py-2 rounded-full bg-amber-400 text-[#1a1206] text-sm font-bold shadow-lg"
+      >
+        Ведущий отключился. Ждём, пока экран вернётся.
+      </div>
+
     <!-- VIEW: LANDING -->
       <Transition name="fade">
         <HomeLanding
@@ -4516,6 +4563,15 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           :players="game.players"
           @start="startGame"
           @rename="renameLobbyPlayer"
+        />
+
+        <PlayerWaitSheet
+          v-if="!isHostMode && currentScene === 'lobby'"
+          tone="sky"
+          title="Подключаемся к игре"
+          subtitle="Секунду — открываем то, что сейчас на экране ведущего"
+          status="Вы в комнате"
+          status-dot="bg-sky-500 animate-pulse"
         />
 
         <!-- PLAYER VIEW: Waiting during game intro (Docked bottom white sheet) -->
@@ -4582,9 +4638,9 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
             v-if="currentScene === 'round_intro' && !isHostMode"
             tone="indigo"
             tight
-            :kicker="currentRoundTheme.numberLabel"
+            :kicker="`${currentRoundTheme.numberLabel} · ${currentRoundInfo.name}`"
             title="Смотри на экран!"
-            subtitle="Ведущий объясняет правила раунда"
+            :subtitle="`Правила: ${currentRoundInfo.description}`"
             status="Приготовьтесь отвечать"
             status-dot="bg-amber-500 animate-ping"
           >
@@ -4603,6 +4659,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           <PlayerWaitSheet
             v-if="(currentScene === 'question_intro' || (currentScene === 'question' && !isQuestionLive)) && !isHostMode"
             tone="sky"
+            :kicker="playerRoundProgress"
             :title="categoryText ? 'Тема выбрана!' : 'Выбираем тему…'"
             :subtitle="categoryText ? 'Вопрос сейчас появится здесь' : 'Смотрите на экран — колесо крутится'"
             subtitle-class="mb-3"
@@ -4623,6 +4680,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         <PlayerQuestionSlider
           v-if="isPlayerSliderHud"
           :question-text="game?.currentQuestion?.text || ''"
+          :progress-label="playerRoundProgress"
           :guess-percentage="guessPercentage"
           :has-guessed="hasGuessed || currentScene === 'results'"
           :timer="timer"
@@ -4699,6 +4757,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           <PlayerWaitSheet
             v-if="currentScene === 'results' && !isHostMode && mainActivitiesOnlyOnHost && !isPlayerSliderHud"
             tone="amber"
+            :kicker="playerRoundProgress"
             title="Смотри на экран!"
             subtitle="Результаты показываются на главном экране"
             status="Идёт подсчёт баллов..."
@@ -4733,9 +4792,10 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
               v-else
               tone="amber"
               tight
+              :kicker="currentRoundTheme.numberLabel"
               title="Итоги раунда"
               subtitle="Смотри своё место на большом экране!"
-              status="Скоро следующий раунд"
+              :status="leaderboardWaitStatus"
               status-dot="bg-emerald-500 animate-pulse"
             >
               <template #icon>
