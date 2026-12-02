@@ -12,6 +12,12 @@
  *   node scripts/voice/generate.mjs --slot reaction_miss      # one slot (repeatable)
  *   node scripts/voice/generate.mjs --base http://localhost:3001
  *
+ * A line is either a string, or { "text": "...", "pauses": [0.55, 1.0] } with a target length in
+ * seconds for each [pause] tag, in order. ElevenLabs' own pauses are unreliable, so for these
+ * lines every [pause] is located in the audio (nearest silence to where the text puts it) and
+ * stretched to its target; the report prints where each one landed so it can be checked.
+ * Optional "tempo" (e.g. 1.08) speeds the finished take up without changing pitch, to fit a scene.
+ *
  * Note: Node's fetch ignores HTTP(S)_PROXY. If ElevenLabs is only reachable through a
  * VPN in proxy mode, start the dev server with NODE_USE_ENV_PROXY=1 (Node 24+), or use
  * the VPN's TUN / system-wide mode.
@@ -56,7 +62,14 @@ const all = JSON.parse(readFileSync(file, 'utf8'));
 const jobs = Object.entries(all)
   .filter(([slot]) => !slot.startsWith('_'))
   .filter(([slot]) => !onlySlots.length || onlySlots.includes(slot))
-  .flatMap(([slot, lines]) => lines.map((text, i) => ({ slot, text, n: i + 1, of: lines.length })));
+  .flatMap(([slot, lines]) => lines.map((line, i) => ({
+    slot,
+    text: typeof line === 'string' ? line : line.text,
+    targets: typeof line === 'string' ? null : (line.pauses ?? null),
+    tempo: typeof line === 'string' ? 1 : Number(line.tempo ?? 1),
+    n: i + 1,
+    of: lines.length,
+  })));
 
 const chars = jobs.reduce((sum, j) => sum + j.text.length, 0);
 console.log(`${jobs.length} lines in ${new Set(jobs.map((j) => j.slot)).size} slots, ${chars} characters`);
@@ -95,9 +108,106 @@ const silences = (file) => {
   return out;
 };
 
-/** Stretch the given gaps to PAD_PAUSE_S by inserting silence in their middle; rewrites the file in place. */
+/** Pitch-preserving speed change (ffmpeg atempo), in place. */
+const applyTempo = (file, tempo) => {
+  if (!tempo || Math.abs(tempo - 1) < 0.005) return;
+  const tmp = `${file}.tempo.mp3`;
+  const res = spawnSync('ffmpeg', ['-hide_banner', '-y', '-i', file, '-af', `atempo=${tempo}`, '-ar', '44100', '-ac', '1', '-b:a', '128k', tmp], { encoding: 'utf8' });
+  if (res.status !== 0) throw new Error(`ffmpeg tempo failed: ${res.stderr.trim().split('\n').slice(-2).join(' ')}`);
+  renameSync(tmp, file);
+};
+
+/**
+ * Loudness of each phrase (speech between silences), from 20 ms frames above -45 dBFS.
+ * Used to flag lines where a delivery tag (e.g. [whispers]) came out too quiet to hear.
+ */
+const QUIET_WARN_DB = 8;
+const phraseLevels = (file) => {
+  const res = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', '16000', '-'], { maxBuffer: 1 << 27 });
+  if (res.status !== 0 || !res.stdout?.length) return [];
+  const pcm = new Int16Array(res.stdout.buffer, res.stdout.byteOffset, Math.floor(res.stdout.length / 2));
+  const sr = 16000;
+  const dur = pcm.length / sr;
+  const gaps = silences(file).sort((a, b) => a.start - b.start);
+  const spans = [];
+  let from = 0;
+  for (const g of gaps) {
+    spans.push([from, g.start]);
+    from = g.end;
+  }
+  spans.push([from, dur]);
+  const frame = Math.round(sr * 0.02);
+  return spans
+    .filter(([a, b]) => b - a >= 0.25)
+    .map(([a, b]) => {
+      let sum = 0;
+      let n = 0;
+      for (let i = Math.floor(a * sr); i + frame <= Math.min(pcm.length, Math.floor(b * sr)); i += frame) {
+        let e = 0;
+        for (let k = i; k < i + frame; k += 1) e += pcm[k] * pcm[k];
+        const rms = Math.sqrt(e / frame) / 32768;
+        if (rms > 0.0056) { sum += rms * rms; n += 1; }
+      }
+      return { start: a, end: b, db: n ? 10 * Math.log10(sum / n) : -90 };
+    });
+};
+
+const quietWarning = (file) => {
+  const levels = phraseLevels(file);
+  if (levels.length < 2) return '';
+  const sorted = levels.map((l) => l.db).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const quiet = levels.filter((l) => l.db < median - QUIET_WARN_DB);
+  return quiet.map((l) => `⚠ quiet phrase ${l.start.toFixed(2)}–${l.end.toFixed(2)}s (${(l.db - median).toFixed(1)} dB vs rest)`).join(' ');
+};
+
+const durationOf = (file) => {
+  const res = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  return Number(res.stdout.trim()) || 0;
+};
+
+/**
+ * Where each [pause] tag sits in the audio: the text before the tag (tags stripped) as a share of
+ * all spoken text gives an expected time inside the speech span; the nearest unused interior
+ * silence is taken. Returns null when a pause can't be matched (→ regenerate).
+ */
+const locatePauses = (file, text) => {
+  const spoken = (t) => t.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim().length;
+  const parts = text.split(/\[(?:long )?pause\]/);
+  if (parts.length < 2) return [];
+  const total = spoken(text);
+  const dur = durationOf(file);
+  const gaps = silences(file);
+  const lead = gaps.length && gaps[0].start < 0.3 ? gaps[0].end : 0.05;
+  const span = Math.max(0.5, dur - lead - 0.1);
+  const used = new Set();
+  const found = [];
+  let before = '';
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    before += parts[i];
+    const expected = lead + span * (spoken(before) / Math.max(1, total));
+    let best = -1;
+    gaps.forEach((g, k) => {
+      if (used.has(k)) return;
+      const mid = (g.start + g.end) / 2;
+      if (best < 0 || Math.abs(mid - expected) < Math.abs((gaps[best].start + gaps[best].end) / 2 - expected)) best = k;
+    });
+    if (best < 0) return null;
+    const g = gaps[best];
+    // Too far from where the text says it should be → probably a different break.
+    if (Math.abs((g.start + g.end) / 2 - expected) > Math.max(0.9, dur * 0.18)) return null;
+    used.add(best);
+    found.push({ ...g, expected });
+  }
+  return found;
+};
+
+/** Stretch gaps to their target (default PAD_PAUSE_S) by inserting silence in their middle; rewrites the file. */
 const padPauses = (file, list) => {
-  const cuts = list.filter((g) => g.dur < PAD_PAUSE_S).sort((a, b) => a.start - b.start);
+  const cuts = list
+    .map((g) => ({ ...g, target: g.target ?? PAD_PAUSE_S }))
+    .filter((g) => g.dur < g.target - 0.02)
+    .sort((a, b) => a.start - b.start);
   if (!cuts.length) return;
   const chain = [];
   const inputs = [];
@@ -105,7 +215,7 @@ const padPauses = (file, list) => {
   cuts.forEach((g, i) => {
     const mid = ((g.start + g.end) / 2).toFixed(3);
     chain.push(`[0:a]atrim=start=${from}:end=${mid},asetpts=PTS-STARTPTS[a${i}]`);
-    chain.push(`anullsrc=r=44100:cl=mono,atrim=duration=${(PAD_PAUSE_S - g.dur).toFixed(3)}[s${i}]`);
+    chain.push(`anullsrc=r=44100:cl=mono,atrim=duration=${(g.target - g.dur).toFixed(3)}[s${i}]`);
     inputs.push(`[a${i}]`, `[s${i}]`);
     from = mid;
   });
@@ -126,6 +236,27 @@ for (const j of jobs) {
   const label = `${j.slot} ${j.n}/${j.of}`;
   const want = (j.text.match(/\[(?:long )?pause\]/g) || []).length;
   try {
+    if (j.targets) {
+      // Targeted pauses: locate every [pause], stretch each to its own length, report placements.
+      if (j.targets.length !== want) throw new Error(`${want} [pause] tags but ${j.targets.length} targets`);
+      let take = null;
+      let found = null;
+      for (let attempt = 1; attempt <= ATTEMPTS && !found; attempt += 1) {
+        take = await post('/api/studio/synthesize', { slot: j.slot, text: j.text, stability, ...(apiKey ? { apiKey } : {}) });
+        found = locatePauses(inboxClean(j.slot, take.takeId), j.text);
+        if (!found && attempt < ATTEMPTS) console.log(`  … ${label}: couldn't place every [pause], retrying`);
+      }
+      if (!found) throw new Error(`couldn't place every [pause] after ${ATTEMPTS} takes`);
+      const file = inboxClean(j.slot, take.takeId);
+      padPauses(file, found.map((g, i) => ({ ...g, target: j.targets[i] })));
+      applyTempo(file, j.tempo);
+      const report = found.map((g, i) => `#${i + 1} @${g.start.toFixed(2)}s (text ≈${g.expected.toFixed(2)}s) ${g.dur.toFixed(2)}→${Math.max(g.dur, j.targets[i]).toFixed(2)}s`);
+      await post('/api/studio/save', { slot: j.slot, takeId: take.takeId });
+      ok += 1;
+      const warn = quietWarning(file);
+      console.log(`✓ ${label} (${durationOf(file).toFixed(2)}s after pauses) ${report.join(' · ')}${warn ? `\n    ${warn}` : ''}`);
+      continue;
+    }
     let best = null;
     for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
       const take = await post('/api/studio/synthesize', { slot: j.slot, text: j.text, stability, ...(apiKey ? { apiKey } : {}) });

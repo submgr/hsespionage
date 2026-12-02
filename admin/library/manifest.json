@@ -932,6 +932,87 @@
       ],
       "archived": [],
       "disabledLegacy": []
+    },
+    "crow_r1_arrive": {
+      "active": [
+        {
+          "id": "v_mx6hgfpd",
+          "createdAt": "2026-12-02T18:52:24.578Z",
+          "durationMs": 7956
+        }
+      ],
+      "archived": [
+        {
+          "id": "v_mx6h5bej",
+          "createdAt": "2026-12-02T18:43:45.788Z",
+          "durationMs": 7878
+        },
+        {
+          "id": "v_mx6h3x10",
+          "createdAt": "2026-12-02T18:42:40.501Z",
+          "durationMs": 8366
+        },
+        {
+          "id": "v_mx6h21w2",
+          "createdAt": "2026-12-02T18:41:13.491Z",
+          "durationMs": 10102
+        }
+      ],
+      "disabledLegacy": []
+    },
+    "crow_r1_check": {
+      "active": [
+        {
+          "id": "v_mx6hgmj5",
+          "createdAt": "2026-12-02T18:52:33.426Z",
+          "durationMs": 7853
+        }
+      ],
+      "archived": [
+        {
+          "id": "v_mx6h5djg",
+          "createdAt": "2026-12-02T18:43:48.557Z",
+          "durationMs": 7685
+        },
+        {
+          "id": "v_mx6h3zh0",
+          "createdAt": "2026-12-02T18:42:43.669Z",
+          "durationMs": 9635
+        },
+        {
+          "id": "v_mx6h24ce",
+          "createdAt": "2026-12-02T18:41:16.671Z",
+          "durationMs": 10604
+        }
+      ],
+      "disabledLegacy": []
+    },
+    "crow_r1_post": {
+      "active": [
+        {
+          "id": "v_mx6hgooi",
+          "createdAt": "2026-12-02T18:52:36.210Z",
+          "durationMs": 6234
+        }
+      ],
+      "archived": [
+        {
+          "id": "v_mx6h5fjg",
+          "createdAt": "2026-12-02T18:43:51.149Z",
+          "durationMs": 5794
+        },
+        {
+          "id": "v_mx6h416u",
+          "createdAt": "2026-12-02T18:42:45.895Z",
+          "durationMs": 6341
+        },
+        {
+          "id": "v_mx6h26uv",
+          "createdAt": "2026-12-02T18:41:19.928Z",
+          "durationMs": 8480
+        }
+      ],
+      "disabledLegacy": []
     }
   }
 }

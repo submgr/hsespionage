@@ -156,6 +156,9 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
     return playVoice(file, { onDuck });
   };
 
+  /** Any studio slot by id (no legacy files), e.g. the Ворона cutscene cues. */
+  const playSlot = (scenario: string, onDuck?: (d: boolean) => void) => playFromPool(scenario, [], onDuck);
+
   const playStartGame = (onDuck?: (d: boolean) => void) =>
     playFromPool('start_game', ['start_game_1.mp3', 'start_game_2.mp3'], onDuck);
 
@@ -299,6 +302,7 @@ export function useVoiceHost(hostOptions: VoiceHostOptions = {}) {
     fadeOutVoice,
     whenIdle,
     playVoice,
+    playSlot,
     stopVoice,
     playStartGame,
     playCountdownGo,

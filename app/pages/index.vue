@@ -26,6 +26,7 @@ import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
 import { roundProgressLabel, shouldReplayRoundIntro } from '~/utils/gameScenes';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
 import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
+import { CROW_CUE_GAP_S, crowCuesForRound } from '~/utils/crowCutscenes';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
 import PlayerWaitSheet from '~/components/player/PlayerWaitSheet.vue';
@@ -499,6 +500,7 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
     // The game's very first question always gets "Свет, камера… колесо тем!".
     const firstQuestion = (game.value?.currentRound ?? 0) === 0 && (game.value?.currentQuestionInRound ?? 0) === 0;
     void voiceHost.playTopicWheel(firstQuestion ? TOPIC_WHEEL_OPENER_TAKE : undefined);
+    if ((game.value?.currentQuestionInRound ?? 0) === 0) preloadCrowNarration(game.value?.currentRound ?? 0);
 
     if (wheelStartsBed) {
       startTensionBed(0);
@@ -700,6 +702,109 @@ const openingReelRef = ref<OpeningReelHandle | null>(null);
 const hostRoundOnReel = ref(false);
 const reelHoldsMusic = ref(false);
 
+// ── Lobby → intro transition (host) ──────────────────────────────────────────
+// 1. Press: the button stamps "ПОЕХАЛИ!", an impact hits and the lobby music tape-stops —
+//    all before the server answers, so the press always feels instant.
+// 2. Leave: the lobby animates off while a blue → navy chevron wipe covers the screen.
+// 3. Enter: the reel mounts on the same navy and the intro irises open from the vortex.
+const LOBBY_EXIT_MS = 1150;
+const LOBBY_LAUNCH_TIMEOUT_MS = 4000;
+const lobbyLaunching = ref(false);
+const lobbyLeaving = ref(false);
+let lobbyLaunchTimer: number | null = null;
+let lobbyMusicFadeTimer: number | null = null;
+
+const clearLobbyLaunchTimer = () => {
+  if (lobbyLaunchTimer !== null) {
+    window.clearTimeout(lobbyLaunchTimer);
+    lobbyLaunchTimer = null;
+  }
+};
+
+const resetLobbyMusicTrack = () => {
+  if (lobbyMusicFadeTimer !== null) {
+    window.clearInterval(lobbyMusicFadeTimer);
+    lobbyMusicFadeTimer = null;
+  }
+  const track = lobbyMusic.value;
+  if (!track) return;
+  track.playbackRate = 1;
+  track.volume = MUSIC_VOLUME.lobby;
+};
+
+/** Tape-stop: the lobby track slows down and fades out instead of cutting to silence. */
+const tapeStopLobbyMusic = (durationMs = 900) => {
+  const track = lobbyMusic.value;
+  if (!track || track.paused || lobbyMusicFadeTimer !== null) return;
+  const fromVolume = track.volume;
+  const startedAt = performance.now();
+  (track as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).preservesPitch = false;
+  (track as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
+  lobbyMusicFadeTimer = window.setInterval(() => {
+    const k = Math.min(1, (performance.now() - startedAt) / durationMs);
+    track.volume = Math.max(0, fromVolume * (1 - k) * (1 - k));
+    track.playbackRate = 1 - 0.45 * k;
+    if (k >= 1) {
+      track.pause();
+      resetLobbyMusicTrack();
+    }
+  }, 30);
+};
+
+/** The server refused the start (or never answered): give the host the button back. */
+const cancelLobbyLaunch = () => {
+  clearLobbyLaunchTimer();
+  if (!lobbyLaunching.value || lobbyLeaving.value) return;
+  lobbyLaunching.value = false;
+  resetLobbyMusicTrack();
+  if (musicStarted.value && !isMuted.value && !reelHoldsMusic.value && currentTrack.value === 'lobby') {
+    void lobbyMusic.value?.play().catch(() => {});
+  }
+};
+
+const clearLobbyExit = () => {
+  clearLobbyLaunchTimer();
+  lobbyLaunching.value = false;
+  lobbyLeaving.value = false;
+};
+
+// The intro is a large file: fetch it whole while the lobby is open so it starts on the first
+// frame when the iris opens. Falls back to streaming the URL if it isn't finished in time.
+let introVideoBlobUrl: string | null = null;
+let introVideoFetch: AbortController | null = null;
+
+const preloadIntroVideo = () => {
+  if (introVideoBlobUrl || introVideoFetch || !isHostMode.value) return;
+  const controller = new AbortController();
+  introVideoFetch = controller;
+  fetch(OPENING_INTRO_SRC, { signal: controller.signal })
+    .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(`HTTP ${res.status}`))))
+    .then((blob) => {
+      introVideoBlobUrl = URL.createObjectURL(blob);
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (introVideoFetch === controller) introVideoFetch = null;
+    });
+};
+
+/** Source for the cutscene; stops a half-done preload so it doesn't compete with streaming. */
+const takeIntroVideoSrc = () => {
+  if (introVideoBlobUrl) return introVideoBlobUrl;
+  introVideoFetch?.abort();
+  introVideoFetch = null;
+  return OPENING_INTRO_SRC;
+};
+
+const playLobbyExit = async (isCurrent: () => boolean) => {
+  clearLobbyLaunchTimer();
+  lobbyLaunching.value = true;
+  lobbyLeaving.value = true;
+  tapeStopLobbyMusic(600);
+  if (!isMuted.value) playSfxSample('whoosh', 0.55, () => synthWhoosh(0.32));
+  await waitOpening(LOBBY_EXIT_MS, isCurrent);
+};
+
 const waitOpening = (ms: number, isCurrent: () => boolean) => new Promise<void>((resolve) => {
   let poll = 0;
   const timer = window.setTimeout(() => {
@@ -717,7 +822,8 @@ const waitOpening = (ms: number, isCurrent: () => boolean) => new Promise<void>(
 
 const holdMusicForReel = () => {
   reelHoldsMusic.value = true;
-  lobbyMusic.value?.pause();
+  // A running tape-stop pauses the lobby track itself when it ends.
+  if (lobbyMusicFadeTimer === null) lobbyMusic.value?.pause();
   intenseMusic.value?.pause();
 };
 
@@ -854,7 +960,13 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
       warm.preload = 'auto';
       warm.load();
     }).catch(() => {});
-    await reel.playOnce(OPENING_INTRO_SRC, 'cutscene', isCurrent);
+    await playLobbyExit(isCurrent);
+    if (!isCurrent()) return;
+    const cutscene = reel.playOnce(takeIntroVideoSrc(), 'cutscene', isCurrent);
+    // The reel is now mounted on top (same navy as the wipe): drop the lobby behind it.
+    await nextTick();
+    clearLobbyExit();
+    await cutscene;
     if (!isCurrent()) return;
     // The round-1 intro track opens with ~5s of music for the clouds rising (round-enter.mp4
     // has no audio of its own), so it starts together with that clip and runs through the
@@ -864,6 +976,7 @@ const playGameIntro = async (isCurrent: () => boolean): Promise<void> => {
     if (!isCurrent()) return;
     hostRoundOnReel.value = true;
   } finally {
+    clearLobbyExit();
     if (!isCurrent()) {
       if (round1IntroVoice) {
         round1IntroVoice = null;
@@ -1040,6 +1153,8 @@ let debugKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
 const isPlayerScreen = computed(() => !isHostMode.value);
 const isHostLobby = computed(() => isHostMode.value && game.value?.status === 'LOBBY');
+/** The lobby stays on screen while it animates off after the game has started. */
+const showHostLobbyStage = computed(() => isHostLobby.value || (isHostMode.value && lobbyLeaving.value));
 const isPlayerLiveBg = computed(() =>
   isPlayerScreen.value
   && !!game.value
@@ -1322,7 +1437,7 @@ const syncQuestionVideoVolumes = () => {
   const enterEl = hostQuestionEnterVideo.value;
   const loopEl = hostQuestionLoopVideo.value;
   if (enterEl) {
-    enterEl.volume = QUESTION_ENTER_VOLUME;
+    enterEl.volume = voiceHost.isPlaying.value ? CROW_ENTER_DUCK_VOLUME : QUESTION_ENTER_VOLUME;
     enterEl.muted = isMuted.value || tvFrozen || hostQuestionClip.value !== 'enter';
   }
   if (loopEl) {
@@ -1362,7 +1477,69 @@ const clearQuestionStageTimers = () => {
 };
 
 /** @param keepBed leave the tension bed playing (wheel → question hand-off). */
+// ── Ворона cutscene narration ─────────────────────────────────────────────────
+// Cues follow the cutscene video's clock (see utils/crowCutscenes.ts). The question's own
+// narrator line waits for them, so the two never talk over each other.
+const CROW_ENTER_DUCK_VOLUME = 0.3;
+let crowCueToken = 0;
+let crowNarration: Promise<void> | null = null;
+
+const isCrowLine = () => (voiceHost.currentFile.value || '').includes('/crow_');
+
+const stopCrowNarration = () => {
+  crowCueToken += 1;
+  crowNarration = null;
+  if (voiceHost.isPlaying.value && isCrowLine()) voiceHost.stopVoice();
+};
+
+/** Warm the round's cue files while the topic wheel spins, so the first line starts on time. */
+const preloadCrowNarration = (roundIndex: number) => {
+  if (!isHostMode.value) return;
+  for (const cue of crowCuesForRound(roundIndex)) {
+    void voicePoolAsync(cue.slot, []).then((pool) => pool.forEach((src) => {
+      const warm = new Audio(src);
+      warm.preload = 'auto';
+      warm.load();
+    })).catch(() => {});
+  }
+};
+
+const runCrowNarration = (video: HTMLVideoElement, roundIndex: number) => {
+  stopCrowNarration();
+  const cues = crowCuesForRound(roundIndex);
+  if (!cues.length || !isHostMode.value) return;
+  const token = crowCueToken;
+  const live = () => token === crowCueToken;
+  const waitUntil = (ready: () => boolean) => new Promise<void>((resolve) => {
+    const check = () => {
+      if (!live() || ready()) {
+        window.clearInterval(timer);
+        resolve();
+      }
+    };
+    const timer = window.setInterval(check, 40);
+    check();
+  });
+  const run = async () => {
+    for (const cue of cues) {
+      // Video clock; an ended or stalled video still lets the remaining lines through.
+      await waitUntil(() => video.ended || video.currentTime >= cue.at);
+      if (!live()) return;
+      await waitUntil(() => !voiceHost.isPlaying.value);
+      if (!live()) return;
+      await voiceHost.playSlot(cue.slot);
+      if (!live()) return;
+      await new Promise((r) => window.setTimeout(r, CROW_CUE_GAP_S * 1000));
+    }
+  };
+  const done = run().catch(() => {});
+  crowNarration = done.then(() => {
+    if (crowNarration === done) crowNarration = null;
+  });
+};
+
 const stopHostQuestionVideos = (resumeMusic = false, keepBed = false) => {
+  stopCrowNarration();
   questionStageToken += 1;
   clearQuestionStageTimers();
   questionStageReady.value = false;
@@ -1440,7 +1617,15 @@ const activateHostQuestionLoop = async (
   preloadTimeOutSlam();
 
   if (!options.silent) {
-    void voiceHost.playQuestionStart(game.value?.currentRoundType);
+    const roundType = game.value?.currentRoundType;
+    const pendingCrow = crowNarration;
+    if (pendingCrow) {
+      void pendingCrow.then(() => {
+        if (token === questionStageToken && currentScene.value === 'question') void voiceHost.playQuestionStart(roundType);
+      });
+    } else {
+      void voiceHost.playQuestionStart(roundType);
+    }
   }
 
   if (!previewActive.value && game.value?.roomCode) {
@@ -1520,6 +1705,7 @@ const startHostQuestionStage = async (
     enterEl.volume = QUESTION_ENTER_VOLUME;
     enterEl.muted = isMuted.value;
     await enterEl.play();
+    if (token === questionStageToken) runCrowNarration(enterEl, game.value?.currentRound ?? 0);
   } catch {
     void activateHostQuestionLoop(token, opts);
   }
@@ -1645,16 +1831,24 @@ const playHostLobbyClip = async (next: HostLobbyClip) => {
 
 watch(isHostLobby, async (on) => {
   if (on) {
+    clearLobbyExit();
+    resetLobbyMusicTrack();
+    window.setTimeout(preloadIntroVideo, 2500);
     await nextTick();
     void playHostLobbyClip('idle');
     scheduleNextLobbyVoice();
     return;
   }
+  stopHostVoice();
+});
+
+// Lobby clips keep running under the exit animation; pause them once the lobby is gone.
+watch(showHostLobbyStage, (on) => {
+  if (on) return;
   (Object.keys(hostLobbyVideos) as HostLobbyClip[]).forEach((key) => {
     hostLobbyVideos[key].value?.pause();
   });
   hostLobbyClip.value = 'idle';
-  stopHostVoice();
 });
 
 // Scene-specific state
@@ -3603,9 +3797,26 @@ onMounted(() => {
   });
 
   socket.on('error', (msg) => {
+    if (isHostLobby.value) cancelLobbyLaunch();
     errorMsg.value = msg;
     setTimeout(() => errorMsg.value = '', 3000);
   });
+});
+
+// Phones: a quick "ПОЕХАЛИ!" stamp + buzz when the host starts the game, before the wait sheet.
+const playerGoFlash = ref(false);
+let playerGoFlashTimer: number | null = null;
+watch(currentScene, (next, prev) => {
+  if (isHostMode.value || next !== 'game_intro' || prev !== 'lobby') return;
+  playerGoFlash.value = true;
+  try {
+    navigator.vibrate?.([40, 60, 90]);
+  } catch {}
+  if (playerGoFlashTimer !== null) window.clearTimeout(playerGoFlashTimer);
+  playerGoFlashTimer = window.setTimeout(() => {
+    playerGoFlash.value = false;
+    playerGoFlashTimer = null;
+  }, 1300);
 });
 
 // The reveal's music lives exactly as long as the results screen (it fades out as the screen falls away).
@@ -4138,6 +4349,14 @@ const startGame = () => {
       error('Нужен хотя бы один игрок в сети');
       return;
     }
+    if (lobbyLaunching.value) return;
+    lobbyLaunching.value = true;
+    if (!isMuted.value) playSfxSample('stage_impact', 0.62, () => playSfx('game_start.mp3', 0.8));
+    tapeStopLobbyMusic(900);
+    clearLobbyLaunchTimer();
+    lobbyLaunchTimer = window.setTimeout(() => {
+      if (isHostLobby.value) cancelLobbyLaunch();
+    }, LOBBY_LAUNCH_TIMEOUT_MS);
     socket.emit('start-game', game.value.roomCode);
 };
 
@@ -4217,6 +4436,14 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
     <Teleport to="body">
       <!-- Black under-layer revealed while the results screen falls away (results → next question) -->
       <div v-if="resultsScreenFalling" class="results-tear-black" aria-hidden="true" />
+      <div v-if="!isHostMode && playerGoFlash" class="player-go-flash" aria-hidden="true">
+        <span>ПОЕХАЛИ!</span>
+      </div>
+      <!-- Lobby → intro: blue then navy chevron sweep over the lobby; the reel opens on the navy. -->
+      <div v-if="isHostMode && lobbyLeaving" class="lobby-wipe" aria-hidden="true">
+        <div class="lobby-wipe-layer lobby-wipe-blue" />
+        <div class="lobby-wipe-layer lobby-wipe-navy" />
+      </div>
       <HostOpeningReel
         v-if="isHostMode"
         ref="openingReelRef"
@@ -4316,13 +4543,13 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         class="absolute inset-0 hidden h-full min-h-full w-full min-w-full scale-[1.06] object-cover object-center blur-[2px] md:block"
       >
       <img
-        v-if="isHostLobby"
+        v-if="showHostLobbyStage"
         src="/images/backgrounds/host_lobby_poster.jpg"
         alt=""
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
       >
       <video
-        v-if="isHostLobby"
+        v-if="showHostLobbyStage"
         ref="hostLobbyIdleVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'idle' ? 'opacity-100' : 'opacity-0'"
@@ -4337,7 +4564,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         <source src="/images/backgrounds/host_lobby_idle.mp4" type="video/mp4">
       </video>
       <video
-        v-if="isHostLobby"
+        v-if="showHostLobbyStage"
         ref="hostLobbyIdle2Video"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'idle2' ? 'opacity-100' : 'opacity-0'"
@@ -4351,7 +4578,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         <source src="/images/backgrounds/host_lobby_idle2.mp4" type="video/mp4">
       </video>
       <video
-        v-if="isHostLobby"
+        v-if="showHostLobbyStage"
         ref="hostLobbyOverlayVideo"
         class="absolute inset-0 w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none"
         :class="hostLobbyClip === 'overlay' ? 'opacity-100' : 'opacity-0'"
@@ -4558,9 +4785,11 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
         
         <!-- VIEW: LOBBY -->
         <HostLobby
-          v-if="isHostLobby && game"
+          v-if="showHostLobbyStage && game"
           :room-code="game.roomCode"
           :players="game.players"
+          :launching="lobbyLaunching"
+          :leaving="lobbyLeaving"
           @start="startGame"
           @rename="renameLobbyPlayer"
         />
@@ -4893,6 +5122,90 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
 </template>
 
 <style>
+/* Lobby → intro wipe: two chevrons (lobby blue, then the intro's navy) sweep right → left.
+   The point sits offscreen at rest, so the final frame is solid navy under the reel. */
+.lobby-wipe {
+  position: fixed;
+  inset: 0;
+  z-index: 89;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.lobby-wipe-layer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -30vw;
+  width: 130vw;
+  clip-path: polygon(23% 0, 100% 0, 100% 100%, 23% 100%, 0 50%);
+  transform: translateX(100%);
+  animation: lobby-wipe-in 600ms cubic-bezier(0.7, 0, 0.25, 1) forwards;
+}
+
+.lobby-wipe-blue {
+  background: linear-gradient(90deg, #6f95ff 0%, #2357e0 7%, #1d4fd6 100%);
+  animation-delay: 200ms;
+}
+
+.lobby-wipe-navy {
+  background: #050b1e;
+  animation-delay: 380ms;
+}
+
+@keyframes lobby-wipe-in {
+  to { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lobby-wipe-layer {
+    left: 0;
+    width: 100vw;
+    clip-path: none;
+    transform: none;
+    opacity: 0;
+    animation: lobby-wipe-fade 400ms ease 300ms forwards;
+  }
+}
+
+@keyframes lobby-wipe-fade {
+  to { opacity: 1; }
+}
+
+.player-go-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ff3b8d;
+  pointer-events: none;
+  animation: player-go-bg 1300ms ease both;
+}
+
+.player-go-flash span {
+  font-size: clamp(44px, 15vw, 96px);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  text-shadow: 0 6px 0 #0c234a;
+  animation: player-go-stamp 1300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes player-go-bg {
+  0% { opacity: 0; }
+  10%, 75% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes player-go-stamp {
+  0% { transform: scale(2.2) rotate(-8deg); opacity: 0; }
+  22% { transform: scale(0.94) rotate(-3deg); opacity: 1; }
+  32%, 75% { transform: scale(1) rotate(-3deg); opacity: 1; }
+  100% { transform: scale(1.08) rotate(-3deg); opacity: 0; }
+}
+
 /* Ensure full screen coverage on mobile */
 html, body {
   margin: 0;

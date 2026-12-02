@@ -1,0 +1,31 @@
+{
+  "_comment": "Ворона (маскот) — катсцена перед 1-м вопросом раунда 1 (public/video/question-enter.webm). Три реплики ведущей под кадры видео; тайминги — в app/utils/crowCutscenes.ts. pauses = длина каждой [pause] в секундах (ElevenLabs держит паузы плохо, скрипт их находит и растягивает). node scripts/voice/generate.mjs --file scripts/voice/lines-crow-r1.json Ударение: «Воро́на» (U+0301 после ударной гласной). Без [whispers] — в этом голосе шёпот почти не слышен под музыкой.",
+  "crow_r1_arrive": [
+    {
+      "text": "[warmly] Знакомьтесь — агент Воро́на, хранительница нашего архива. [mischievously] Она очень любит подходить… [pause] поближе.",
+      "pauses": [
+        0.65
+      ],
+      "tempo": 1.08
+    }
+  ],
+  "crow_r1_check": [
+    {
+      "text": "[conspiratorially] Она проверяет ваш допуск. [playfully] Сделайте умное лицо… [pause] [chuckles] Сойдёт. [pause] [excited] Допуск одобрен!",
+      "pauses": [
+        1.08,
+        0.4
+      ],
+      "tempo": 1.08
+    }
+  ],
+  "crow_r1_post": [
+    {
+      "text": "[playfully] Воро́на займёт своё любимое кресло… [pause] [mock-serious] и будет следить за каждым вашим ответом.",
+      "pauses": [
+        0.76
+      ],
+      "tempo": 1.08
+    }
+  ]
+}

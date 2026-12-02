@@ -6,6 +6,10 @@ import { joinHostLabel, joinPageUrl } from '~/utils/joinLink';
 const props = defineProps<{
   roomCode: string;
   players: Player[];
+  /** Start pressed: the button stamps "ПОЕХАЛИ!" and locks while the server confirms. */
+  launching?: boolean;
+  /** Game started: everything animates off before the intro wipe covers the screen. */
+  leaving?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -37,6 +41,12 @@ const joinUrl = computed(() => joinPageUrl(pageOrigin.value, props.roomCode));
 const joinHost = computed(() => joinHostLabel(pageOrigin.value));
 const qrSrc = ref('');
 const canStart = computed(() => props.players.length >= 1);
+const isLaunched = computed(() => !!props.launching || !!props.leaving);
+
+const onStart = () => {
+  if (!canStart.value || isLaunched.value) return;
+  emit('start');
+};
 
 watch(joinUrl, async (url) => {
   qrSrc.value = await QRCode.toDataURL(url, {
@@ -48,7 +58,7 @@ watch(joinUrl, async (url) => {
 </script>
 
 <template>
-  <div class="hl">
+  <div class="hl" :class="{ 'is-launching': isLaunched, 'is-leaving': leaving }">
     <section class="hl-panel">
       <!-- Game Logo at the top -->
       <div class="hl-logo-row">
@@ -94,10 +104,11 @@ watch(joinUrl, async (url) => {
       <!-- Player Cards Row: Tall white squircle cards -->
       <div class="hl-players-row">
         <button
-          v-for="player in players"
+          v-for="(player, index) in players"
           :key="player.id"
           type="button"
           class="hl-player-card"
+          :style="{ '--i': index }"
           :title="`Сменить имя: ${player.name || 'Агент'}`"
           @click="onPlayerClick(player.id)"
         >
@@ -117,13 +128,13 @@ watch(joinUrl, async (url) => {
       <button
         type="button"
         class="hl-action-bar"
-        :class="{ 'is-clickable': canStart }"
-        :disabled="!canStart"
-        @click="canStart && emit('start')"
+        :class="{ 'is-clickable': canStart && !isLaunched, 'is-launched': isLaunched }"
+        :disabled="!canStart || isLaunched"
+        @click="onStart"
       >
         <span class="hl-status-dot" />
         <span class="hl-action-text">
-          {{ canStart ? 'НАЧАТЬ ИГРУ' : 'ЖДЁМ ОСТАЛЬНЫХ...' }}
+          {{ isLaunched ? 'ПОЕХАЛИ!' : canStart ? 'НАЧАТЬ ИГРУ' : 'ЖДЁМ ОСТАЛЬНЫХ...' }}
         </span>
       </button>
     </section>
@@ -438,6 +449,92 @@ watch(joinUrl, async (url) => {
   50% {
     transform: scale(1.25);
     opacity: 0.8;
+  }
+}
+
+/* ── Start → intro: the press, then everything leaves the stage ─────────── */
+.hl-action-bar.is-launched {
+  background: #ff3b8d;
+  color: #ffffff;
+  cursor: default;
+  animation: hl-stamp 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.hl-action-bar.is-launched .hl-status-dot {
+  background: #ffffff;
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.9);
+  animation-duration: 0.5s;
+}
+
+@keyframes hl-stamp {
+  0% { transform: scale(1); }
+  30% { transform: scale(0.9, 0.84); }
+  65% { transform: scale(1.07, 1.12); }
+  100% { transform: scale(1); }
+}
+
+.hl.is-launching {
+  pointer-events: none;
+}
+
+.hl.is-launching .hl-code span {
+  animation-play-state: paused;
+}
+
+/* Agents hop up and drop off the bottom, one after another. */
+.hl.is-leaving .hl-player-card {
+  animation: hl-agent-run 620ms cubic-bezier(0.5, 0, 0.75, 0) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+
+@keyframes hl-agent-run {
+  0% { transform: translateY(0) rotate(0); }
+  30% { transform: translateY(-26px) rotate(-4deg); }
+  100% { transform: translateY(70vh) rotate(9deg); opacity: 0.6; }
+}
+
+.hl.is-leaving .hl-card-wrap {
+  animation: hl-card-out 560ms cubic-bezier(0.55, 0, 0.8, 0.2) 80ms both;
+}
+
+@keyframes hl-card-out {
+  0% { transform: translateX(0) rotate(0); }
+  25% { transform: translateX(12px) rotate(0.6deg); }
+  100% { transform: translateX(-70vw) rotate(-5deg); }
+}
+
+.hl.is-leaving .hl-logo {
+  animation: hl-logo-out 520ms cubic-bezier(0.55, 0, 0.8, 0.2) both;
+}
+
+@keyframes hl-logo-out {
+  0% { transform: translateY(0) scale(1); }
+  30% { transform: translateY(8px) scale(1.06); }
+  100% { transform: translateY(-60vh) scale(0.9); }
+}
+
+.hl.is-leaving .hl-agents-label {
+  transition: opacity 200ms ease;
+  opacity: 0;
+}
+
+.hl.is-leaving .hl-action-bar {
+  animation: hl-bar-out 520ms cubic-bezier(0.55, 0, 0.8, 0.2) 240ms both;
+}
+
+@keyframes hl-bar-out {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(40vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hl.is-leaving .hl-player-card,
+  .hl.is-leaving .hl-card-wrap,
+  .hl.is-leaving .hl-logo,
+  .hl.is-leaving .hl-action-bar {
+    animation: none;
+    opacity: 0;
+    transition: opacity 300ms ease;
   }
 }
 

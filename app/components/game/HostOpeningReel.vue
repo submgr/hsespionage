@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import {
+  playSfxSample,
   synthAnswerLock,
   synthComicPop,
   synthPointsPop,
+  synthWhoosh,
 } from '~/utils/soundSynthesizer'
+import IntroWarp from '~/components/game/IntroWarp.vue'
 
 export type OpeningFact = {
   tag: string
@@ -320,6 +323,26 @@ const releaseSeam = (video: HTMLVideoElement) => {
   seamTimer = window.setTimeout(fade, 1500)
 }
 
+// ── Cutscene iris ────────────────────────────────────────────────────────
+// The intro opens from the vortex at the centre of its first frame: the video sits behind a
+// closed circle on navy (matching the lobby wipe) and the circle opens once a frame is on screen.
+const irisOpen = ref(false)
+
+const openIrisOnFirstFrame = (video: HTMLVideoElement, gen: number) => {
+  let done = false
+  const open = () => {
+    if (done || gen !== generation || phase.value !== 'cutscene') return
+    done = true
+    irisOpen.value = true
+    if (!props.muted) playSfxSample('zoom_through', 0.5, () => synthWhoosh(0.3))
+  }
+  const rvfc = (video as HTMLVideoElement & {
+    requestVideoFrameCallback?: (cb: () => void) => number
+  }).requestVideoFrameCallback
+  if (typeof rvfc === 'function') rvfc.call(video, open)
+  else video.addEventListener('playing', () => window.setTimeout(open, 50), { once: true })
+}
+
 const clearHandlers = (video: HTMLVideoElement) => {
   video.onended = null
   video.onerror = null
@@ -356,6 +379,7 @@ const stop = () => {
   generation += 1
   loopExitArmed = false
   resetSeam()
+  irisOpen.value = false
   clearIntroTimers()
   headerDocked.value = false
   beatsVisible.value = false
@@ -402,6 +426,7 @@ const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop
   clearIntroTimers()
   headerDocked.value = false
   beatsVisible.value = false
+  irisOpen.value = false
   phase.value = nextPhase
   await nextTick()
   const video = videoRef.value
@@ -445,6 +470,7 @@ const playOnce = async (src: string, nextPhase: Exclude<ReelPhase, 'off' | 'loop
     const start = () => {
       if (gen !== generation || settled) return
       if (seamHeld) releaseSeam(video)
+      if (nextPhase === 'cutscene') openIrisOnFirstFrame(video, gen)
       void video.play().catch(() => {
         video.muted = true
         void video.play().catch(() => {})
@@ -525,16 +551,27 @@ defineExpose({ playOnce, beginLoop, exitLoop, stop, skip, fadeOutAndStop })
   <div
     v-if="phase !== 'off'"
     class="opening-reel"
-    :class="{ 'is-fading-out': isFadingOut }"
+    :class="{ 'is-fading-out': isFadingOut, 'is-cutscene': phase === 'cutscene' }"
   >
     <div class="opening-reel-frame">
       <video
         ref="videoRef"
         class="opening-reel-video"
-        :class="{ 'is-cloud-clip': phase !== 'cutscene' }"
+        :class="{
+          'is-cloud-clip': phase !== 'cutscene',
+          'is-iris': phase === 'cutscene',
+          'is-iris-open': phase === 'cutscene' && irisOpen,
+        }"
         playsinline
         webkit-playsinline
         preload="auto"
+      />
+      <!-- 0:00–0:45: coded warp over the playing video (its soundtrack + clock), then dissolves into it. -->
+      <IntroWarp
+        v-if="phase === 'cutscene'"
+        :video="videoRef"
+        class="opening-reel-video is-iris"
+        :class="{ 'is-iris-open': irisOpen }"
       />
       <canvas
         ref="seamRef"
@@ -962,6 +999,22 @@ defineExpose({ playOnce, beginLoop, exitLoop, stop, skip, fadeOutAndStop })
   object-fit: cover;
   object-position: center center;
   background: #fff;
+}
+
+/* Cutscene: navy stage (continues the lobby wipe) with the video behind an opening circle. */
+.opening-reel.is-cutscene,
+.opening-reel.is-cutscene .opening-reel-frame,
+.opening-reel.is-cutscene .opening-reel-video {
+  background: #050b1e;
+}
+
+.opening-reel-video.is-iris {
+  clip-path: circle(0% at 50% 50%);
+}
+
+.opening-reel-video.is-iris-open {
+  clip-path: circle(75% at 50% 50%);
+  transition: clip-path 760ms cubic-bezier(0.7, 0, 0.2, 1);
 }
 
 .opening-reel-video.is-cloud-clip {

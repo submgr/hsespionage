@@ -368,5 +368,23 @@
     "disabledLegacy": [
       "game_goodbye_1.mp3"
     ]
+  },
+  "crow_r1_arrive": {
+    "extra": [
+      "/audio/voice/studio/crow_r1_arrive/v_mx6hgfpd.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "crow_r1_check": {
+    "extra": [
+      "/audio/voice/studio/crow_r1_check/v_mx6hgmj5.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "crow_r1_post": {
+    "extra": [
+      "/audio/voice/studio/crow_r1_post/v_mx6hgooi.mp3"
+    ],
+    "disabledLegacy": []
   }
 }
