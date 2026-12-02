@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GameState, Player, Question, RoundType, QuestionPair, QuestionTriplet, ROUNDS } from '~/server/utils/gameState';
-import { ROUND_INTRO_SAFETY_SECONDS } from '~/server/utils/gameState';
+import { ROUND_INTRO_SAFETY_SECONDS } from '~~/shared/timing';
 import { bindDebugRuntime } from '~/debug/registry';
 import { topicColor as topicColorFor, topicTextColor as topicTextColorFor } from '~/utils/topicColors';
 import { createMockGame } from '~/debug/mockGame';

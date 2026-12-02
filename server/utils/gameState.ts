@@ -8,6 +8,7 @@ import {
   type SessionEndRecord
 } from './s3Service';
 import { pickSillyName } from './sillyNames';
+import { ROUND_INTRO_SAFETY_SECONDS } from '../../shared/timing';
 import {
   DEMO_DEFAULT_BOTS,
   DEMO_MAX_BOTS,
@@ -86,7 +87,7 @@ const QUESTION_LOOP_SAFETY_SECONDS = 22;
 
 // Safety fallbacks. The host screen drives these transitions when its narrator audio finishes;
 // the server only steps in if the host never does (e.g. host device offline).
-export const ROUND_INTRO_SAFETY_SECONDS = 120;
+export { ROUND_INTRO_SAFETY_SECONDS };
 export const LEADERBOARD_SAFETY_SECONDS = 120;
 
 export const ROUNDS: Round[] = [
