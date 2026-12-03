@@ -63,13 +63,13 @@ const cardLine = (text?: string | null) => {
             </GameCardQuestion>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <GameCardAnswer as="button" type="button" class="choice-answer" side="left" badge="A" badge-color="blue" clickable @click="emit('choose', 'A')">
+              <GameCardAnswer as="button" type="button" class="choice-answer" side="left" badge="А" badge-color="blue" clickable @click="emit('choose', 'A')">
                 <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
                   {{ cardLine(game.currentPair?.questionA?.text) }}
                 </div>
               </GameCardAnswer>
 
-              <GameCardAnswer as="button" type="button" class="choice-answer" side="right" badge="B" badge-color="red" clickable @click="emit('choose', 'B')">
+              <GameCardAnswer as="button" type="button" class="choice-answer" side="right" badge="Б" badge-color="red" clickable @click="emit('choose', 'B')">
                 <div class="text-[#0c234a] text-base md:text-xl font-black leading-snug">
                   {{ cardLine(game.currentPair?.questionB?.text) }}
                 </div>
@@ -97,7 +97,7 @@ const cardLine = (text?: string | null) => {
               </svg>
             </template>
             <div class="text-2xl sm:text-3xl font-black my-2 font-mono" :class="game.answers[currentPlayerId] === 'A' ? 'text-blue-600' : 'text-rose-600'">
-              {{ game.answers[currentPlayerId] === 'A' ? 'ВАРИАНТ A' : 'ВАРИАНТ B' }}
+              {{ game.answers[currentPlayerId] === 'A' ? 'ВАРИАНТ А' : 'ВАРИАНТ Б' }}
             </div>
           </PlayerWaitSheet>
         </Transition>

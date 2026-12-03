@@ -386,5 +386,136 @@
       "/audio/voice/studio/crow_r1_post/v_mx6hgooi.mp3"
     ],
     "disabledLegacy": []
+  },
+  "r2_mission_open": {
+    "extra": [
+      "/audio/voice/studio/r2_mission_open/v_mx6jl7je.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_mission_rule1": {
+    "extra": [
+      "/audio/voice/studio/r2_mission_rule1/v_mx6jlblu.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_mission_rule2": {
+    "extra": [
+      "/audio/voice/studio/r2_mission_rule2/v_mx6jlfi3.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_mission_rule3": {
+    "extra": [
+      "/audio/voice/studio/r2_mission_rule3/v_mx6jljzs.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_mission_open": {
+    "extra": [
+      "/audio/voice/studio/r3_mission_open/v_mx6jlod9.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_mission_rule1": {
+    "extra": [
+      "/audio/voice/studio/r3_mission_rule1/v_mx6jltg3.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_mission_rule2": {
+    "extra": [
+      "/audio/voice/studio/r3_mission_rule2/v_mx6jly8n.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_mission_rule3": {
+    "extra": [
+      "/audio/voice/studio/r3_mission_rule3/v_mx6jm18v.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_all": {
+    "extra": [
+      "/audio/voice/studio/r2_react_all/v_mx80joop.mp3",
+      "/audio/voice/studio/r2_react_all/v_mx80jmvz.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_most": {
+    "extra": [
+      "/audio/voice/studio/r2_react_most/v_mx80jruy.mp3",
+      "/audio/voice/studio/r2_react_most/v_mx80jqfe.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_split": {
+    "extra": [
+      "/audio/voice/studio/r2_react_split/v_mx80jvyc.mp3",
+      "/audio/voice/studio/r2_react_split/v_mx80jtuv.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_few": {
+    "extra": [
+      "/audio/voice/studio/r2_react_few/v_mx80jzhe.mp3",
+      "/audio/voice/studio/r2_react_few/v_mx80jxy9.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_one": {
+    "extra": [
+      "/audio/voice/studio/r2_react_one/v_mx80k2yk.mp3",
+      "/audio/voice/studio/r2_react_one/v_mx80k17b.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r2_react_none": {
+    "extra": [
+      "/audio/voice/studio/r2_react_none/v_mx80l6rv.mp3",
+      "/audio/voice/studio/r2_react_none/v_mx80k9lr.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_react_all": {
+    "extra": [
+      "/audio/voice/studio/r3_react_all/v_mx80kd3f.mp3",
+      "/audio/voice/studio/r3_react_all/v_mx80kbge.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_react_some": {
+    "extra": [
+      "/audio/voice/studio/r3_react_some/v_mx80kgd3.mp3",
+      "/audio/voice/studio/r3_react_some/v_mx80keqk.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_react_one": {
+    "extra": [
+      "/audio/voice/studio/r3_react_one/v_mx80kk2e.mp3",
+      "/audio/voice/studio/r3_react_one/v_mx80ki43.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_react_close": {
+    "extra": [
+      "/audio/voice/studio/r3_react_close/v_mx80kpcn.mp3",
+      "/audio/voice/studio/r3_react_close/v_mx80kne4.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "r3_react_none": {
+    "extra": [
+      "/audio/voice/studio/r3_react_none/v_mx80kti9.mp3",
+      "/audio/voice/studio/r3_react_none/v_mx80krcg.mp3"
+    ],
+    "disabledLegacy": []
+  },
+  "ending_glasses": {
+    "extra": [
+      "/audio/voice/studio/ending_glasses/v_mx6jm4lb.mp3"
+    ],
+    "disabledLegacy": []
   }
 }

@@ -35,6 +35,8 @@ export const SFX_SAMPLE_KEYS = [
   'points_pop_zero', 'card_slide', 'applause', 'answer_lock', 'question_appear', 'crt_glitch',
   'crt_power_off', 'relay_click', 'comic_pop', 'spotlight_on',
   'wheel_rise', 'stage_impact', 'zoom_through', 'iris_pop',
+  // Missions (rounds 2–3) + ending
+  'lamp_click', 'dossier_slide', 'stamp_thud', 'dial_tick', 'tumbler_lock', 'vault_open', 'glasses_ting',
 ] as const;
 export type SfxSampleKey = (typeof SFX_SAMPLE_KEYS)[number];
 

@@ -16,6 +16,15 @@ import HostTopicWheel from '~/components/game/HostTopicWheel.vue';
 import HostQuestionBoard from '~/components/game/HostQuestionBoard.vue';
 import HomeLanding from '~/components/landing/HomeLanding.vue';
 import HostRoundIntro from '~/components/host/HostRoundIntro.vue';
+import HostMissionIntro from '~/components/host/HostMissionIntro.vue';
+import {
+  MISSION_CUE_GAP_S,
+  MISSION_LINE_DELAY_S,
+  MISSION_TAIL_MS,
+  MISSION_VISUAL_LEAD_S,
+  missionForRound,
+  type MissionStage,
+} from '~/utils/missions';
 import HostSurveyProgress from '~/components/host/HostSurveyProgress.vue';
 import HostTopBar from '~/components/host/HostTopBar.vue';
 import HostRoundResults from '~/components/host/HostRoundResults.vue';
@@ -26,7 +35,8 @@ import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
 import { roundProgressLabel, shouldReplayRoundIntro } from '~/utils/gameScenes';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
 import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
-import { CROW_CUE_GAP_S, crowCuesForRound } from '~/utils/crowCutscenes';
+import { CROW_CUE_GAP_S, CROW_DEFAULT_VIDEO, CROW_VIDEOS, crowCuesForRound } from '~/utils/crowCutscenes';
+import { OUTCOME_BREATH_MS, OUTCOME_TAIL_MS, outcomeReactionSlot } from '~/utils/revealReactions';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
 import PlayerWaitSheet from '~/components/player/PlayerWaitSheet.vue';
@@ -48,6 +58,7 @@ import {
   synthRadialLock,
   playSynthesizedSfx,
   preloadTypewriterKeys,
+  type SfxSampleKey,
 } from '~/utils/soundSynthesizer';
 import logoAsset from '~/assets/images/logo.png';
 import logoHomeAsset from '~/assets/images/logo_home.png';
@@ -78,8 +89,9 @@ const readRoomFromRoute = (): string => {
 // Round definitions (matches server)
 const ROUND_INFO = [
   { type: 'slider' as RoundType, name: 'Разведка боем', emoji: '🟢', description: 'Угадай процент с помощью слайдера', questionCount: 4 },
-  { type: 'higher_lower' as RoundType, name: 'Больше или Меньше?', emoji: '🟡', description: 'Где процент выше?', questionCount: 2 },
-  { type: 'ordering' as RoundType, name: 'Тройная угроза', emoji: '🔴', description: 'Расставь по порядку убывания', questionCount: 1 },
+  // Display names only; the server keeps its own round names (they go into the research export).
+  { type: 'higher_lower' as RoundType, name: 'Двойной агент', emoji: '🟡', description: 'Где процент выше: А или Б?', questionCount: 2 },
+  { type: 'ordering' as RoundType, name: 'Шифр сейфа', emoji: '🔴', description: 'Расставь от большего процента к меньшему', questionCount: 1 },
 ];
 
 // State
@@ -489,7 +501,7 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
   };
 
   // Round 1: the tension bed starts here from 0:00 and carries on into the question.
-  const wheelStartsBed = isHostMode.value && isRound1Question(game.value);
+  const wheelStartsBed = isHostMode.value && hasRoundBed(game.value);
 
   if (isHostMode.value) {
     wheelHoldsMusic.value = true;
@@ -503,6 +515,7 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
     if ((game.value?.currentQuestionInRound ?? 0) === 0) preloadCrowNarration(game.value?.currentRound ?? 0);
 
     if (wheelStartsBed) {
+      // Every round: round 1's tension track from 0:00 (it swaps out a mission intro's track).
       startTensionBed(0);
     } else if (!isMuted.value) {
       const audio = new Audio('/audio/music/topic-wheel.mp3');
@@ -526,6 +539,7 @@ const playQuestionIntro = (isCurrent: () => boolean) => new Promise<void>((resol
   schedule(TOPIC_WHEEL_LOCK_AT_MS, () => {
     categoryText.value = target;
   });
+
 
   const fadeStartMs = TOPIC_WHEEL_TOTAL_MS - TOPIC_WHEEL_FADE_MS;
   schedule(fadeStartMs, () => {
@@ -700,6 +714,17 @@ type OpeningReelHandle = {
 
 const openingReelRef = ref<OpeningReelHandle | null>(null);
 const hostRoundOnReel = ref(false);
+/** Rounds 2–3: which mission beat the narrator is on (null = title). See utils/missions.ts. */
+const missionBeat = ref<number | null>(null);
+/** Build-up of the mission scene before the title (dark → lit → props → title), on the music's hits. */
+const missionStage = ref<MissionStage>('dark');
+/** While the mission intro runs, the music dips only a little under the narrator (keeps the vibe). */
+const missionIntroActive = ref(false);
+/** Rounds 2–3: the narrator's outcome line after the reveal climax (ducks the bed gently, like the intros). */
+const outcomeReactionActive = ref(false);
+/** Question key whose outcome was already voiced, so the post-list generic reaction stays quiet. */
+let outcomeReactedKey: string | null = null;
+const currentMission = computed(() => missionForRound(game.value?.currentRound ?? 0));
 const reelHoldsMusic = ref(false);
 
 // ── Lobby → intro transition (host) ──────────────────────────────────────────
@@ -1012,10 +1037,75 @@ const awaitVoiceIdle = (isCurrent: () => boolean = () => true) => {
   ]);
 };
 
+/**
+ * Rounds 2–3: the mission intro runs on the round music's own clock (see utils/missions.ts).
+ * The scene builds on the intro's hits, the title slams on the band entry, and every rule's visual
+ * lands on a hit with a breath of music before the narrator speaks. The bed carries on into the wheel.
+ */
+const playMissionIntro = async (isCurrent: () => boolean) => {
+  const mission = currentMission.value;
+  if (!mission) return;
+  const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+  stopRoundSlideCycle();
+  missionBeat.value = null;
+  missionStage.value = 'dark';
+  missionIntroActive.value = true;
+  try {
+    startTensionBed(0, MISSION_BEDS[game.value?.currentRound ?? 0]);
+    const audio = round1QuestionMusic.value;
+    const audible = () => !!audio && !audio.paused && audio.readyState >= 2 && !isMuted.value;
+    // Give the track a moment to start; then lock to it, or to the wall clock if there's no music.
+    const loadBy = performance.now() + 2500;
+    while (!audible() && !isMuted.value && performance.now() < loadBy && isCurrent()) await wait(40);
+    const onMusic = audible();
+    const t0 = performance.now() - (onMusic && audio ? audio.currentTime * 1000 : 0);
+    const clock = () => (onMusic && audio && !audio.paused ? audio.currentTime : (performance.now() - t0) / 1000);
+    const until = async (t: number) => {
+      while (isCurrent() && clock() < t) await wait(Math.min(40, Math.max(8, (t - clock()) * 1000 - 8)));
+    };
+
+    await until(mission.lightsAt);
+    if (!isCurrent()) return;
+    missionStage.value = 'lit';
+    await until(mission.propsAt);
+    if (!isCurrent()) return;
+    missionStage.value = 'props';
+
+    let prevEnd = 0;
+    for (const cue of mission.cues) {
+      await until(Math.max(cue.at - MISSION_VISUAL_LEAD_S, prevEnd + 0.1));
+      if (!isCurrent()) return;
+      if (cue.beat === null) {
+        missionStage.value = 'title';
+      } else {
+        missionBeat.value = cue.beat;
+        currentRoundSlide.value = cue.beat;
+      }
+      // The music gets the hit to itself before the narrator comes in.
+      await until(Math.max(cue.at + MISSION_LINE_DELAY_S, clock() + MISSION_LINE_DELAY_S * 0.6, prevEnd + MISSION_CUE_GAP_S));
+      if (!isCurrent()) return;
+      const started = performance.now();
+      if (isMuted.value) await wait(3800);
+      else await voiceHost.playSlot(cue.slot).catch(() => {});
+      // A missing/failed take must not flash the rule by: hold every beat for a readable minimum.
+      const held = performance.now() - started;
+      if (held < 2600) await wait(2600 - held);
+      prevEnd = clock();
+    }
+    if (isCurrent()) await wait(MISSION_TAIL_MS);
+  } finally {
+    missionIntroActive.value = false;
+  }
+};
+
 const playRoundIntro = async (isCurrent: () => boolean) => {
   const roundIndex = game.value?.currentRound ?? 0; // 0 → round1_intro.mp3
   if (!isHostMode.value) {
     await new Promise((r) => setTimeout(r, 3000));
+    return;
+  }
+  if (currentMission.value && !(hostRoundOnReel.value && roundIndex === 0)) {
+    await playMissionIntro(isCurrent);
     return;
   }
   const onReel = hostRoundOnReel.value && roundIndex === 0;
@@ -1204,7 +1294,25 @@ const hostLobbyNext: Record<HostLobbyClip, HostLobbyClip> = {
   overlay: 'idle',
 };
 
-const QUESTION_ENTER_VIDEO_SRC = '/video/question-enter.webm';
+const QUESTION_ENTER_VIDEO_SRC = CROW_DEFAULT_VIDEO;
+/** Rounds whose own crow cutscene file exists (probed on mount); others reuse round 1's video. */
+const crowVideoReady = ref<Record<number, boolean>>({ 0: true });
+const probeCrowVideos = () => {
+  for (const [idx, src] of Object.entries(CROW_VIDEOS)) {
+    if (!src || src === CROW_DEFAULT_VIDEO) continue;
+    void fetch(src, { method: 'HEAD' })
+      .then((res) => {
+        const type = res.headers.get('content-type') ?? '';
+        if (res.ok && type.startsWith('video/')) crowVideoReady.value = { ...crowVideoReady.value, [idx]: true };
+      })
+      .catch(() => {});
+  }
+};
+const crowRoundUsesOwnVideo = (roundIndex: number) => crowVideoReady.value[roundIndex] === true;
+const questionEnterSrc = computed(() => {
+  const idx = game.value?.currentRound ?? 0;
+  return crowRoundUsesOwnVideo(idx) ? CROW_VIDEOS[idx] ?? QUESTION_ENTER_VIDEO_SRC : QUESTION_ENTER_VIDEO_SRC;
+});
 const QUESTION_LOOP_VIDEO_SRC = '/video/question-loop.webm';
 const QUESTION_ENTER_FALLBACK_MS = 23000;
 // Question video embedded audio reduced by 20% in-player (0.78 -> 0.62, 0.48 -> 0.38, 0.16 -> 0.13) without re-encoding.
@@ -1222,6 +1330,7 @@ const ROUND1_QUESTION_MUSIC_VOLUME = 0.35; // ≈ -23.4 LUFS played
 const ROUND1_QUESTION_MUSIC_TYPING_VOLUME = 0.18; // -6 dB while the question text types out
 const ROUND1_QUESTION_MUSIC_URGENT_VOLUME = 0.17; // final 5 seconds, under the countdown ticks
 const ROUND1_QUESTION_MUSIC_DUCK_VOLUME = 0.12; // under the narrator
+const MISSION_MUSIC_DUCK_VOLUME = 0.22; // mission intros: a gentle dip, the music keeps its vibe
 const ROUND1_QUESTION_MUSIC_RAMP_MS = 350;
 const questionTyping = ref(false);
 let r1MusicRampRaf: number | null = null;
@@ -1242,7 +1351,7 @@ const rampRound1QuestionMusic = (audio: HTMLAudioElement, target: number) => {
   r1MusicRampRaf = requestAnimationFrame(step);
 };
 const round1QuestionMusicTarget = (urgent: boolean) => {
-  if (voiceHost.isPlaying.value) return ROUND1_QUESTION_MUSIC_DUCK_VOLUME;
+  if (voiceHost.isPlaying.value) return missionIntroActive.value ? MISSION_MUSIC_DUCK_VOLUME : ROUND1_QUESTION_MUSIC_DUCK_VOLUME;
   if (urgent) return ROUND1_QUESTION_MUSIC_URGENT_VOLUME;
   if (questionTyping.value) return ROUND1_QUESTION_MUSIC_TYPING_VOLUME;
   return ROUND1_QUESTION_MUSIC_VOLUME;
@@ -1251,9 +1360,40 @@ const round1QuestionMusicTarget = (urgent: boolean) => {
 // ============ RESULTS TENSION BED ============
 // "Ticking Clock Tension 2" from 1:20 (loudness-matched to question-tension.mp3). It starts on the
 // time-up stamp and carries the whole reveal; the answer locks on the track's own hits.
+/**
+ * Loop `audio` from `loopEnd` back to `loopFrom` on the beat. `timeupdate` only fires every ~250 ms,
+ * so it just arms a timer for the exact moment; the jump lands within a few ms of loopEnd.
+ * Loop points come from scripts/music analysis (whole bars apart, see PLANS.md).
+ */
+const attachPreciseLoop = (audio: HTMLAudioElement, loopFrom: number, loopEnd: number, shouldLoop: () => boolean) => {
+  let armed: number | null = null;
+  const jump = () => {
+    armed = null;
+    if (!shouldLoop() || audio.paused) return;
+    try { audio.currentTime = loopFrom + Math.max(0, audio.currentTime - loopEnd); } catch {}
+  };
+  audio.addEventListener('timeupdate', () => {
+    if (armed !== null || audio.paused) return;
+    const left = loopEnd - audio.currentTime;
+    if (left <= 0) jump();
+    else if (left < 0.6) armed = window.setTimeout(jump, (left / (audio.playbackRate || 1)) * 1000);
+  });
+  audio.addEventListener('seeking', () => {
+    if (armed !== null) window.clearTimeout(armed);
+    armed = null;
+  });
+  // Safety: a track that somehow plays past loopEnd to its end still wraps.
+  audio.addEventListener('ended', () => {
+    if (!shouldLoop()) return;
+    try { audio.currentTime = loopFrom; } catch {}
+    void audio.play().catch(() => {});
+  });
+};
+
 const RESULTS_MUSIC_SRC = '/audio/music/results-tension.mp3';
 const RESULTS_MUSIC_VOLUME = 0.35;
 const RESULTS_MUSIC_DUCK_VOLUME = 0.14; // under the narrator
+const RESULTS_MUSIC_OUTCOME_DUCK_VOLUME = 0.22; // ≈ −4 dB: the celebration groove stays alive under the quip
 const RESULTS_MUSIC_RAMP_MS = 350;
 /**
  * Landmarks in results-tension.mp3 (seconds; original track minus 80 s):
@@ -1267,6 +1407,31 @@ const RESULTS_BED_SLAMS_S = [18.75, 26.0] as const;
 const RESULTS_BED_MAX_WAIT_S = 8;
 /** Where the bed starts when results open without the time-up interstitial (debug, reconnect). */
 const RESULTS_BED_DIRECT_START_S = 3.5;
+
+/**
+ * Reveal music per round. All times are seconds in the file. `startAt` is where it begins on the
+ * time-up stamp; `cues` are the hits the reveal steps land on (see runRevealSteps). Suno tracks,
+ * originals in admin/library/music/suno/, gain-matched to results-tension (−14.9 LUFS).
+ */
+type RevealBed = { src: string; startAt: number; loopFrom?: number; loopEnd?: number; cues: readonly number[] };
+const REVEAL_BEDS: RevealBed[] = [
+  { src: RESULTS_MUSIC_SRC, startAt: 0, cues: RESULTS_BED_SLAMS_S },
+  // «The Reveal», 97.7 bpm (same tempo as the round bed). Dossiers on the bar hits 34.28 / 36.74,
+  // the lamp swings into the breath at 38.75, the stamp lands on the big hit at 39.03.
+  { src: '/audio/music/reveal-r2.mp3', startAt: 24.3, loopFrom: 46.56, loopEnd: 66.2, cues: [34.28, 36.74, 38.73, 39.03] },
+  // «Grand Reveal», 111 bpm. The kick ramp's bar downbeats 54.04 / 56.20 / 58.35 are the three
+  // tumblers; the door opens on the release at 60.50. The groove after it carries the scores.
+  { src: '/audio/music/reveal-r3.mp3', startAt: 45.41, loopFrom: 63.2, loopEnd: 97.7, cues: [54.04, 56.2, 58.35, 60.5] },
+];
+const revealBedFor = (g: GameState | null | undefined) => REVEAL_BEDS[g?.currentRound ?? 0] ?? REVEAL_BEDS[0]!;
+/** Warm the HTTP cache during the question so the reveal track starts instantly on the time-up stamp. */
+const warmedRevealBeds = new Set<string>();
+const preloadRevealBed = () => {
+  const src = revealBedFor(game.value).src;
+  if (!isHostMode.value || warmedRevealBeds.has(src) || typeof fetch === 'undefined') return;
+  warmedRevealBeds.add(src);
+  void fetch(src).then((r) => r.blob()).catch(() => warmedRevealBeds.delete(src));
+};
 const resultsHoldsMusic = ref(false);
 let resultsBed: HTMLAudioElement | null = null;
 let resultsBedRampRaf: number | null = null;
@@ -1291,18 +1456,26 @@ const rampResultsBed = (target: number, ms = RESULTS_MUSIC_RAMP_MS, onDone?: () 
   resultsBedRampRaf = requestAnimationFrame(step);
 };
 
-const resultsBedTarget = () => (voiceHost.isPlaying.value ? RESULTS_MUSIC_DUCK_VOLUME : RESULTS_MUSIC_VOLUME);
+const resultsBedTarget = () => {
+  if (!voiceHost.isPlaying.value) return RESULTS_MUSIC_VOLUME;
+  return outcomeReactionActive.value ? RESULTS_MUSIC_OUTCOME_DUCK_VOLUME : RESULTS_MUSIC_DUCK_VOLUME;
+};
 
+/** `fromS` is relative to the round's reveal track start point (REVEAL_BEDS[].startAt). */
 const startResultsBed = (fromS = 0) => {
   if (!isHostMode.value || typeof Audio === 'undefined') return;
+  const bed = revealBedFor(game.value);
   window.clearTimeout(resultsBedFadeTimer);
   if (resultsBedRampRaf !== null) cancelAnimationFrame(resultsBedRampRaf);
   resultsBedRampRaf = null;
   resultsBed?.pause();
-  const audio = new Audio(RESULTS_MUSIC_SRC);
+  const audio = new Audio(bed.src);
   audio.preload = 'auto';
   audio.volume = resultsBedTarget();
-  audio.currentTime = fromS;
+  audio.currentTime = bed.startAt + fromS;
+  if (bed.loopFrom !== undefined && bed.loopEnd !== undefined) {
+    attachPreciseLoop(audio, bed.loopFrom, bed.loopEnd, () => resultsBed === audio && resultsHoldsMusic.value);
+  }
   resultsBed = audio;
   resultsHoldsMusic.value = true;
   lobbyMusic.value?.pause();
@@ -1377,21 +1550,51 @@ let questionStageToken = 0;
 let questionEnterFallbackTimer: number | null = null;
 let questionTimerRevealTimer: number | null = null;
 
-const isRound1Question = (g: GameState | null | undefined) =>
-  !!g && (g.currentRound === 0 || g.currentRoundType === 'slider');
+// Music beds share one player (round1QuestionMusic). All are gain-matched, so the
+// ROUND1_QUESTION_MUSIC_* volumes apply to each. Past `loopEnd` (or the file's end) a bed wraps to
+// `loopFrom`, skipping its opening build.
+type RoundBed = { src: string; loopFrom: number; loopEnd?: number };
+/** Wheel → question, every round: round 1's track from 0:00 (its build is cut to the wheel). */
+const QUESTION_BED: RoundBed = { src: ROUND1_QUESTION_MUSIC_SRC, loopFrom: ROUND1_QUESTION_MUSIC_TENSION_AT_S };
+const ROUND_BEDS: RoundBed[] = [QUESTION_BED, QUESTION_BED, QUESTION_BED];
+/** Rounds 2–3 mission intros: the round's own Suno track (hits in utils/missions.ts, PLANS.md). */
+const MISSION_BEDS: Partial<Record<number, RoundBed>> = {
+  // «Secret Dossier Round», 97.6 bpm; loop = 37 bars.
+  1: { src: '/audio/music/mission-r2.mp3', loopFrom: 14.78, loopEnd: 105.74 },
+  // «Safe Dial Heist», 111.4 bpm; loop = 44 bars.
+  2: { src: '/audio/music/mission-r3.mp3', loopFrom: 18.88, loopEnd: 113.76 },
+};
+const roundBedFor = (g: GameState | null | undefined) => ROUND_BEDS[g?.currentRound ?? 0] ?? null;
 
-const ensureRound1QuestionMusic = () => {
+/** Rounds with their own music bed (all of them now; was round 1 only). */
+const hasRoundBed = (g: GameState | null | undefined) => !!g && !!roundBedFor(g);
+
+const ensureRound1QuestionMusic = (override?: RoundBed) => {
   if (typeof Audio === 'undefined') return null;
+  const bed = override ?? roundBedFor(game.value) ?? QUESTION_BED;
+  const current = round1QuestionMusic.value;
+  if (current && current.dataset.bed !== bed.src) {
+    try {
+      current.muted = true;
+      current.pause();
+    } catch {}
+    round1QuestionMusic.value = null;
+  }
   if (!round1QuestionMusic.value) {
-    const audio = new Audio(ROUND1_QUESTION_MUSIC_SRC);
+    const audio = new Audio(bed.src);
+    audio.dataset.bed = bed.src;
     audio.loop = false;
     audio.preload = 'auto';
     audio.volume = ROUND1_QUESTION_MUSIC_VOLUME;
-    audio.addEventListener('ended', () => {
-      if (!questionHoldsMusic.value) return;
-      try { audio.currentTime = ROUND1_QUESTION_MUSIC_TENSION_AT_S; } catch {}
-      void audio.play().catch(() => {});
-    });
+    if (bed.loopEnd) {
+      attachPreciseLoop(audio, bed.loopFrom, bed.loopEnd, () => questionHoldsMusic.value);
+    } else {
+      audio.addEventListener('ended', () => {
+        if (!questionHoldsMusic.value) return;
+        try { audio.currentTime = bed.loopFrom; } catch {}
+        void audio.play().catch(() => {});
+      });
+    }
     round1QuestionMusic.value = audio;
   }
   return round1QuestionMusic.value;
@@ -1401,8 +1604,8 @@ const ensureRound1QuestionMusic = () => {
  * Start the round-1 tension bed at `fromS` (restarting it if it's already playing).
  * Holds the lobby/intense tracks off while it plays.
  */
-const startTensionBed = (fromS: number) => {
-  const audio = ensureRound1QuestionMusic();
+const startTensionBed = (fromS: number, bed?: RoundBed) => {
+  const audio = ensureRound1QuestionMusic(bed);
   if (!audio) return;
   questionHoldsMusic.value = true;
   lobbyMusic.value?.pause();
@@ -1457,7 +1660,7 @@ const syncQuestionVideoVolumes = () => {
       || !isHostMode.value
       || !questionHoldsMusic.value
       || currentScene.value !== 'question'
-      || !isRound1Question(game.value);
+      || !hasRoundBed(game.value);
     r1Music.muted = shouldMuteR1;
     if (!shouldMuteR1 && r1Music.paused) {
       void r1Music.play().catch(() => {});
@@ -1506,7 +1709,8 @@ const preloadCrowNarration = (roundIndex: number) => {
 
 const runCrowNarration = (video: HTMLVideoElement, roundIndex: number) => {
   stopCrowNarration();
-  const cues = crowCuesForRound(roundIndex);
+  // Rounds 2–3 cues are timed to their own video; on the round-1 fallback video they'd be off-beat.
+  const cues = roundIndex === 0 || crowRoundUsesOwnVideo(roundIndex) ? crowCuesForRound(roundIndex) : [];
   if (!cues.length || !isHostMode.value) return;
   const token = crowCueToken;
   const live = () => token === crowCueToken;
@@ -1647,7 +1851,7 @@ const activateHostQuestionLoop = async (
 const startHostQuestionStage = async (
   opts: { forceSkipIntro?: boolean; immediateTimer?: boolean; silent?: boolean } = {},
 ) => {
-  const r1 = isRound1Question(game.value);
+  const r1 = hasRoundBed(game.value);
   // Round 1: the tension bed started with the topic wheel — keep it running, don't restart.
   stopHostQuestionVideos(false, r1 && isTensionBedPlaying());
   const token = questionStageToken;
@@ -1658,12 +1862,13 @@ const startHostQuestionStage = async (
   // Pause lobby/intense tracks while the question stage owns the music.
   questionHoldsMusic.value = true;
   preloadTypewriterKeys();
+  preloadRevealBed();
   lobbyMusic.value?.pause();
   intenseMusic.value?.pause();
 
   // No wheel before this question (reconnect, skipped intro): join the bed at its tense part.
-  if (r1 && !isTensionBedPlaying()) {
-    startTensionBed(ROUND1_QUESTION_MUSIC_TENSION_AT_S);
+  if (r1 && (!isTensionBedPlaying() || round1QuestionMusic.value?.dataset.bed !== roundBedFor(game.value)?.src)) {
+    startTensionBed(roundBedFor(game.value)?.loopFrom ?? ROUND1_QUESTION_MUSIC_TENSION_AT_S);
   }
 
   const qIndex = game.value?.currentQuestionInRound ?? 0;
@@ -1696,9 +1901,13 @@ const startHostQuestionStage = async (
     return;
   }
 
+  // Per-round cutscenes differ in length: trust the file's own duration once it is known.
+  const enterMs = Number.isFinite(enterEl.duration) && enterEl.duration > 0
+    ? Math.max(QUESTION_ENTER_FALLBACK_MS, enterEl.duration * 1000 + 3000)
+    : QUESTION_ENTER_FALLBACK_MS;
   questionEnterFallbackTimer = window.setTimeout(() => {
     void activateHostQuestionLoop(token, opts);
-  }, QUESTION_ENTER_FALLBACK_MS);
+  }, enterMs);
 
   try {
     enterEl.currentTime = 0;
@@ -1730,6 +1939,13 @@ watch(
     }
   },
 );
+
+// Outside the question videos (mission intro, topic wheel) the round bed still ducks under the narrator.
+watch(() => voiceHost.isPlaying.value, () => {
+  const bed = round1QuestionMusic.value;
+  if (!bed || bed.paused || hostQuestionClip.value !== 'off' || !questionHoldsMusic.value) return;
+  rampRound1QuestionMusic(bed, round1QuestionMusicTarget(false));
+});
 
 watch([() => voiceHost.isPlaying.value, () => isMuted.value], () => {
   if (!resultsBed || !resultsHoldsMusic.value) return;
@@ -2336,6 +2552,75 @@ function beginNextQuestionTransition(onSwap: () => void) {
   });
 }
 
+/**
+ * Results → round leaderboard (host): no hard cut. «Раунд N ЗАВЕРШЁН» is stamped onto the last
+ * results, the room gets a beat to read it, then the screen falls away onto the scoreboard's own
+ * studio-blue backdrop and the board builds on top; the reveal music crossfades out under it.
+ * Server updates arriving meanwhile (timer ticks) only replace the state applied on landing.
+ */
+const ROUND_END_STAMP_HOLD_MS = 1500;
+const roundEndLabel = ref<string | null>(null);
+/** Studio-blue layer under the falling results (instead of black); outlives the swap so the board fades in over blue. */
+const boardUnderlay = ref(false);
+let roundEndPrev: GameState | null = null;
+let roundEndLatest: GameState | null = null;
+let roundEndTimer: number | null = null;
+let boardUnderlayTimer: number | null = null;
+
+function resetRoundEndTransition() {
+  if (roundEndTimer !== null) window.clearTimeout(roundEndTimer);
+  if (boardUnderlayTimer !== null) window.clearTimeout(boardUnderlayTimer);
+  roundEndTimer = null;
+  boardUnderlayTimer = null;
+  roundEndPrev = null;
+  roundEndLatest = null;
+  roundEndLabel.value = null;
+  boardUnderlay.value = false;
+}
+
+const roundEndTransitionActive = () => roundEndPrev !== null;
+
+function beginRoundEndTransition(prev: GameState | null, updated: GameState) {
+  roundEndLatest = updated;
+  if (roundEndPrev) return;
+  const applyLatest = (from: GameState | null) => {
+    const latest = roundEndLatest;
+    roundEndLatest = null;
+    if (!latest || previewActive.value) return;
+    game.value = latest;
+    timer.value = latest.timer;
+    flow.applyServerPhase(from, latest, canEnterQuestion);
+  };
+  if (!document.querySelector('.results-screen-tilt') || resultsTearTween) {
+    applyLatest(prev);
+    return;
+  }
+  roundEndPrev = prev;
+  clearTvOffTimers();
+  roundEndLabel.value = `Раунд ${(prev?.currentRound ?? 0) + 1}`;
+  if (!isMuted.value) playSfxSample('stamp_thud', 0.55);
+  roundEndTimer = window.setTimeout(() => {
+    roundEndTimer = null;
+    boardUnderlay.value = true;
+    playResultsScreenFall(() => {
+      const from = roundEndPrev;
+      roundEndPrev = null;
+      try {
+        applyLatest(from);
+      } catch (err) {
+        console.error('[round-end] failed to enter the leaderboard', err);
+      }
+      roundEndLabel.value = null;
+      if (currentScene.value === 'results') resultsScreenFalling.value = false;
+      // Keep the blue under the board while its own entrance fades in.
+      boardUnderlayTimer = window.setTimeout(() => {
+        boardUnderlayTimer = null;
+        boardUnderlay.value = false;
+      }, 1200);
+    });
+  }, ROUND_END_STAMP_HOLD_MS);
+}
+
 let playerJoinAudio: HTMLAudioElement | null = null;
 
 function playPlayerJoinSting() {
@@ -2622,36 +2907,97 @@ const startResultsScene = async () => {
     return;
   }
 
-  playSfx('suspense_buildup.mp3', 0.7);
+  const revealCues = revealBedFor(game.value).cues;
+  // A track that's still buffering gets a moment to start, so the steps can lock to it.
+  if (resultsBed && resultsHoldsMusic.value && !isMuted.value) {
+    const readyBy = performance.now() + 3000;
+    while (resultsBedTime() === null && resultsBed && !resultsBed.paused && performance.now() < readyBy && live()) {
+      await pause(50);
+    }
+    if (!live()) return;
+  }
+  const musical = resultsBedTime() !== null && revealCues.length >= 4;
+  // The round's reveal track carries the suspense itself; the stock riser would fight it.
+  if (!musical) playSfx('suspense_buildup.mp3', 0.7);
 
   if (isHostMode.value) {
     void voiceHost.playRevealSuspense();
   }
 
-  // After 1.5s suspense, staged reveals for the other round types.
-  setTimeout(() => {
-    if (!live()) return;
-    playSfx('percentage_reveal.mp3', 0.9);
+  const hostSfx = (key: SfxSampleKey, volume: number) => {
+    if (isHostMode.value && !isMuted.value) playSfxSample(key, volume);
+  };
 
-    const at = (ms: number, fn: () => void) => window.setTimeout(() => { if (live()) fn(); }, ms);
-
-    if (roundType === 'higher_lower') {
-      // Higher/Lower: staged dramatic reveal
-      at(1000, () => { hlRevealPhase.value = 'showA'; });
-      at(2200, () => { hlRevealPhase.value = 'showB'; });
-      at(3400, () => { hlRevealPhase.value = 'winner'; });
-      // Linger on winning card before moving to player scores
-      at(7800, toPlayers);
-      
-    } else if (roundType === 'ordering') {
-      // Ordering: reveal each item one by one
-      at(1000, () => { orderRevealIndex.value = 0; });
-      at(2200, () => { orderRevealIndex.value = 2; });
-      at(3400, () => { orderRevealIndex.value = 3; });
-      // Linger on correct ranking before showing player scores
-      at(7800, toPlayers);
+  /**
+   * Each step lands on its hit in the reveal track (file seconds) when the track is running and the
+   * hit is ahead; if the narrator ran long and the hit has passed, steps keep a minimum spacing; with
+   * no music (muted, player screen) they fall back to fixed delays.
+   */
+  type RevealStep = { at: number | undefined; fallbackMs: number; run: () => void };
+  const runRevealSteps = async (steps: RevealStep[]) => {
+    let prev = performance.now();
+    for (const step of steps) {
+      const bedT = resultsBedTime();
+      if (bedT !== null && step.at !== undefined && step.at > bedT && step.at - bedT <= RESULTS_BED_MAX_WAIT_S + 4) {
+        await waitForResultsBed(step.at, live);
+      } else {
+        const gap = bedT !== null ? Math.min(step.fallbackMs, 700) : step.fallbackMs;
+        await pause(gap - (performance.now() - prev));
+      }
+      if (!live()) return;
+      prev = performance.now();
+      step.run();
     }
-  }, 1500);
+  };
+
+  /**
+   * After the climax hit: the music gets its moment, then the narrator reacts to how the room did,
+   * then the score list. No line (muted, slot not generated, player screen) → the plain hold.
+   */
+  const holdThenReact = async (holdMs: number) => {
+    const slot = isHostMode.value && !isMuted.value ? outcomeReactionSlot(game.value) : null;
+    const key = `${game.value?.currentRound}:${game.value?.currentQuestionInRound}`;
+    await pause(slot ? OUTCOME_BREATH_MS : holdMs);
+    if (!live() || !slot) return;
+    await awaitVoiceIdle(live);
+    if (!live()) return;
+    outcomeReactionActive.value = true;
+    const started = performance.now();
+    const result = await voiceHost.playSlot(slot).catch(() => null);
+    outcomeReactionActive.value = false;
+    if (!live()) return;
+    if (result?.durationMs) {
+      outcomeReactedKey = key;
+      await pause(OUTCOME_TAIL_MS);
+    } else {
+      await pause(holdMs - OUTCOME_BREATH_MS - (performance.now() - started));
+    }
+  };
+
+  if (roundType === 'higher_lower') {
+    // «Двойной агент»: dossiers land on two bar hits, the lamp sweeps, swings into the music's breath,
+    // and the stamp comes down on the big hit.
+    await runRevealSteps([
+      { at: revealCues[0], fallbackMs: 2500, run: () => { hlRevealPhase.value = 'showA'; hostSfx('dossier_slide', 0.3); } },
+      { at: revealCues[1], fallbackMs: 1200, run: () => { hlRevealPhase.value = 'showB'; hostSfx('dossier_slide', 0.3); hostSfx('lamp_click', 0.3); } },
+      { at: revealCues[2], fallbackMs: 2350, run: () => { hlRevealPhase.value = 'winner'; } },
+      { at: revealCues[3], fallbackMs: 250, run: () => hostSfx('stamp_thud', 0.5) },
+    ]);
+    if (!live()) return;
+    await holdThenReact(4000);
+    if (live()) toPlayers();
+  } else if (roundType === 'ordering') {
+    // «Шифр сейфа»: each position clicks in on a downbeat of the kick ramp, the door opens on the release.
+    await runRevealSteps([
+      { at: revealCues[0], fallbackMs: 2500, run: () => { orderRevealIndex.value = 0; hostSfx('tumbler_lock', 0.35); } },
+      { at: revealCues[1], fallbackMs: 1300, run: () => { orderRevealIndex.value = 1; hostSfx('tumbler_lock', 0.35); } },
+      { at: revealCues[2], fallbackMs: 1300, run: () => { orderRevealIndex.value = 2; hostSfx('tumbler_lock', 0.38); } },
+      { at: revealCues[3], fallbackMs: 1100, run: () => { orderRevealIndex.value = 3; hostSfx('vault_open', 0.45); } },
+    ]);
+    if (!live()) return;
+    await holdThenReact(4100);
+    if (live()) toPlayers();
+  }
 };
 
 // Watch game state to switch music
@@ -2811,6 +3157,7 @@ const stopHostStagePlayback = () => {
   resultsTearTween?.kill();
   resultsTearTween = null;
   resultsScreenFalling.value = false;
+  resetRoundEndTransition();
 };
 
 // ============ DEMO MATCH (real server game with bots, ◀ ▶ between stages) ============
@@ -3027,7 +3374,7 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
     radialArcPercent.value = revealedPercentage.value;
     isPercentageSlammed.value = true;
     hlRevealPhase.value = 'winner';
-    orderRevealIndex.value = 2;
+    orderRevealIndex.value = 3;
     showPointsFor.value = [];
     showFinalScoreFor.value = mock.players.map(p => p.id);
     if (resultsListScrollEl.value) {
@@ -3098,6 +3445,8 @@ const applyDebugScene = (scene: DebugScene, opts?: ApplySceneOptions) => {
       currentScene.value = 'round_intro';
       timer.value = mock.timer;
       startRoundSlideCycle();
+      // Static preview of a mission: show the built scene (the scene watcher resets it to dark first).
+      if (!play) void nextTick(() => { missionStage.value = 'title'; });
       if (play) void flow.playSequence('nextRound', canEnterQuestion);
       break;
     case 'question_intro':
@@ -3382,11 +3731,15 @@ watch(currentScene, (newScene) => {
     resultsScreenFalling.value = false;
   }
   if (newScene === 'round_intro') {
-    if (!hostRoundOnReel.value) {
+    missionBeat.value = null;
+    missionStage.value = 'dark';
+    if (currentMission.value && !hostRoundOnReel.value) {
+      // Missions run their own sound (lamp/vault SFX, round bed) from playMissionIntro.
+    } else if (!hostRoundOnReel.value) {
       duckMusic(4000);
       playSfx('game_start.mp3', 0.85);
     }
-    if (!debugHoldSlide) {
+    if (!debugHoldSlide && !(currentMission.value && !hostRoundOnReel.value)) {
       startRoundSlideCycle();
     }
   } else {
@@ -3418,6 +3771,7 @@ const questionsAnsweredSoFar = computed(() => {
 });
 
 onMounted(() => {
+  probeCrowVideos();
   void loadAvatarManifest().then(() => ensureKitSelection()).catch(() => {});
 
   bindDebugRuntime({
@@ -3530,7 +3884,7 @@ onMounted(() => {
     } else if (gameData.status === 'ROUND_RESULTS') {
       resultsRevealReady.value = true;
       hlRevealPhase.value = 'winner';
-      orderRevealIndex.value = 2;
+      orderRevealIndex.value = 3;
     } else if (gameData.status === 'ROUND_INTRO' && isHostMode.value) {
       // A refresh in the first moments of the rules replays them. Later, the phones
       // have already been waiting, so open the question instead of the whole reel.
@@ -3674,6 +4028,16 @@ onMounted(() => {
     if (playerNextQuestionTimer !== null) {
       window.clearTimeout(playerNextQuestionTimer);
       playerNextQuestionTimer = null;
+    }
+
+    // Round over (host): stamp + fall onto the scoreboard instead of a cut. While it plays,
+    // newer updates (leaderboard timer ticks) just replace the state applied on landing.
+    if (
+      isHostMode.value
+      && (roundEndTransitionActive() || (prev?.status === 'ROUND_RESULTS' && updatedGame.status === 'ROUND_LEADERBOARD'))
+    ) {
+      beginRoundEndTransition(prev, updatedGame);
+      return;
     }
 
     const questionTimedOut =
@@ -3821,7 +4185,8 @@ watch(currentScene, (next, prev) => {
 
 // The reveal's music lives exactly as long as the results screen (it fades out as the screen falls away).
 watch(currentScene, (next, prev) => {
-  if (prev === 'results' && next !== 'results' && resultsHoldsMusic.value) stopResultsBed(900, true);
+  // Into the round's scoreboard: a slower crossfade, so the round ends on its music rather than a cut.
+  if (prev === 'results' && next !== 'results' && resultsHoldsMusic.value) stopResultsBed(next === 'round_leaderboard' ? 2200 : 900, true);
 });
 
 watch(currentScene, (next, prev) => {
@@ -4109,15 +4474,19 @@ const revealPointsWave = async (live: () => boolean = () => true) => {
 
   if (!isHostMode.value) return;
 
+  // Rounds 2–3 already voiced the outcome right after the reveal; don't talk twice.
+  const alreadyReacted = outcomeReactedKey === questionKey;
   const reaction = pickReactionType();
-  if (reaction === 'miss') synthError(0.22);
-  else synthChime(0.28);
+  if (!alreadyReacted) {
+    if (reaction === 'miss') synthError(0.22);
+    else synthChime(0.28);
+  }
 
   // Celebrate for at least MIN_CELEBRATION_MS, but never move on while the narrator is still talking.
   const celebrationStart = Date.now();
   await awaitVoiceIdle(live);
   if (!live()) return;
-  await voiceHost.playReaction(reaction);
+  if (!alreadyReacted) await voiceHost.playReaction(reaction);
   if (!live()) return;
   const remaining = MIN_CELEBRATION_MS - (Date.now() - celebrationStart);
   if (remaining > 0) await new Promise((r) => window.setTimeout(r, remaining));
@@ -4435,7 +4804,11 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
   >
     <Teleport to="body">
       <!-- Black under-layer revealed while the results screen falls away (results → next question) -->
-      <div v-if="resultsScreenFalling" class="results-tear-black" aria-hidden="true" />
+      <div v-if="boardUnderlay" class="results-tear-black is-board board-studio-bg" aria-hidden="true">
+        <div class="board-studio-rays" />
+        <div class="board-studio-dots" />
+      </div>
+      <div v-else-if="resultsScreenFalling" class="results-tear-black" aria-hidden="true" />
       <div v-if="!isHostMode && playerGoFlash" class="player-go-flash" aria-hidden="true">
         <span>ПОЕХАЛИ!</span>
       </div>
@@ -4606,7 +4979,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
       <video
         v-if="shouldPreloadQuestionVideos"
         ref="hostQuestionEnterVideo"
-        :src="QUESTION_ENTER_VIDEO_SRC"
+        :src="questionEnterSrc"
         class="question-bg-video absolute inset-0 z-[2] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
         :class="isHostQuestionBg && hostQuestionClip === 'enter' ? 'opacity-100' : 'opacity-0'"
         :muted="isMuted || hostQuestionClip !== 'enter'"
@@ -4846,10 +5219,27 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           </div>
         </Transition>
 
-        <!-- VIEW: ROUND INTRO (Host Only) -->
+        <!-- VIEW: ROUND INTRO (Host Only). Missions (rounds 2–3) iris in over the scoreboard and
+             iris out onto the topic wheel lighting up underneath. -->
+        <!-- Teleported: inside this page's z-10 layer the topic wheel (z-40, root) would cover the iris-out. -->
+        <Teleport to="body">
+        <Transition name="mi-iris">
+          <HostMissionIntro
+            v-if="currentScene === 'round_intro' && isHostMode && !hostRoundOnReel && currentMission"
+            :key="`mission-${game?.currentRound}`"
+            :mission="currentMission"
+            :theme="currentRoundTheme"
+            :round-name="currentRoundInfo.name"
+            :facts="currentRoundFactsList"
+            :stage="missionStage"
+            :beat="missionBeat"
+            :muted="isMuted"
+          />
+        </Transition>
+        </Teleport>
         <Transition name="fade">
           <HostRoundIntro
-            v-if="currentScene === 'round_intro' && isHostMode && !hostRoundOnReel"
+            v-if="currentScene === 'round_intro' && isHostMode && !hostRoundOnReel && !currentMission"
             :room-code="game?.roomCode"
             :theme="currentRoundTheme"
             :round-name="currentRoundInfo.name"
@@ -4966,6 +5356,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
           :topic="resultsTopic"
           :reveal-ready="resultsRevealReady"
           :falling="resultsScreenFalling"
+          :round-end-label="roundEndLabel"
           :bg-glitch-on="bgGlitchOn"
           :revealed-percentage="revealedPercentage"
           :percent-target="percentTarget"
@@ -5122,6 +5513,40 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
 </template>
 
 <style>
+/* Studio blue shared by the results screen and the scoreboard (one show, one set): the round's
+   last results fall away onto exactly this, and the scoreboard builds on top of it. */
+.board-studio-bg {
+  background: radial-gradient(circle at 50% 56%, #2a5bc4 0%, #17408f 30%, #0f2c66 58%, #0a1f4a 100%);
+}
+.board-studio-rays {
+  position: absolute;
+  left: 50%;
+  top: 56%;
+  width: 240vmax;
+  height: 240vmax;
+  translate: -50% -50%;
+  background: repeating-conic-gradient(from 0deg, rgba(255, 255, 255, 0.07) 0deg 6deg, transparent 6deg 15deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 42%);
+  mask-image: radial-gradient(circle, #000 0%, transparent 42%);
+  animation: board-studio-spin 120s linear infinite;
+  pointer-events: none;
+}
+.board-studio-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 2.5px, transparent 3px);
+  background-size: 30px 30px;
+  -webkit-mask-image: linear-gradient(225deg, #000 0%, transparent 45%);
+  mask-image: linear-gradient(225deg, #000 0%, transparent 45%);
+  pointer-events: none;
+}
+@keyframes board-studio-spin {
+  to { rotate: 360deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-studio-rays { animation: none; }
+}
+
 /* Lobby → intro wipe: two chevrons (lobby blue, then the intro's navy) sweep right → left.
    The point sits offscreen at rest, so the final frame is solid navy under the reel. */
 .lobby-wipe {

@@ -1,0 +1,11 @@
+{
+  "_about": "ElevenLabs Music prompts. Key = output file public/audio/music/<key>.mp3 (raw original in admin/library/music/raw/). seconds = track length. Loudness is normalised to -14 LUFS so the round-1 bed volumes in app/pages/index.vue apply unchanged.",
+  "mission-r2": {
+    "seconds": 150,
+    "prompt": "Instrumental cartoon spy-noir underscore for a TV quiz game show round about secret dossiers. Brushed jazz drums, walking upright bass, muted trumpet stabs, vibraphone, finger snaps, sly and mischievous, medium tempo around 100 BPM. Opens with a short 8-second build (bass alone, then drums), then a steady, consistent groove that stays at the same energy so it can sit under a narrator and loop. Playful suspense, not scary. No vocals, no big ending, no fade-out."
+  },
+  "mission-r3": {
+    "seconds": 150,
+    "prompt": "Instrumental heist thriller underscore for the final round of a TV quiz game show: cracking a vault code. Pulsing staccato strings, ticking clock percussion, low synth bass, taut hi-hats, occasional metallic hits, confident and exciting, around 120 BPM. Opens with an 8-second build of ticking and strings, then a steady driving groove that keeps the same energy so it can sit under a narrator and loop. Tense but fun, like a family-friendly heist movie. No vocals, no big ending, no fade-out."
+  }
+}

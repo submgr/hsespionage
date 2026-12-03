@@ -1,0 +1,179 @@
+{
+  "_comment": "Ведущая реагирует на исход раскрытия в раундах 2–3 (после удара штампа / открытия сейфа). Выбор слота — app/utils/revealReactions.ts. Коротко, 3–5 с. Ударение: «Воро́на». Без [whispers]. Подкалываем игроков в зале, не студентов из данных. node scripts/voice/generate.mjs --file scripts/voice/lines-reactions-r23.json",
+  "r2_react_all": [
+    {
+      "text": "[excited] Агент раскрыт — и раскрыли его все! [pause] [chuckles] Бедняга даже пальто снять не успел.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[impressed] Единогласно! [pause] [playfully] Шпиону сегодня явно не повезло с публикой.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r2_react_most": [
+    {
+      "text": "[pleased] Большинство его вычислило! [pause] [mischievously] Остальные, кажется, сами работают под прикрытием.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[playfully] Почти весь зал его раскусил. [pause] [chuckles] Почти.",
+      "pauses": [
+        0.6
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r2_react_split": [
+    {
+      "text": "[intrigued] Зал раскололся пополам! [pause] [conspiratorially] Похоже, шпион успел поработать и среди вас.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[mischievously] Половина за одно досье, половина за другое. [pause] [playfully] Вот это работа под прикрытием!",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r2_react_few": [
+    {
+      "text": "[surprised] Раскусили его немногие! [pause] [playfully] Остальные, признавайтесь: он вам просто понравился?",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[deadpan] Хорош агент. [pause] [chuckles] Почти весь зал обвёл вокруг пальца.",
+      "pauses": [
+        0.55
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r2_react_one": [
+    {
+      "text": "[dramatically] Один-единственный агент его раскусил! [pause] [warmly] Вот кто спас честь отдела.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[gasps] Всего один! [pause] [excited] Одна верная догадка на весь зал — и прямо в цель.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r2_react_none": [
+    {
+      "text": "[mock-serious] Ушёл! [pause] Двойной агент обвёл вокруг пальца весь зал. [laughs]",
+      "pauses": [
+        0.55
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[sighs theatrically] Никто… [pause] [mischievously] А шпион уже пьёт кофе и смеётся над нами.",
+      "pauses": [
+        0.6
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r3_react_all": [
+    {
+      "text": "[shouting, excited] Сейф взломали все! [pause] [laughs] Воро́на срочно меняет код.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[impressed] Весь зал знает код?! [pause] [conspiratorially] Похоже, у нас утечка.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r3_react_some": [
+    {
+      "text": "[excited] Есть взлом! [pause] [playfully] Взломщикам — поклон, остальным — почти повезло.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[impressed] Сейф открыт! [pause] [mischievously] Остальные, кажется, крутили диск наугад.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r3_react_one": [
+    {
+      "text": "[dramatically] Только один агент взломал сейф полностью! [pause] [warmly] Легенда архива.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[gasps] Один! Один-единственный! [pause] [excited] А остальные пока стоят у двери.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r3_react_close": [
+    {
+      "text": "[playfully] Ох, почти! [pause] Замок щёлкал, но дверь так и не открылась.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[sighs theatrically] Целиком не взломал никто… [pause] [encouraging] но пара щелчков у вас точно была.",
+      "pauses": [
+        0.55
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "r3_react_none": [
+    {
+      "text": "[deadpan] Ни одного щелчка. [pause] [chuckles] Сейф даже не заметил, что его пытались открыть.",
+      "pauses": [
+        0.55
+      ],
+      "tempo": 1.05
+    },
+    {
+      "text": "[laughs] Сейф устоял! [pause] [mock-serious] Воро́на довольна: её тайны в безопасности.",
+      "pauses": [
+        0.5
+      ],
+      "tempo": 1.05
+    }
+  ]
+}

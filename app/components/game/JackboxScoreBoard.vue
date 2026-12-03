@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import type { Player } from '~/server/utils/gameState';
 import PlayerGameAvatar from '~/components/player/GameAvatar.vue';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import { useVoiceHost } from '~/composables/useVoiceHost';
+import { playSfxSample, synthWhoosh } from '~/utils/soundSynthesizer';
 
 const props = withDefaults(defineProps<{
   players: Player[];
@@ -97,7 +98,108 @@ const showAllDrawer = ref(false);
 
 const winnerWaitingForVoice = ref(false);
 
+// ── Payoff: Ворона gives her pink glasses to the winner ─────────────────────
+// Optional cutscene (Ворона holds the glasses out to the camera, ending with them centred in frame);
+// the coded glasses take off from that spot. Without the file the glasses just float in and fly.
+const CROW_GLASSES_VIDEO = '/video/crow-glasses.webm';
+/** Glasses box inside a 512² avatar (measured from avatars/glasses/sunglasses.png). */
+const GLASSES_ON_AVATAR = { cx: 0.496, cy: 0.479, w: 0.75 };
+const WINNER_AVATAR_SIZE = 250;
+/** Fallback (no video): where in the line the glasses take off — on «…новый любимый агент!». */
+const GIFT_FLY_AT_MS = 5200;
+const GIFT_FLY_MS = 760;
+
+type GiftPhase = 'off' | 'video' | 'hover' | 'fly' | 'landed';
+const giftPhase = ref<GiftPhase>('off');
+/** Once given, the winner keeps the glasses on the final podium too. */
+const giftGiven = ref(false);
+const glassesVideoReady = ref(false);
+const glassesVideo = ref<HTMLVideoElement | null>(null);
+const winnerAvatarEl = ref<HTMLElement | null>(null);
+const flyStyle = ref<Record<string, string>>({});
+
+/** Winner's own glasses come off once Ворона's are on. */
+const winnerAvatarForGift = computed(() => {
+  const avatar = ranked.value[0]?.avatar ?? '';
+  if (!giftGiven.value) return avatar;
+  const parts = avatar.split('|');
+  if (parts.length === 6) parts[4] = 'none';
+  else if (parts.length === 5) parts[3] = 'none';
+  return parts.join('|');
+});
+
+const giftSfx = (key: 'glasses_ting' | 'whoosh', volume: number) => {
+  if (props.muted || !props.isHost) return;
+  playSfxSample(key, volume, key === 'whoosh' ? () => synthWhoosh(0.2) : undefined);
+};
+
+const glassesTargetRect = () => {
+  const el = winnerAvatarEl.value;
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const w = r.width * GLASSES_ON_AVATAR.w;
+  return { x: r.left + r.width * GLASSES_ON_AVATAR.cx, y: r.top + r.height * GLASSES_ON_AVATAR.cy, w };
+};
+
+const playGlassesGift = async (isLive: () => boolean) => {
+  if (!isLive()) return;
+  const line = voiceHost.playSlot('ending_glasses');
+  const started = performance.now();
+
+  // Start pose: big and centred (where the video leaves them), or small, hovering above the winner.
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const fromVideo = glassesVideoReady.value;
+  flyStyle.value = fromVideo
+    ? { left: `${vw / 2}px`, top: `${vh * 0.46}px`, width: `${Math.min(vw * 0.42, 620)}px`, transform: 'translate(-50%, -50%) rotate(0deg)' }
+    : { left: `${vw / 2}px`, top: `${vh * 0.14}px`, width: '150px', transform: 'translate(-50%, -50%) rotate(-8deg)' };
+
+  if (fromVideo) {
+    giftPhase.value = 'video';
+    await nextTick();
+    const video = glassesVideo.value;
+    if (video) {
+      video.currentTime = 0;
+      video.muted = props.muted;
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        video.addEventListener('ended', done, { once: true });
+        video.addEventListener('error', done, { once: true });
+        window.setTimeout(done, 16000);
+        void video.play().catch(done);
+      });
+    }
+  } else {
+    giftPhase.value = 'hover';
+    await wait(Math.max(0, GIFT_FLY_AT_MS - (performance.now() - started)));
+  }
+  if (!isLive()) return;
+
+  // Fly onto the winner's eyes.
+  giftPhase.value = 'fly';
+  await nextTick();
+  const target = glassesTargetRect();
+  giftSfx('whoosh', 0.35);
+  if (target) {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    flyStyle.value = { left: `${target.x}px`, top: `${target.y}px`, width: `${target.w}px`, transform: 'translate(-50%, -50%) rotate(360deg)' };
+  }
+  await wait(GIFT_FLY_MS);
+  if (!isLive()) return;
+  giftPhase.value = 'landed';
+  giftGiven.value = true;
+  giftSfx('glasses_ting', 0.7);
+
+  await line.catch(() => {});
+  if (!isLive()) return;
+  await wait(2600);
+};
+
+let giftGen = 0;
+
 const startWinnerSequence = () => {
+  giftGen += 1;
+  giftPhase.value = 'off';
   if (!props.isFinal || !ranked.value[0]) {
     showWinnerReveal.value = false;
     return;
@@ -117,8 +219,12 @@ const startWinnerSequence = () => {
       revealTimer = null;
       // Some winner takes run ~12s: hold the spotlight until the narrator has finished.
       winnerWaitingForVoice.value = true;
-      void shout.then(() => {
-        if (!mounted || !showWinnerReveal.value) return;
+      const gen = ++giftGen;
+      const live = () => mounted && showWinnerReveal.value && gen === giftGen;
+      void shout.then(async () => {
+        if (!live()) return;
+        await playGlassesGift(live);
+        if (!live()) return;
         goToScoreboard();
       });
     }
@@ -132,6 +238,8 @@ const goToScoreboard = () => {
   }
   winnerWaitingForVoice.value = false;
   if (!showWinnerReveal.value) return;
+  giftGen += 1;
+  glassesVideo.value?.pause();
   showWinnerReveal.value = false;
   void voiceHost.playWinnerToScoreboard();
 };
@@ -193,6 +301,11 @@ const runRoundTimeline = async () => {
 onMounted(() => {
   mounted = true;
   if (props.isFinal) {
+    void fetch(CROW_GLASSES_VIDEO, { method: 'HEAD' })
+      .then((res) => {
+        glassesVideoReady.value = res.ok && (res.headers.get('content-type') ?? '').startsWith('video/');
+      })
+      .catch(() => {});
     startWinnerSequence();
   } else {
     void runRoundTimeline();
@@ -222,10 +335,23 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="jackbox-board-root">
+  <div class="jackbox-board-root board-studio-bg">
+    <!-- Ворона's glasses (shared by the gift and the podium) -->
+    <svg width="0" height="0" class="absolute" aria-hidden="true">
+      <defs>
+        <symbol id="crow-glasses-shape" viewBox="0 0 220 80">
+          <path d="M8 22 Q4 10 18 8 L92 12 Q104 14 102 30 Q98 62 66 66 Q30 68 16 50 Q8 38 8 22 Z" fill="rgba(255, 190, 220, 0.45)" stroke="#ff3b8d" stroke-width="9" stroke-linejoin="round" />
+          <path d="M212 22 Q216 10 202 8 L128 12 Q116 14 118 30 Q122 62 154 66 Q190 68 204 50 Q212 38 212 22 Z" fill="rgba(255, 190, 220, 0.45)" stroke="#ff3b8d" stroke-width="9" stroke-linejoin="round" />
+          <path d="M100 24 Q110 14 120 24" fill="none" stroke="#ff3b8d" stroke-width="8" stroke-linecap="round" />
+          <path d="M30 22 L52 20" stroke="#fff" stroke-width="6" stroke-linecap="round" opacity="0.9" />
+          <path d="M140 22 L162 20" stroke="#fff" stroke-width="6" stroke-linecap="round" opacity="0.9" />
+        </symbol>
+      </defs>
+    </svg>
     
     <!-- SUNBURST WATERMARK BACKGROUND (Classic Jackbox Style Edge-to-Edge) -->
-    <div class="jackbox-bg-rays" aria-hidden="true"></div>
+    <div class="board-studio-rays" aria-hidden="true"></div>
+    <div class="board-studio-dots" aria-hidden="true"></div>
     <div class="jackbox-vignette" aria-hidden="true"></div>
 
     <!-- ============================================================= -->
@@ -255,13 +381,25 @@ onUnmounted(() => {
         <!-- Giant Character in action (Unboxed, natural silhouette) -->
         <div class="winner-hero-mount">
           <div class="winner-avatar-glow">
-            <PlayerGameAvatar
-              :avatar="ranked[0].avatar"
-              :alt="ranked[0].name"
-              :size="250"
-            />
+            <div ref="winnerAvatarEl" class="winner-avatar-box">
+              <PlayerGameAvatar
+                :avatar="winnerAvatarForGift"
+                :alt="ranked[0].name"
+                :size="WINNER_AVATAR_SIZE"
+              />
+              <!-- Ворона's glasses, once they've landed (sway with the avatar) -->
+              <svg
+                v-if="giftPhase === 'landed'"
+                class="crow-glasses is-worn"
+                :style="{ left: `${GLASSES_ON_AVATAR.cx * 100}%`, top: `${GLASSES_ON_AVATAR.cy * 100}%`, width: `${GLASSES_ON_AVATAR.w * 100}%` }"
+                viewBox="0 0 220 80"
+                aria-hidden="true"
+              ><use href="#crow-glasses-shape" /></svg>
+              <span v-if="giftPhase === 'landed'" class="crow-glasses-sparkle" aria-hidden="true">✦</span>
+            </div>
             <span class="winner-crown">👑</span>
           </div>
+          <div v-if="giftPhase === 'landed'" class="crow-glasses-chip">🕶 ОЧКИ ВОРОНЫ</div>
         </div>
 
         <!-- Bold Comic Winner Name -->
@@ -275,8 +413,28 @@ onUnmounted(() => {
           <span class="winner-score-num">{{ ranked[0].score }}</span>
         </div>
 
+        <!-- The gift: optional cutscene, then the glasses flying onto the winner -->
+        <Transition name="fade">
+          <video
+            v-if="glassesVideoReady && giftPhase === 'video'"
+            ref="glassesVideo"
+            class="crow-glasses-video"
+            :src="CROW_GLASSES_VIDEO"
+            playsinline
+            preload="auto"
+          />
+        </Transition>
+        <svg
+          v-if="giftPhase === 'hover' || giftPhase === 'fly'"
+          class="crow-glasses is-flying"
+          :class="`is-${giftPhase}`"
+          :style="flyStyle"
+          viewBox="0 0 220 80"
+          aria-hidden="true"
+        ><use href="#crow-glasses-shape" /></svg>
+
         <!-- Auto-progress indicator (Click anywhere to skip, NO intrusive buttons!) -->
-        <div class="winner-auto-bar">
+        <div v-show="giftPhase === 'off'" class="winner-auto-bar">
           <div class="winner-bar-text">
             <span v-if="revealSecondsLeft > 0">Общий счёт через {{ revealSecondsLeft }}с</span>
             <span v-else>🎙 Секунду...</span>
@@ -326,11 +484,20 @@ onUnmounted(() => {
                 :style="{ transform: `rotate(${row1Tilts[0]}deg)` }"
               >
                 <div class="avatar-halo is-first">
-                  <PlayerGameAvatar
-                    :avatar="row1Players[0].avatar"
-                    :alt="row1Players[0].name"
-                    :size="145"
-                  />
+                  <div class="winner-avatar-box">
+                    <PlayerGameAvatar
+                      :avatar="isFinal && giftGiven ? winnerAvatarForGift : row1Players[0].avatar"
+                      :alt="row1Players[0].name"
+                      :size="145"
+                    />
+                    <svg
+                      v-if="isFinal && giftGiven"
+                      class="crow-glasses is-worn is-podium"
+                      :style="{ left: `${GLASSES_ON_AVATAR.cx * 100}%`, top: `${GLASSES_ON_AVATAR.cy * 100}%`, width: `${GLASSES_ON_AVATAR.w * 100}%` }"
+                      viewBox="0 0 220 80"
+                      aria-hidden="true"
+                    ><use href="#crow-glasses-shape" /></svg>
+                  </div>
                   <span class="crown-badge">👑</span>
                 </div>
               </div>
@@ -560,32 +727,118 @@ onUnmounted(() => {
   padding: 60px 24px 20px;
   overflow: hidden;
   user-select: none;
-  background: radial-gradient(circle at 50% 45%, #182859 0%, #0c1432 55%, #050714 100%);
+  /* Background: global .board-studio-bg (pages/index.vue), the same studio blue as the results. */
   box-sizing: border-box;
-}
-
-/* Background rays & textures matching authentic Jackbox Party Pack */
-.jackbox-bg-rays {
-  position: absolute;
-  inset: -60%;
-  background: radial-gradient(circle at center, rgba(37, 99, 235, 0.28) 0%, transparent 70%),
-              repeating-conic-gradient(from 0deg at 50% 50%, rgba(255, 255, 255, 0.035) 0deg 15deg, transparent 15deg 30deg);
-  pointer-events: none;
-  animation: rays-spin 90s linear infinite;
-  z-index: 0;
-}
-
-@keyframes rays-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
 }
 
 .jackbox-vignette {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, transparent 35%, rgba(4, 2, 14, 0.88) 100%);
+  background: radial-gradient(circle at center, transparent 55%, rgba(6, 14, 40, 0.45) 100%);
   pointer-events: none;
   z-index: 1;
+}
+
+/* ── Ворона's glasses (the payoff) ─────────────────────────────────────── */
+.winner-avatar-box {
+  position: relative;
+  line-height: 0;
+}
+
+.crow-glasses {
+  position: fixed;
+  z-index: 70;
+  height: auto;
+  overflow: visible;
+  pointer-events: none;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
+}
+
+.crow-glasses.is-hover {
+  animation: crow-glasses-in 700ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both, crow-glasses-bob 1.6s ease-in-out 700ms infinite;
+  filter: drop-shadow(0 0 22px rgba(255, 59, 141, 0.8)) drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
+}
+
+.crow-glasses.is-fly {
+  transition:
+    left 760ms cubic-bezier(0.5, 0, 0.3, 1),
+    top 760ms cubic-bezier(0.3, -0.4, 0.4, 1),
+    width 760ms ease-in-out,
+    transform 760ms ease-in-out;
+}
+
+.crow-glasses.is-worn {
+  position: absolute;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  animation: crow-glasses-land 420ms cubic-bezier(0.2, 0.9, 0.3, 1.5) both;
+}
+
+@keyframes crow-glasses-in {
+  from { opacity: 0; scale: 0.3; }
+  to { opacity: 1; scale: 1; }
+}
+
+@keyframes crow-glasses-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -10px; }
+}
+
+@keyframes crow-glasses-land {
+  0% { scale: 1.25; }
+  100% { scale: 1; }
+}
+
+.crow-glasses-sparkle {
+  position: absolute;
+  right: 8%;
+  top: 30%;
+  color: #fff;
+  font-size: 46px;
+  line-height: 1;
+  text-shadow: 0 0 18px #ff8fc4;
+  animation: crow-sparkle 900ms ease-out both;
+  pointer-events: none;
+}
+
+@keyframes crow-sparkle {
+  0% { opacity: 0; transform: scale(0.2) rotate(0deg); }
+  40% { opacity: 1; transform: scale(1.3) rotate(90deg); }
+  100% { opacity: 0; transform: scale(0.6) rotate(180deg); }
+}
+
+.crow-glasses-chip {
+  position: absolute;
+  left: 50%;
+  bottom: -18px;
+  padding: 6px 18px 7px;
+  border: 4px solid #0c234a;
+  border-radius: 999px;
+  background: #ff3b8d;
+  box-shadow: 0 5px 0 #0c234a;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+  transform: translateX(-50%) rotate(-3deg);
+  animation: crow-chip-in 480ms cubic-bezier(0.2, 0.9, 0.3, 1.4) 200ms both;
+  z-index: 3;
+}
+
+@keyframes crow-chip-in {
+  from { opacity: 0; transform: translateX(-50%) rotate(-3deg) scale(0.3); }
+  to { opacity: 1; transform: translateX(-50%) rotate(-3deg) scale(1); }
+}
+
+.crow-glasses-video {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #050b1e;
 }
 
 /* ================================================================= */

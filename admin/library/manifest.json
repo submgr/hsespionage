@@ -1013,6 +1013,281 @@
         }
       ],
       "disabledLegacy": []
+    },
+    "r2_mission_open": {
+      "active": [
+        {
+          "id": "v_mx6jl7je",
+          "createdAt": "2026-12-02T19:52:06.507Z",
+          "durationMs": 9609
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_mission_rule1": {
+      "active": [
+        {
+          "id": "v_mx6jlblu",
+          "createdAt": "2026-12-02T19:52:11.778Z",
+          "durationMs": 10431
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_mission_rule2": {
+      "active": [
+        {
+          "id": "v_mx6jlfi3",
+          "createdAt": "2026-12-02T19:52:16.828Z",
+          "durationMs": 6547
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_mission_rule3": {
+      "active": [
+        {
+          "id": "v_mx6jljzs",
+          "createdAt": "2026-12-02T19:52:22.649Z",
+          "durationMs": 8105
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_mission_open": {
+      "active": [
+        {
+          "id": "v_mx6jlod9",
+          "createdAt": "2026-12-02T19:52:28.318Z",
+          "durationMs": 10353
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_mission_rule1": {
+      "active": [
+        {
+          "id": "v_mx6jltg3",
+          "createdAt": "2026-12-02T19:52:34.900Z",
+          "durationMs": 8846
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_mission_rule2": {
+      "active": [
+        {
+          "id": "v_mx6jly8n",
+          "createdAt": "2026-12-02T19:52:41.112Z",
+          "durationMs": 8845
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_mission_rule3": {
+      "active": [
+        {
+          "id": "v_mx6jm18v",
+          "createdAt": "2026-12-02T19:52:45.007Z",
+          "durationMs": 7779
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "ending_glasses": {
+      "active": [
+        {
+          "id": "v_mx6jm4lb",
+          "createdAt": "2026-12-02T19:52:49.344Z",
+          "durationMs": 8220
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_all": {
+      "active": [
+        {
+          "id": "v_mx80joop",
+          "createdAt": "2026-12-03T20:34:35.066Z",
+          "durationMs": 5191
+        },
+        {
+          "id": "v_mx80jmvz",
+          "createdAt": "2026-12-03T20:34:32.735Z",
+          "durationMs": 6404
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_most": {
+      "active": [
+        {
+          "id": "v_mx80jruy",
+          "createdAt": "2026-12-03T20:34:39.179Z",
+          "durationMs": 4886
+        },
+        {
+          "id": "v_mx80jqfe",
+          "createdAt": "2026-12-03T20:34:37.322Z",
+          "durationMs": 5720
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_split": {
+      "active": [
+        {
+          "id": "v_mx80jvyc",
+          "createdAt": "2026-12-03T20:34:44.485Z",
+          "durationMs": 6214
+        },
+        {
+          "id": "v_mx80jtuv",
+          "createdAt": "2026-12-03T20:34:41.768Z",
+          "durationMs": 6100
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_few": {
+      "active": [
+        {
+          "id": "v_mx80jzhe",
+          "createdAt": "2026-12-03T20:34:49.059Z",
+          "durationMs": 5284
+        },
+        {
+          "id": "v_mx80jxy9",
+          "createdAt": "2026-12-03T20:34:47.073Z",
+          "durationMs": 5869
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_one": {
+      "active": [
+        {
+          "id": "v_mx80k2yk",
+          "createdAt": "2026-12-03T20:34:53.565Z",
+          "durationMs": 6299
+        },
+        {
+          "id": "v_mx80k17b",
+          "createdAt": "2026-12-03T20:34:51.288Z",
+          "durationMs": 5780
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r2_react_none": {
+      "active": [
+        {
+          "id": "v_mx80l6rv",
+          "createdAt": "2026-12-03T20:35:45.164Z",
+          "durationMs": 5719
+        },
+        {
+          "id": "v_mx80k9lr",
+          "createdAt": "2026-12-03T20:35:02.175Z",
+          "durationMs": 6398
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_react_all": {
+      "active": [
+        {
+          "id": "v_mx80kd3f",
+          "createdAt": "2026-12-03T20:35:06.700Z",
+          "durationMs": 4654
+        },
+        {
+          "id": "v_mx80kbge",
+          "createdAt": "2026-12-03T20:35:04.575Z",
+          "durationMs": 5263
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_react_some": {
+      "active": [
+        {
+          "id": "v_mx80kgd3",
+          "createdAt": "2026-12-03T20:35:10.936Z",
+          "durationMs": 5112
+        },
+        {
+          "id": "v_mx80keqk",
+          "createdAt": "2026-12-03T20:35:08.828Z",
+          "durationMs": 5498
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_react_one": {
+      "active": [
+        {
+          "id": "v_mx80kk2e",
+          "createdAt": "2026-12-03T20:35:15.734Z",
+          "durationMs": 5796
+        },
+        {
+          "id": "v_mx80ki43",
+          "createdAt": "2026-12-03T20:35:13.204Z",
+          "durationMs": 5719
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_react_close": {
+      "active": [
+        {
+          "id": "v_mx80kpcn",
+          "createdAt": "2026-12-03T20:35:22.583Z",
+          "durationMs": 6177
+        },
+        {
+          "id": "v_mx80kne4",
+          "createdAt": "2026-12-03T20:35:20.045Z",
+          "durationMs": 5819
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
+    },
+    "r3_react_none": {
+      "active": [
+        {
+          "id": "v_mx80kti9",
+          "createdAt": "2026-12-03T20:35:27.969Z",
+          "durationMs": 7015
+        },
+        {
+          "id": "v_mx80krcg",
+          "createdAt": "2026-12-03T20:35:25.169Z",
+          "durationMs": 5641
+        }
+      ],
+      "archived": [],
+      "disabledLegacy": []
     }
   }
 }

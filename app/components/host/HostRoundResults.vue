@@ -45,6 +45,8 @@ const props = defineProps<{
   activePointsBadge: Record<string, boolean>;
   scoreSlammed: Record<string, boolean>;
   displayScores: Record<string, number>;
+  /** Last question of a round: «Раунд N / ЗАВЕРШЁН» stamp, right before the screen falls onto the scoreboard. */
+  roundEndLabel?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -84,6 +86,65 @@ const pieSpotlight = computed(() => buildPieSpotlight(piePins.value, props.spotl
 const sliderRoundStats = computed(() => buildSliderRoundStats(props.game, props.percentTarget));
 
 const diff = (id: string) => scoreDiff(props.game, id);
+
+// ---------------------------------------------------------------------------
+// Players inside the reveal (the room watches their friends, not the data).
+// ---------------------------------------------------------------------------
+
+/** Slider: the room's bets pop onto the rim once the pie has landed, before the sweep. */
+const betsIn = ref(false);
+const pinRevealed = (rankedIdx: number) => props.slammed && props.revealedPlayerIndex >= rankedIdx;
+const pinNear = (guess: number) => !props.slammed && props.arcPercent > 0.5 && Math.abs(props.arcPercent - guess) < 3.5;
+const bestPinId = computed(() => (props.slammed ? props.rankedPlayers[0]?.id ?? null : null));
+
+/** «Двойной агент»: who picked which dossier; Б's % counts up live, racing А's. */
+const hlPct = (side: 'A' | 'B') =>
+  (side === 'A' ? props.game.currentPair?.questionA : props.game.currentPair?.questionB)?.correctPercentage ?? 0;
+const votersFor = (side: 'A' | 'B') => (props.game.players ?? []).filter(p => props.game.answers?.[p.id] === side);
+const bCount = ref(0);
+let bTween: gsap.core.Tween | null = null;
+watch(() => props.hlRevealPhase, (phase) => {
+  bTween?.kill();
+  bTween = null;
+  if (phase === 'showB') {
+    const o = { v: 0 };
+    bCount.value = 0;
+    // Runs until the lamp swings into the music's breath (~2 s), then the stamp settles it.
+    bTween = gsap.to(o, { v: hlPct('B'), duration: 1.75, ease: 'power2.inOut', onUpdate: () => { bCount.value = Math.round(o.v); } });
+  } else if (phase === 'winner') {
+    bCount.value = hlPct('B');
+  }
+}, { immediate: true });
+const shownPct = (side: 'A' | 'B') => (side === 'A' ? hlPct('A') : bCount.value);
+const bAhead = computed(() => props.hlRevealPhase !== 'suspense' && props.hlRevealPhase !== 'showA' && bCount.value > hlPct('A'));
+
+/** «Шифр сейфа»: positions click in from the bottom (3rd → 1st); the biggest % comes last. */
+const orderLen = computed(() => props.game.questionTriplet?.correctOrder?.length ?? 3);
+const orderRowShown = (pos: number) => props.orderRevealIndex >= 0 && pos >= orderLen.value - 1 - props.orderRevealIndex;
+const orderGuess = (id: string) => {
+  const a = props.game.answers?.[id];
+  return Array.isArray(a) ? (a as number[]) : null;
+};
+const rightAt = (pos: number) => {
+  const want = props.game.questionTriplet?.correctOrder?.[pos];
+  return (props.game.players ?? []).filter(p => orderGuess(p.id)?.[pos] === want);
+};
+const crackers = computed(() => {
+  const order = props.game.questionTriplet?.correctOrder ?? [];
+  return (props.game.players ?? []).filter(p => {
+    const g = orderGuess(p.id);
+    return !!g && order.length > 0 && order.every((q, i) => g[i] === q);
+  });
+});
+const PAPERS = Array.from({ length: 14 }, (_, i) => ({
+  i,
+  style: {
+    '--dx': `${Math.round(Math.cos((i / 14) * Math.PI * 2) * (260 + (i % 3) * 70))}px`,
+    '--dy': `${Math.round(Math.sin((i / 14) * Math.PI * 2) * (170 + (i % 4) * 40) - 60)}px`,
+    '--rot': `${(i % 2 ? 1 : -1) * (160 + i * 37)}deg`,
+    animationDelay: `${(i % 5) * 40}ms`,
+  },
+}));
 const displayScore = (id: string) =>
   props.displayScores[id] ?? props.game.players.find(p => p.id === id)?.score ?? 0;
 
@@ -123,18 +184,25 @@ const onDriftEnter = (el: Element, done: () => void) => {
     gsap.set(staged, { willChange: 'transform, opacity' });
     // The CRT power-on sweep is still covering the screen for ~0.5s when this fires; build after it clears.
     const t0 = 0.5;
+    betsIn.value = false;
 
-    tl.fromTo(head, { y: 28, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: 'power3.out', stagger: 0.09 }, t0);
+    // The question card drops in from the top and bounces.
+    tl.fromTo(head, { y: -260, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7, ease: 'bounce.out', stagger: 0.08 }, t0);
     if (pieEl) {
+      // The pie is thrown in from the bottom-left corner like a record, spinning, and slams down.
       tl.fromTo(
         pieEl,
-        { scale: 0.55, rotation: -50, opacity: 0, transformOrigin: '50% 50%' },
-        { scale: 1, rotation: 0, opacity: 1, duration: 0.75, ease: 'back.out(1.5)' },
-        t0 + 0.2,
+        { x: -620, y: 460, scale: 0.35, rotation: -540, opacity: 0, transformOrigin: '50% 50%' },
+        { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, duration: 0.85, ease: 'back.out(1.25)' },
+        t0 + 0.25,
       );
+      // Landing thud: the whole card shudders once.
+      tl.to(vaultCard, { keyframes: [{ x: -9, y: 5, duration: 0.05 }, { x: 7, y: -3, duration: 0.06 }, { x: -3, y: 1, duration: 0.06 }, { x: 0, y: 0, duration: 0.08 }] }, t0 + 0.95);
+      // Then the room's bets pop onto the rim.
+      tl.call(() => { betsIn.value = true; }, [], t0 + 1.25);
     }
     if (readout) {
-      tl.fromTo(readout, { x: 50, opacity: 0 }, { x: 0, opacity: 1, duration: 0.45, ease: 'power3.out' }, t0 + 0.55);
+      tl.fromTo(readout, { x: 80, opacity: 0, scale: 0.6 }, { x: 0, opacity: 1, scale: 1, duration: 0.5, ease: 'back.out(2)' }, t0 + 0.8);
     }
   } else if (otherCards.length > 0) {
     // Higher/lower pair cards or ordering rows
@@ -178,15 +246,111 @@ const onDriftLeave = (el: Element, done: () => void) => {
   gsap.to(el, { opacity: 0, scale: 0.92, y: 24, duration: 0.24, ease: 'power2.in', onComplete: done });
 };
 
+/**
+ * Slider: as each player's row files into the list, their avatar launches off the pie rim and
+ * flies along an arc into the row's avatar slot (the pin stays behind as the mark of their guess).
+ * The flight is a cloned pin face on a fixed layer; it tracks the row live, since the row is
+ * still sliding in while the avatar flies.
+ */
+const flying = reactive<Record<string, boolean>>({});
+const landed = reactive<Record<string, boolean>>({});
+const flights = new Set<{ tween: gsap.core.Tween; ghost: HTMLElement }>();
+const FLIGHT_S = 0.62;
+
+const flyToRow = (id: string, rootEl: HTMLElement) => {
+  const face = rootEl.querySelector<HTMLElement>(`[data-pin-id="${id}"] .rs-pie-pin-face`);
+  const slot = () => listEl.value?.querySelector<HTMLElement>(`[data-row-id="${id}"] .rs-row-avatar`) ?? null;
+  const target = slot();
+  const list = listEl.value?.getBoundingClientRect();
+  const from = face?.getBoundingClientRect();
+  const to = target?.getBoundingClientRect();
+  // Nothing to fly from/to, or the row is scrolled out of the list's window: just show it.
+  if (!face || !from || !from.width || !to || !list || to.bottom < list.top || to.top > list.bottom) {
+    flying[id] = false;
+    return;
+  }
+  const base = face.offsetWidth || from.width; // layout size; the pin may be visually scaled (best guess)
+  const k0 = from.width / base;
+  const ghost = face.cloneNode(true) as HTMLElement;
+  ghost.classList.add('rs-flight');
+  // Avatars are drawn on canvases, and cloneNode doesn't copy pixels.
+  const srcCanvases = face.querySelectorAll('canvas');
+  ghost.querySelectorAll('canvas').forEach((c, i) => {
+    const src = srcCanvases[i];
+    if (src) c.getContext('2d')?.drawImage(src, 0, 0);
+  });
+  Object.assign(ghost.style, {
+    position: 'fixed', left: '0px', top: '0px', right: 'auto', bottom: 'auto', margin: '0',
+    width: `${base}px`, height: `${base}px`, transformOrigin: '50% 50%',
+    transition: 'none', animation: 'none', zIndex: '80', pointerEvents: 'none',
+  });
+  document.body.appendChild(ghost);
+  const lift = Math.min(160, 60 + Math.abs(to.left - from.left) * 0.18);
+  const spin = from.left < to.left ? 360 : -360;
+  const o = { t: 0 };
+  const flight = {
+    ghost,
+    tween: gsap.to(o, {
+      t: 1,
+      duration: FLIGHT_S,
+      ease: 'power2.inOut',
+      onUpdate: () => {
+        const r = slot()?.getBoundingClientRect() ?? to;
+        const t = o.t;
+        // The avatar inside renders at a fixed pixel size, so the ghost keeps the pin's size and scales.
+        const k = (k0 + (r.width / base - k0) * t) * (1 + 0.25 * Math.sin(Math.PI * t));
+        const cx = from.left + from.width / 2 + (r.left + r.width / 2 - (from.left + from.width / 2)) * t;
+        const cy = from.top + from.height / 2 + (r.top + r.height / 2 - (from.top + from.height / 2)) * t - Math.sin(Math.PI * t) * lift;
+        ghost.style.borderRadius = `${(base / 2) * (1 - t) + (12 / k) * t}px`;
+        ghost.style.transform = `translate(${cx - base / 2}px, ${cy - base / 2}px) rotate(${spin * t}deg) scale(${k})`;
+      },
+      onComplete: () => {
+        ghost.remove();
+        flights.delete(flight);
+        flying[id] = false;
+        landed[id] = true;
+        window.setTimeout(() => { landed[id] = false; }, 420);
+      },
+    }),
+  };
+  flights.add(flight);
+};
+
+const rootEl = ref<HTMLElement | null>(null);
+watch(() => props.revealedPlayerIndex, (now, before) => {
+  if (now < 0) {
+    for (const k of Object.keys(flying)) delete flying[k];
+    return;
+  }
+  if (props.game.currentRoundType !== 'slider' || !props.slammed || now <= (before ?? -1)) return;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const ids = props.rankedPlayers.slice((before ?? -1) + 1, now + 1).map(p => p.id);
+  // Hide the row's own avatar in the same render the row appears in; the flight lands it.
+  ids.forEach((id) => { flying[id] = true; });
+  nextTick(() => {
+    const el = rootEl.value;
+    ids.forEach((id) => (el ? flyToRow(id, el) : (flying[id] = false)));
+  });
+});
+
 onBeforeUnmount(() => {
+  bTween?.kill();
+  flights.forEach((f) => { f.tween.kill(); f.ghost.remove(); });
+  flights.clear();
   activeDriftTimeline?.kill();
   activeDriftTimeline = null;
 });
 </script>
 
 <template>
-  <div class="results-terminal w-full flex-1 self-stretch min-h-[calc(100vh-5rem)]">
-    <div class="results-screen-tilt" :class="{ 'is-falling': falling }">
+  <div ref="rootEl" class="results-terminal w-full flex-1 self-stretch min-h-[calc(100vh-5rem)]">
+    <div class="results-screen-tilt" :class="{ 'is-falling': falling, 'is-round-end': !!roundEndLabel }">
+      <div v-if="roundEndLabel" class="rs-round-end" aria-hidden="true">
+        <div class="rs-round-end-card">
+          <span>{{ roundEndLabel }}</span>
+          <b>ЗАВЕРШЁН</b>
+        </div>
+      </div>
       <div class="results-backdrop" :class="{ 'is-ready': revealReady }" aria-hidden="true">
         <div class="results-backdrop-blob is-a"></div>
         <div class="results-backdrop-blob is-b"></div>
@@ -217,7 +381,7 @@ onBeforeUnmount(() => {
                   </div>
                   <h2 class="rs-question">{{ game.currentQuestion?.text }}</h2>
 
-                  <div class="rs-stage">
+                  <div class="rs-stage" :class="{ 'is-slammed': slammed }">
                     <div class="rs-pie" :class="{ 'is-locked': slammed, 'is-dense': pieDense }">
                       <svg :viewBox="`0 0 ${PIE_VB} ${PIE_VB}`" class="rs-pie-svg" aria-hidden="true">
                         <circle :cx="PIE_C" :cy="PIE_C" :r="PIE_R" class="rs-pie-base" />
@@ -264,13 +428,26 @@ onBeforeUnmount(() => {
                       </svg>
 
                       <div
-                        v-for="pin in piePins"
+                        v-for="(pin, pinIdx) in piePins"
                         :key="pin.id"
-                        v-show="slammed && revealedPlayerIndex >= pin.rankedIdx"
+                        :data-pin-id="pin.id"
+                        v-show="betsIn || pinRevealed(pin.rankedIdx)"
                         class="rs-pie-pin"
-                        :class="[`tier-${pin.tier}`, { 'is-spot': spotlightId === pin.id, 'is-dimmed': spotlightId && spotlightId !== pin.id, 'is-upper': pin.topPct < 42 }]"
-                        :style="{ left: `${pin.leftPct}%`, top: `${pin.topPct}%`, width: `${pin.sizePct}%` }"
+                        :class="[
+                          pinRevealed(pin.rankedIdx) ? `tier-${pin.tier}` : 'is-bet',
+                          {
+                            'is-near': pinNear(pin.guess),
+                            'is-best': bestPinId === pin.id,
+                            'is-spot': spotlightId === pin.id,
+                            'is-dimmed': spotlightId && spotlightId !== pin.id,
+                            'is-upper': pin.topPct < 42,
+                          },
+                        ]"
+                        :style="{ left: `${pin.leftPct}%`, top: `${pin.topPct}%`, width: `${pin.sizePct}%`, animationDelay: betsIn && !slammed ? `${pinIdx * 110}ms` : '0ms' }"
                       >
+                        <span v-if="bestPinId === pin.id && spotlightId !== pin.id" class="rs-pie-best">
+                          {{ pin.guess === percentTarget ? 'В ТОЧКУ!' : 'БЛИЖЕ ВСЕХ' }}
+                        </span>
                         <span class="rs-pie-pin-face">
                           <PlayerGameAvatar :avatar="pin.avatar" :alt="pin.name" :size="pieDense ? 38 : 52" />
                         </span>
@@ -305,76 +482,126 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
-              <!-- HIGHER/LOWER -->
+              <!-- HIGHER/LOWER: «Двойной агент» — two dossiers, the lamp finds the bigger % -->
               <template v-if="game.currentRoundType === 'higher_lower'">
                 <div class="rs-ribbon-row is-centered mb-5">
                   <div class="rs-ribbon-shadow">
                     <div class="rs-ribbon is-lg">
-                      {{ hlRevealPhase === 'winner' ? 'Выше процент у…' : 'Где процент выше?' }}
+                      {{ hlRevealPhase === 'winner' ? 'Двойной агент раскрыт!' : 'Кто двойной агент?' }}
                     </div>
                   </div>
                 </div>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 max-w-5xl mx-auto w-full items-stretch px-4">
-                  <Transition name="reveal-card">
-                    <div v-if="hlRevealPhase !== 'suspense'" class="w-full">
-                      <div
-                        class="ss-hl-card"
-                        :class="[
-                          hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'A' ? 'is-winner' : '',
-                          hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'A' ? 'is-loser' : ''
-                        ]"
-                      >
-                        <span class="rs-hl-letter">A</span>
-                        <div class="rs-hl-pct">{{ game.currentPair?.questionA?.correctPercentage }}%</div>
-                        <div class="rs-hl-text">{{ shortQuestionText(game.currentPair?.questionA?.text) }}</div>
+                <div
+                  class="rs-dossiers grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8 max-w-5xl mx-auto w-full items-stretch px-4"
+                  :class="[`is-${hlRevealPhase}`, { 'is-b-ahead': bAhead }]"
+                >
+                  <div
+                    v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'"
+                    class="rs-lamp"
+                    :class="hlRevealPhase === 'winner' ? (game.currentPair?.correctAnswer === 'A' ? 'is-on-a' : 'is-on-b') : 'is-searching'"
+                    aria-hidden="true"
+                  />
+                  <template v-for="side in (['A', 'B'] as const)" :key="side">
+                    <Transition :name="side === 'A' ? 'rs-throw-a' : 'rs-throw-b'">
+                      <div v-if="side === 'A' ? hlRevealPhase !== 'suspense' : (hlRevealPhase === 'showB' || hlRevealPhase === 'winner')" class="w-full">
+                        <div
+                          class="ss-hl-card is-dossier"
+                          :class="[
+                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === side ? 'is-winner' : '',
+                            hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== side ? 'is-loser' : ''
+                          ]"
+                        >
+                          <span class="rs-dossier-tab">ДОСЬЕ</span>
+                          <span class="rs-hl-letter">{{ side === 'A' ? 'А' : 'Б' }}</span>
+                          <div class="rs-hl-pct" :class="{ 'is-counting': side === 'B' && hlRevealPhase === 'showB', 'is-ahead': side === 'B' && bAhead }">{{ shownPct(side) }}%</div>
+                          <div class="rs-hl-text">{{ shortQuestionText((side === 'A' ? game.currentPair?.questionA : game.currentPair?.questionB)?.text) }}</div>
+                          <div
+                            class="rs-voters"
+                            :class="{
+                              'is-right': hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === side,
+                              'is-wrong': hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== side,
+                            }"
+                          >
+                            <span class="rs-voters-label">{{ votersFor(side).length ? 'ВЫБРАЛИ' : 'НИКТО НЕ ВЫБРАЛ' }}</span>
+                            <span
+                              v-for="(p, vi) in votersFor(side).slice(0, 6)"
+                              :key="p.id"
+                              class="rs-voter"
+                              :style="{ '--i': vi }"
+                            ><PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="46" /></span>
+                            <span v-if="votersFor(side).length > 6" class="rs-voter-more">+{{ votersFor(side).length - 6 }}</span>
+                          </div>
+                          <div
+                            v-if="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === side"
+                            class="rs-agent-stamp"
+                          >ДВОЙНОЙ<br>АГЕНТ</div>
+                        </div>
+                      </div>
+                    </Transition>
+                    <div v-if="side === 'B' && hlRevealPhase === 'showA'" class="w-full">
+                      <div class="ss-hl-card is-dossier is-placeholder">
+                        <span class="rs-dossier-tab">ДОСЬЕ</span>
+                        <span class="rs-hl-letter">Б</span>
+                        <div class="rs-hl-pct">?</div>
                       </div>
                     </div>
-                  </Transition>
-                  <Transition name="reveal-card">
-                    <div v-if="hlRevealPhase === 'showB' || hlRevealPhase === 'winner'" class="w-full">
-                      <div
-                        class="ss-hl-card"
-                        :class="[
-                          hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === 'B' ? 'is-winner' : '',
-                          hlRevealPhase === 'winner' && game.currentPair?.correctAnswer !== 'B' ? 'is-loser' : ''
-                        ]"
-                      >
-                        <span class="rs-hl-letter">B</span>
-                        <div class="rs-hl-pct">{{ game.currentPair?.questionB?.correctPercentage }}%</div>
-                        <div class="rs-hl-text">{{ shortQuestionText(game.currentPair?.questionB?.text) }}</div>
-                      </div>
-                    </div>
-                  </Transition>
-                  <div v-if="hlRevealPhase === 'showA'" class="w-full">
-                    <div class="ss-hl-card is-placeholder">
-                      <span class="rs-hl-letter">B</span>
-                      <div class="rs-hl-pct">?</div>
-                    </div>
-                  </div>
+                  </template>
                 </div>
               </template>
 
-              <!-- ORDERING -->
+              <!-- ORDERING: «Шифр сейфа» — each position clicks in, then the vault opens -->
               <template v-if="game.currentRoundType === 'ordering'">
                 <div class="rs-ribbon-row is-centered mb-5">
                   <div class="rs-ribbon-shadow">
-                    <div class="rs-ribbon is-lg">Правильный порядок</div>
+                    <div class="rs-ribbon is-lg">Код сейфа</div>
                   </div>
                 </div>
-                <div class="flex flex-col gap-4 max-w-2xl w-full mx-auto px-4">
-                  <TransitionGroup name="order-reveal">
-                    <div
-                      v-for="(qIdx, pos) in game.questionTriplet?.correctOrder"
-                      :key="qIdx"
-                      v-show="pos <= orderRevealIndex"
-                      class="ss-order-row"
-                      :class="pos === 0 ? 'is-top' : ''"
-                    >
-                      <div class="ss-order-rank">{{ pos + 1 }}</div>
-                      <div class="rs-order-text">{{ shortQuestionText(game.questionTriplet?.questions[qIdx]?.text) }}</div>
-                      <div class="ss-order-pct">{{ game.questionTriplet?.questions[qIdx]?.correctPercentage }}%</div>
+                <div class="rs-vault-code flex flex-col gap-4 max-w-2xl w-full mx-auto px-4" :class="{ 'is-open': orderRevealIndex >= 3 }">
+                  <div
+                    v-for="(qIdx, pos) in game.questionTriplet?.correctOrder"
+                    :key="qIdx"
+                    class="ss-order-row is-tumbler"
+                    :class="orderRowShown(pos) ? ['is-revealed', pos === 0 ? 'is-top' : ''] : 'is-locked-slot'"
+                  >
+                    <div class="ss-order-rank">
+                      <span class="ss-order-led" />
+                      {{ orderRowShown(pos) ? pos + 1 : '?' }}
                     </div>
-                  </TransitionGroup>
+                    <template v-if="orderRowShown(pos)">
+                      <div class="rs-order-text">{{ shortQuestionText(game.questionTriplet?.questions[qIdx]?.text) }}</div>
+                      <div class="rs-row-voters">
+                        <span
+                          v-for="(p, vi) in rightAt(pos).slice(0, 4)"
+                          :key="p.id"
+                          class="rs-voter is-small"
+                          :style="{ '--i': vi }"
+                        ><PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="34" /></span>
+                        <span v-if="rightAt(pos).length > 4" class="rs-voter-more is-small">+{{ rightAt(pos).length - 4 }}</span>
+                      </div>
+                      <div class="ss-order-pct">{{ game.questionTriplet?.questions[qIdx]?.correctPercentage }}%</div>
+                    </template>
+                    <div v-else class="rs-order-text is-hidden">· · · · · ·</div>
+                  </div>
+                  <!-- Space is reserved from the start, so the rows don't jump when the door opens. -->
+                  <div class="rs-vault-open-wrap" :class="{ 'is-shown': orderRevealIndex >= 3 }">
+                    <template v-if="orderRevealIndex >= 3">
+                      <div class="rs-vault-open">🔓 СЕЙФ ОТКРЫТ</div>
+                      <div class="rs-crackers">
+                        <template v-if="crackers.length">
+                          <span class="rs-voters-label">ВЗЛОМАЛИ ПОЛНОСТЬЮ</span>
+                          <span v-for="(p, vi) in crackers.slice(0, 6)" :key="p.id" class="rs-voter is-gold" :style="{ '--i': vi }">
+                            <PlayerGameAvatar :avatar="p.avatar" :alt="p.name" :size="44" />
+                          </span>
+                          <span v-if="crackers.length > 6" class="rs-voter-more">+{{ crackers.length - 6 }}</span>
+                        </template>
+                        <span v-else class="rs-voters-label">ПОЛНОСТЬЮ НЕ ВЗЛОМАЛ НИКТО 😏</span>
+                      </div>
+                    </template>
+                  </div>
+                  <div v-if="orderRevealIndex >= 3" class="rs-vault-burst" aria-hidden="true">
+                    <span class="rs-vault-flash" />
+                    <span v-for="paper in PAPERS" :key="paper.i" class="rs-paper" :style="paper.style" />
+                  </div>
                 </div>
               </template>
 
@@ -395,6 +622,7 @@ onBeforeUnmount(() => {
               <div
                 v-for="(player, index) in rankedPlayers"
                 :key="player.id"
+                :data-row-id="player.id"
                 v-show="index <= revealedPlayerIndex"
                 class="rs-row"
                 :class="[
@@ -407,7 +635,11 @@ onBeforeUnmount(() => {
                 <div class="rs-row-card grid items-center gap-x-3" :style="{ gridTemplateColumns: board.columns }">
                   <div class="rs-rank tabular-nums" :class="board.rank">{{ index + 1 }}</div>
 
-                  <div class="rs-row-avatar shrink-0" :class="board.avatar">
+                  <div
+                    class="rs-row-avatar shrink-0"
+                    :class="[board.avatar, { 'is-landed': landed[player.id] }]"
+                    :style="flying[player.id] ? { visibility: 'hidden' } : undefined"
+                  >
                     <PlayerGameAvatar :avatar="player.avatar" :alt="player.name" :size="board.avatarSize" />
                   </div>
 
@@ -476,6 +708,68 @@ onBeforeUnmount(() => {
   z-index: 4;
   background: #000;
   pointer-events: none;
+}
+
+/* Round over: the results fall onto the scoreboard's own backdrop, not black. */
+.results-tear-black.is-board {
+  overflow: hidden;
+}
+
+/* «Раунд N ЗАВЕРШЁН»: slammed onto the results, then it falls away with them. */
+.rs-round-end {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 12, 40, 0.42);
+  animation: rs-round-end-dim 0.25s ease-out both;
+  pointer-events: none;
+}
+.rs-round-end-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 18px 56px 22px;
+  border: 6px solid var(--navy, #0b1440);
+  border-radius: 22px;
+  background: #ffffff;
+  box-shadow: 0 14px 0 var(--navy, #0b1440), 0 30px 80px rgba(0, 0, 0, 0.45);
+  rotate: -5deg;
+  animation: rs-round-end-slam 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.35) both;
+}
+.rs-round-end-card span {
+  font-family: var(--rs-display);
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--navy, #0b1440);
+}
+.rs-round-end-card b {
+  font-family: var(--rs-display);
+  font-size: 84px;
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: var(--rs-pink, #ff2e8c);
+  -webkit-text-stroke: 3px var(--navy, #0b1440);
+  paint-order: stroke fill;
+}
+.results-screen-tilt.is-round-end:not(.is-falling) .results-screen-layout {
+  animation: rs-shake 0.34s ease-out 0.3s both;
+}
+@keyframes rs-round-end-dim {
+  from { opacity: 0; }
+}
+@keyframes rs-round-end-slam {
+  0% { opacity: 0; transform: scale(2.6); }
+  60% { opacity: 1; transform: scale(0.94); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rs-round-end, .rs-round-end-card, .results-screen-tilt.is-round-end .results-screen-layout { animation: none; }
 }
 
 .results-screen-layout {
@@ -1101,6 +1395,465 @@ onBeforeUnmount(() => {
   color: var(--rs-white);
 }
 
+/* ---------- «Двойной агент»: dossiers under a lamp ---------- */
+.rs-dossiers {
+  position: relative;
+}
+
+.ss-hl-card.is-dossier {
+  background: linear-gradient(160deg, #f1d08c 0%, #e2b866 60%, #cf9f4b 100%);
+  color: var(--navy);
+  border-top-left-radius: 6px;
+}
+
+.ss-hl-card.is-dossier.is-winner {
+  background: linear-gradient(160deg, #fff1c4 0%, #f5cf74 60%, #e6ad48 100%);
+  color: var(--navy);
+  transform: scale(1.05) rotate(-1deg);
+  box-shadow: 0 10px 0 var(--navy), 0 0 60px rgba(255, 214, 140, 0.75);
+}
+
+.ss-hl-card.is-dossier.is-loser {
+  opacity: 0.45;
+  filter: saturate(0.4);
+}
+
+.ss-hl-card.is-dossier.is-placeholder {
+  background: linear-gradient(160deg, #c9b07a, #a98c55);
+}
+
+.rs-dossier-tab {
+  position: absolute;
+  left: 18px;
+  top: -30px;
+  padding: 3px 16px 4px;
+  border: 5px solid var(--navy);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: #e2b866;
+  color: #6b4a17;
+  font-family: var(--rs-display);
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+}
+
+.rs-agent-stamp {
+  position: absolute;
+  right: 20px;
+  top: 22px;
+  padding: 8px 14px;
+  border: 6px solid #e11d48;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.55);
+  color: #e11d48;
+  font-family: var(--rs-display);
+  font-size: clamp(1.3rem, 1.9vw, 1.9rem);
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.05em;
+  text-align: center;
+  transform: rotate(-12deg);
+  animation: rs-stamp 420ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+  pointer-events: none;
+}
+
+@keyframes rs-stamp {
+  from { opacity: 0; transform: rotate(-24deg) scale(2.6); }
+  to { opacity: 1; transform: rotate(-12deg) scale(1); }
+}
+
+/* The lamp: a soft cone of light that sweeps between the dossiers, then settles on the agent. */
+.rs-lamp {
+  position: absolute;
+  top: -70vh;
+  bottom: -40px;
+  left: 50%;
+  width: 46%;
+  margin-left: -23%;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 226, 160, 0.55) 0%, rgba(255, 214, 140, 0.22) 60%, rgba(255, 214, 140, 0) 100%);
+  clip-path: polygon(44% 0, 56% 0, 100% 100%, 0 100%);
+  filter: blur(10px);
+  mix-blend-mode: screen;
+  transition: left 650ms cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+.rs-lamp.is-searching {
+  animation: rs-lamp-sweep 1.2s ease-in-out infinite alternate;
+}
+
+.rs-lamp.is-on-a { left: 25%; }
+.rs-lamp.is-on-b { left: 75%; }
+
+@keyframes rs-lamp-sweep {
+  from { left: 25%; }
+  to { left: 75%; }
+}
+
+@media (max-width: 767px) {
+  .rs-lamp { display: none; }
+}
+
+/* ---------- «Шифр сейфа»: tumblers + vault open ---------- */
+.ss-order-row.is-tumbler .ss-order-rank {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 30%, #2b3240, #11151c 80%);
+  box-shadow: 0 0 0 4px #c9a14a;
+  color: #fff;
+  font-size: 30px;
+}
+
+.ss-order-led {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--navy);
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.95);
+}
+
+.rs-vault-code.is-open .ss-order-row {
+  box-shadow: 0 8px 0 var(--navy), 0 0 36px rgba(255, 211, 107, 0.45);
+}
+
+.rs-vault-open {
+  align-self: center;
+  margin-top: 6px;
+  padding: 10px 28px 12px;
+  border: 5px solid var(--navy);
+  border-radius: 999px;
+  background: #fde047;
+  box-shadow: 0 8px 0 var(--navy), 0 0 60px rgba(253, 224, 71, 0.6);
+  color: var(--navy);
+  font-family: var(--rs-display);
+  font-size: clamp(1.6rem, 2.4vw, 2.4rem);
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  rotate: -2deg;
+}
+
+.vault-open-enter-active {
+  transition: transform 520ms cubic-bezier(0.2, 0.9, 0.3, 1.4), opacity 240ms ease;
+}
+
+.vault-open-enter-from {
+  opacity: 0;
+  transform: scale(0.3);
+}
+
+/* ---------- Shared: players inside the reveal ---------- */
+@keyframes rs-shake {
+  0%, 100% { transform: translate(0, 0); }
+  15% { transform: translate(-10px, 6px) rotate(-0.6deg); }
+  30% { transform: translate(9px, -5px) rotate(0.5deg); }
+  45% { transform: translate(-6px, 3px); }
+  60% { transform: translate(4px, -2px); }
+  80% { transform: translate(-2px, 1px); }
+}
+
+.rs-voters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.rs-voters-label {
+  width: 100%;
+  font-family: var(--rs-display);
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  opacity: 0.65;
+}
+
+.rs-voter {
+  display: inline-flex;
+  border-radius: 999px;
+  background: #e8f0ff;
+  box-shadow: 0 0 0 3px var(--navy);
+  line-height: 0;
+  overflow: hidden;
+  animation: rs-voter-pop 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+  animation-delay: calc(var(--i) * 90ms + 250ms);
+}
+
+@keyframes rs-voter-pop {
+  from { transform: scale(0); }
+  to { transform: scale(1); }
+}
+
+.rs-voter.is-small { box-shadow: 0 0 0 2px var(--navy); }
+.rs-voter.is-gold { box-shadow: 0 0 0 3px var(--navy), 0 0 0 6px #fde047, 0 0 22px rgba(253, 224, 71, 0.8); }
+
+.rs-voter-more {
+  font-family: var(--rs-display);
+  font-size: 18px;
+  font-weight: 900;
+}
+
+.rs-voter-more.is-small { font-size: 14px; }
+
+/* Right pick: they hop. Wrong pick: they slide off the folder. */
+.rs-voters.is-right .rs-voter {
+  animation: rs-hop 0.5s ease-in-out infinite alternate;
+  animation-delay: calc(var(--i) * 80ms + 0.35s);
+}
+
+.rs-voters.is-wrong .rs-voter {
+  animation: rs-fall 0.75s cubic-bezier(0.55, 0, 0.9, 0.4) forwards;
+  animation-delay: calc(var(--i) * 70ms + 0.4s);
+}
+
+@keyframes rs-hop {
+  from { transform: translateY(0); }
+  to { transform: translateY(-12px); }
+}
+
+@keyframes rs-fall {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  25% { transform: translate(4px, -10px) rotate(-12deg); opacity: 1; }
+  100% { transform: translate(30px, 160px) rotate(70deg); opacity: 0; }
+}
+
+/* ---------- Slider: bets on the rim, near-miss wobble, slam ---------- */
+.rs-pie-pin.is-bet .rs-pie-pin-face {
+  box-shadow: 0 0 0 3px var(--rs-white), 0 0 0 6px var(--navy), 0 6px 0 4px var(--navy);
+}
+
+.rs-pie-pin.is-near .rs-pie-pin-face {
+  animation: rs-near 0.22s ease-in-out infinite alternate;
+}
+
+@keyframes rs-near {
+  from { transform: scale(1.12) rotate(-9deg); }
+  to { transform: scale(1.22) rotate(9deg); }
+}
+
+.rs-pie-pin.is-best { z-index: 6; }
+.rs-pie-pin.is-best .rs-pie-pin-face { transform: scale(1.45); }
+
+.rs-pie-best {
+  position: absolute;
+  left: 50%;
+  bottom: 118%;
+  z-index: 7;
+  padding: 4px 10px 5px;
+  border: 3px solid var(--navy);
+  border-radius: 8px;
+  background: #fde047;
+  color: var(--navy);
+  font-family: var(--rs-display);
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  transform: translateX(-50%) rotate(-6deg);
+  animation: rs-best-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.5) 0.15s both;
+}
+
+@keyframes rs-best-in {
+  from { opacity: 0; transform: translateX(-50%) rotate(-20deg) scale(2.2); }
+  to { opacity: 1; transform: translateX(-50%) rotate(-6deg) scale(1); }
+}
+
+.rs-stage.is-slammed {
+  animation: rs-shake 0.42s ease-out both;
+}
+
+.rs-number.is-locked {
+  animation: rs-punch 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+}
+
+@keyframes rs-punch {
+  0% { transform: scale(1.9); }
+  60% { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
+
+/* ---------- «Двойной агент»: thrown folders, Б racing А ---------- */
+.rs-throw-a-enter-active { animation: rs-throw-a 0.62s cubic-bezier(0.2, 0.9, 0.3, 1.12) both; }
+.rs-throw-b-enter-active { animation: rs-throw-b 0.62s cubic-bezier(0.2, 0.9, 0.3, 1.12) both; }
+
+@keyframes rs-throw-a {
+  0% { transform: translate(-110vw, -18vh) rotate(-38deg); }
+  70% { transform: translate(12px, 4px) rotate(2deg); }
+  85% { transform: translate(-4px, 0) rotate(-0.8deg) scaleY(0.97); }
+  100% { transform: none; }
+}
+
+@keyframes rs-throw-b {
+  0% { transform: translate(110vw, -18vh) rotate(38deg); }
+  70% { transform: translate(-12px, 4px) rotate(-2deg); }
+  85% { transform: translate(4px, 0) rotate(0.8deg) scaleY(0.97); }
+  100% { transform: none; }
+}
+
+.rs-hl-pct.is-counting {
+  color: #9a3412;
+}
+
+.rs-hl-pct.is-ahead {
+  color: #e11d48;
+}
+
+.rs-dossiers.is-b-ahead .ss-hl-card.is-dossier:not(.is-winner):not(.is-loser) .rs-hl-pct:not(.is-counting) {
+  animation: rs-overtaken 0.4s ease-in-out;
+}
+
+@keyframes rs-overtaken {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  75% { transform: translateX(6px); }
+}
+
+.rs-dossiers.is-winner {
+  animation: rs-shake 0.4s ease-out 0.3s both;
+}
+
+/* ---------- «Шифр сейфа»: locked slots, clicks, the door ---------- */
+.ss-order-row.is-locked-slot {
+  background: rgba(12, 35, 74, 0.55);
+  border-style: dashed;
+  box-shadow: none;
+}
+
+.ss-order-row.is-locked-slot .ss-order-led {
+  background: #7f1d1d;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.8);
+}
+
+.ss-order-row.is-revealed {
+  animation: rs-click-in 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.35) both;
+}
+
+.ss-order-row.is-revealed .ss-order-rank {
+  animation: rs-dial-turn 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+@keyframes rs-click-in {
+  0% { transform: scaleY(0.2) scaleX(0.96); filter: brightness(2); }
+  60% { transform: scaleY(1.08); }
+  100% { transform: none; filter: none; }
+}
+
+@keyframes rs-dial-turn {
+  from { rotate: -270deg; }
+  to { rotate: 0deg; }
+}
+
+.rs-order-text.is-hidden {
+  color: rgba(255, 255, 255, 0.35);
+  letter-spacing: 0.3em;
+}
+
+.rs-row-voters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rs-vault-code {
+  position: relative;
+}
+
+.rs-vault-code.is-open {
+  animation: rs-shake 0.5s ease-out both;
+}
+
+.rs-vault-open-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-height: 150px;
+}
+
+.rs-vault-open-wrap.is-shown {
+  animation: rs-open-in 0.52s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+}
+
+@keyframes rs-open-in {
+  from { opacity: 0; transform: scale(0.3); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.rs-crackers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  color: var(--rs-white);
+}
+
+.rs-crackers .rs-voters-label { width: 100%; text-align: center; opacity: 0.85; }
+
+.rs-vault-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.rs-vault-flash {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 40px;
+  height: 40px;
+  margin: -20px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 244, 200, 0.95), rgba(253, 224, 71, 0.5) 40%, rgba(253, 224, 71, 0) 70%);
+  animation: rs-flash 0.9s ease-out forwards;
+}
+
+@keyframes rs-flash {
+  0% { transform: scale(0); opacity: 1; }
+  100% { transform: scale(32); opacity: 0; }
+}
+
+.rs-paper {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 44px;
+  margin: -22px -17px;
+  border: 2px solid rgba(107, 74, 23, 0.6);
+  border-radius: 3px;
+  background:
+    repeating-linear-gradient(180deg, transparent 0 7px, rgba(107, 74, 23, 0.35) 7px 9px),
+    #fff4d6;
+  animation: rs-paper-fly 1.4s cubic-bezier(0.2, 0.7, 0.4, 1) forwards;
+}
+
+@keyframes rs-paper-fly {
+  0% { transform: translate(0, 0) rotate(0deg) scale(0.4); opacity: 1; }
+  70% { opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)) scale(1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rs-stage.is-slammed,
+  .rs-dossiers.is-winner,
+  .rs-vault-code.is-open,
+  .rs-pie-pin.is-near .rs-pie-pin-face { animation: none; }
+}
+
 /* ---------- Results list (white cards) ---------- */
 .rs-row {
   --navy: #0c234a;
@@ -1234,6 +1987,16 @@ onBeforeUnmount(() => {
 .rs-row.is-leader .rs-rank { background: var(--rs-accent); color: #ffffff; }
 .rs-row.is-leader .rs-guess { color: rgba(12, 35, 74, 0.65); }
 .rs-row.is-leader .rs-row-avatar { background: #ffffff; }
+/* Round 1: the avatar flown in from the pie lands with a squash. */
+.rs-row-avatar.is-landed { animation: rs-land 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.4); }
+@keyframes rs-land {
+  0% { transform: scale(1.35, 0.75); }
+  45% { transform: scale(0.88, 1.12); }
+  100% { transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rs-row-avatar.is-landed { animation: none; }
+}
 
 .rs-score.is-slammed {
   animation: rs-score-pop 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.4);

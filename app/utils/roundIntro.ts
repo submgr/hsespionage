@@ -30,27 +30,27 @@ export const roundTheme = (roundIdx: number) => {
     case 1:
       return {
         numberLabel: 'РАУНД 2',
-        subtitle: 'БИТВА ФАКТОВ',
+        subtitle: 'МИССИЯ: ДОСЬЕ',
         gradient: 'from-amber-300 via-yellow-300 to-orange-400',
         titleColor: '#fbbf24',
         accentColor: '#f59e0b',
         shadowColor: '#78350f',
         glowColor: 'rgba(245, 158, 11, 0.7)',
-        icon: '⚖️',
-        typeLabel: 'СРАВНЕНИЕ ВЫБОРОК',
+        icon: '🕵️',
+        typeLabel: 'А ИЛИ Б',
       };
     case 2:
     default:
       return {
         numberLabel: 'ФИНАЛ',
-        subtitle: 'РЕШАЮЩАЯ СХВАТКА',
+        subtitle: 'МИССИЯ: СЕЙФ',
         gradient: 'from-rose-400 via-pink-400 to-red-500',
         titleColor: '#f43f5e',
         accentColor: '#e11d48',
         shadowColor: '#881337',
         glowColor: 'rgba(244, 63, 94, 0.8)',
-        icon: '💥',
-        typeLabel: 'РАССТАНОВКА ПО ПОРЯДКУ',
+        icon: '🔐',
+        typeLabel: 'КОД ИЗ 3 ФАКТОВ',
       };
   }
 };
@@ -88,50 +88,50 @@ export const ROUND_FACTS: RoundIntroFact[][] = [
       visualType: 'scoring',
     },
   ],
-  // Round 1: higher_lower (Больше или Меньше?)
+  // Round 1: higher_lower — «Двойной агент» (HostMissionIntro, kind 'dossier')
   [
     {
       tag: 'ЦЕЛЬ',
-      badge: 'ДУЭЛЬ',
-      headline: 'Где процент выше: в варианте А или Б?',
-      icon: '⚖️',
+      badge: 'А ИЛИ Б',
+      headline: 'В каком досье процент выше? Это и есть двойной агент',
+      icon: '🕵️',
       visualType: 'ab',
     },
     {
       tag: 'ФОРМАТ',
-      badge: '2 ДУЭЛИ',
-      headline: 'Всего 2 вопроса — удвоенный риск!',
-      icon: '🔥',
+      badge: '2 ПАРЫ',
+      headline: 'Всего две пары досье — каждая ошибка на виду',
+      icon: '📁',
       visualType: 'duel',
     },
     {
-      tag: 'СТАВКИ',
-      badge: 'ДВОЙНОЙ КУШ',
-      headline: 'Очки только за победу в дуэли',
+      tag: 'НАГРАДА',
+      badge: '1000 ОЧКОВ',
+      headline: 'Раскрыли агента — забираете 1000 очков',
       icon: '⚡',
       visualType: 'scoring',
     },
   ],
-  // Round 2: ordering (Тройная угроза / Финал)
+  // Round 2: ordering — «Шифр сейфа», the final (HostMissionIntro, kind 'vault')
   [
     {
-      tag: 'ФИНАЛ',
-      badge: 'СОРТИРОВКА',
-      headline: 'Расставьте 3 факта по убыванию процента',
-      icon: '🪜',
+      tag: 'КОД',
+      badge: '3 ФАКТА',
+      headline: 'Расставьте 3 факта от большего процента к меньшему',
+      icon: '🔐',
       visualType: 'order',
     },
     {
-      tag: 'ОДИН ШАНС',
+      tag: 'ФИНАЛ',
       badge: '1 ВОПРОС',
-      headline: 'Всего 1 вопрос определит победителя!',
-      icon: '👑',
+      headline: 'Один вопрос решает всё — время для камбэка',
+      icon: '🗝️',
       visualType: 'crown',
     },
     {
-      tag: 'СУПЕР-КУШ',
-      badge: 'МАКСИМУМ',
-      headline: 'Куш за каждую точную позицию',
+      tag: 'НАГРАДА',
+      badge: 'ДО 3000',
+      headline: 'Все три позиции — 3000 очков, одна — 1000',
       icon: '🏆',
       visualType: 'scoring',
     },

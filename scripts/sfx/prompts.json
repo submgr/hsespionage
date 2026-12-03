@@ -160,5 +160,12 @@
     "text": "cartoon iris-out transition, bright pop with a magical sparkle shimmer opening up, playful game show",
     "duration": 0.9,
     "influence": 0.55
-  }
+  },
+  "lamp_click": {"text": "old metal desk lamp switch click followed by a short warm electric hum and a tiny filament flicker buzz, close mic", "duration": 1.2, "influence": 0.6},
+  "dossier_slide": {"text": "thick cardboard paper folder sliding fast across a wooden desk and stopping with a soft slap, cartoon", "duration": 0.9, "influence": 0.55},
+  "stamp_thud": {"text": "heavy rubber stamp slammed down hard on paper on a wooden desk, punchy thud with a short wooden knock, cartoon game show", "duration": 0.7, "influence": 0.6},
+  "dial_tick": {"text": "single crisp mechanical safe combination dial tick click, metallic, close, very short", "duration": 0.5, "influence": 0.7},
+  "tumbler_lock": {"text": "heavy steel vault lock tumbler falling into place, deep satisfying metallic clunk with a short ring", "duration": 1.0, "influence": 0.6},
+  "vault_open": {"text": "huge bank vault door unlocking: bolts retracting in sequence, pneumatic hiss, then the heavy steel door swinging open with a deep creak and a bright magical shimmer, cinematic but family friendly", "duration": 4.0, "influence": 0.5},
+  "glasses_ting": {"text": "playful sparkle ting with a quick swoosh as a pair of sunglasses flies through the air and lands, cartoon, bright", "duration": 1.2, "influence": 0.5}
 }
