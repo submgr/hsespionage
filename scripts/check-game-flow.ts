@@ -1,6 +1,6 @@
 /**
- * Phase gates and scene catch-up. Run with:
- *   node --experimental-strip-types scripts/check-game-flow.ts
+ * Pack structure, phase gates and scene catch-up. Run with:
+ *   npx jiti scripts/check-game-flow.ts
  */
 import assert from 'node:assert/strict';
 import { gameManager, ROUNDS } from '../server/utils/gameState.ts';
@@ -11,6 +11,17 @@ import {
   roundProgressLabel,
   shouldReplayRoundIntro,
 } from '../app/utils/gameScenes.ts';
+import { PRESETS } from '../server/data/presets.ts';
+import { checkPack } from '../server/utils/packCheck.ts';
+
+// US-02: every shipped pack passes the structure check; broken packs are refused with a reason.
+for (const [id, pack] of Object.entries(PRESETS)) assert.deepEqual(checkPack(pack.questions), [], `pack ${id}`);
+const goodPack = PRESETS['sci-belonging']!.questions;
+assert.match(checkPack(goodPack.slice(0, 10)).join(), /нужно 11/);
+assert.match(checkPack(goodPack.map((q, i) => (i === 3 ? { ...q, correctPercentage: 140 } : q))).join(), /вопрос 4/);
+assert.match(checkPack(goodPack.map((q, i) => (i === 5 ? { ...q, correctPercentage: goodPack[4]!.correctPercentage } : q))).join(), /пара 5\/6/);
+assert.match(checkPack(goodPack.map((q, i) => (i === 0 ? { ...q, text: ' ' } : q))).join(), /нет текста/);
+assert.deepEqual(checkPack(null), ['набор пуст']);
 
 assert.equal(roundProgressLabel('РАУНД 1', 0, 4), 'РАУНД 1 · вопрос 1 из 4');
 assert.equal(roundProgressLabel('ФИНАЛ', 8, 1), 'ФИНАЛ · вопрос 1 из 1');

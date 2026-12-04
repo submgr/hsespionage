@@ -2,6 +2,8 @@ import { Server as SocketServer } from 'socket.io';
 import type { Socket } from 'socket.io';
 import { gameManager, MAX_ACTIVE_GAMES } from '../utils/gameState';
 import { RESEARCH_PASSWORD } from '../utils/researchAuth';
+import { PRESETS } from '../data/presets';
+import { checkPack } from '../utils/packCheck';
 
 const ROOM_CREATE_WINDOW_MS = 60_000;
 const ROOM_CREATE_MAX = 3;
@@ -195,6 +197,14 @@ export default defineNitroPlugin((nitroApp) => {
                 if (gameManager.activeGameCount() >= MAX_ACTIVE_GAMES) {
                     socket.emit('error', 'Сервер перегружен: слишком много активных комнат. Попробуйте позже.');
                     return;
+                }
+                const presetId = options && typeof options === 'object' ? options.preset : undefined;
+                if (presetId !== undefined) {
+                    const problems = PRESETS[presetId] ? checkPack(PRESETS[presetId].questions) : [`набор «${presetId}» не найден`];
+                    if (problems.length) {
+                        socket.emit('error', `Набор вопросов не прошёл проверку: ${problems.join('; ')}`);
+                        return;
+                    }
                 }
                 const ip = clientIp(socket);
                 if (!allowRoomCreate(ip)) {
