@@ -1,0 +1,36 @@
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["Dynamic View: ВШЭшпионаж"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    subgraph 6 ["ВШЭшпионаж"]
+      style 6 fill:#ffffff,stroke:#20427d,color:#20427d
+
+      10["<div style='font-weight: bold'>Шлюз</div><div style='font-size: 70%; margin-top: 0px'>[Container: Traefik (university-gateway)]</div><div style='font-size: 80%; margin-top:10px'>TLS, HTTP→HTTPS, апгрейд<br />WebSocket</div>"]
+      style 10 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      11["<div style='font-weight: bold'>Игровой сервер</div><div style='font-size: 70%; margin-top: 0px'>[Container: Node 24, Nuxt 4 / Nitro, Socket.IO 4]</div><div style='font-size: 80%; margin-top:10px'>Модульный монолит в одном<br />Node-процессе:<br />Socket.IO-шлюз, игровой<br />движок, REST API<br />исследования, раздача статики</div>"]
+      style 11 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      17[("<div style='font-weight: bold'>Журнал сессий</div><div style='font-size: 70%; margin-top: 0px'>[Container: Файловая система (data/sessions)]</div><div style='font-size: 80%; margin-top:10px'>JSONL на диске сервера:<br />session_start, телеметрия<br />ответов, анкеты, session_end</div>")]
+      style 17 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      7["<div style='font-weight: bold'>Экран ведущего</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4, браузер на проекторе]</div><div style='font-size: 80%; margin-top:10px'>SPA-режим ведущего: сцены,<br />видео, музыка, озвучка,<br />таблица очков</div>"]
+      style 7 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      8["<div style='font-weight: bold'>Приложение игрока</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4, мобильный браузер]</div><div style='font-size: 80%; margin-top:10px'>Вход по коду/QR, аватар,<br />ответы (слайдер, выбор,<br />порядок), анкета</div>"]
+      style 8 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      9["<div style='font-weight: bold'>Кабинет исследователя</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4]</div><div style='font-size: 80%; margin-top:10px'>Создание комнаты с набором и<br />условием (/create), выгрузка<br />и аналитика (/admin)</div>"]
+      style 9 fill:#4a7fd6,stroke:#335895,color:#ffffff
+    end
+
+    4["<div style='font-weight: bold'>Объектное хранилище S3</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Timeweb Cloud S3<br />(s3.twcstorage.ru): архив<br />журналов сессий</div>"]
+    style 4 fill:#8a8a8a,stroke:#606060,color:#ffffff
+
+    9-. "<div>1. 1. create-game (пароль,<br />набор, условие)</div><div style='font-size: 70%'>[WSS + HTTPS]</div>" .->10
+    10-. "<div>2. 2. Сервер создаёт комнату,<br />отдаёт код</div><div style='font-size: 70%'>[HTTP + WebSocket]</div>" .->11
+    8-. "<div>3. 3. join-game по коду</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    7-. "<div>4. 4. start-game →<br />question-live</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    8-. "<div>5. 5. submit-guess</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    7-. "<div>6. 6. reveal-round → очки</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    11-. "<div>7. 7. GAME_OVER → JSONL</div><div style='font-size: 70%'>[fs]</div>" .->17
+    11-. "<div>8. 8. Копия в S3</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+
+  end

@@ -1,0 +1,207 @@
+# Тест-кейсы и прогоны прототипа. Все прогоны — реальные; сырые логи и отчёты — в evidence/.
+# Как воспроизвести:
+#   npm run build && RESEARCH_PASSWORD=… node .output/server/index.mjs          # сборка
+#   npx jiti scripts/check-game-flow.ts                                         # RUN-00
+#   RESEARCH_PASSWORD=… node scripts/e2e/play-match.mjs --dataset A             # RUN-01
+#   RESEARCH_PASSWORD=… node scripts/e2e/play-match.mjs --dataset B             # RUN-02
+#   RESEARCH_PASSWORD=… node scripts/e2e/play-match.mjs --dataset B --extra 39  # RUN-03 (42 телефона)
+# Лимит сервера — 3 новые комнаты в минуту с одного IP: между сериями прогонов ждать минуту.
+
+# Риски (из RAT-PoC + S1 добавлен при прототипировании): см. docs/prototype/README.md → «Риски».
+#   T1 клиент теряет состояние · T2 тяжёлые ассеты душат Wi-Fi · A1 падение процесса = конец комнаты
+#   B1 сложный вход · B2 наборы трудно готовить / битый набор · S1 посторонний создаёт комнаты и засоряет данные исследования
+
+datasets:
+  - id: DS-A
+    preset: sci-belonging
+    condition: treatment
+    players: [Аня, Борис]
+    answers: "слайдер 35/62 (+номер вопроса), пары A/B, порядок [0,1,2] / [2,1,0]"
+  - id: DS-B
+    preset: control-trivia
+    condition: control
+    players: [Вика, Гоша, Дина]
+    answers: "слайдер 10/50/90, пары B/B/A, порядок [1,0,2] / [0,2,1] / [2,0,1]"
+  - id: DS-B42
+    base: DS-B
+    players: "Вика, Гоша, Дина + «Агент 1…39» (42 телефона), сгенерированные ответы"
+
+cases:
+  - id: TC-01
+    title: Организатор создаёт комнату с набором и условием, получает код
+    kind: normal
+    scenario: SC-01
+    stories: [US-01, US-03]
+    path_step: P1
+    steps: create-game {password, preset, condition, researchConfig} → update-game
+    expected: Код из 4 символов, статус LOBBY, preset и condition как заданы
+    check_id: M-room
+
+  - id: TC-02
+    title: Игроки входят по коду, матч проходит 3 раунда (7 вопросов) до GAME_OVER
+    kind: normal
+    scenario: SC-01
+    stories: [US-03, US-04, US-06]
+    path_step: [P3, P4, P6]
+    steps: join-game ×N → start-game → (start-round-questions → question-live → submit-guess ×N → reveal-round → next-question)×7 → advance-round-leaderboard ×3 → submit-survey ×N → finish-survey-and-show-results
+    expected: Все N игроков в лобби; статус GAME_OVER после 7 вопросов; у всех конечные очки, хотя бы у одного > 0
+    check_id: [M-join, M-match, M-board]
+
+  - id: TC-03
+    title: Повторный ответ одного игрока не создаёт второй ответ
+    kind: edge
+    risk_ref: T1
+    scenario: SC-01
+    stories: [US-05]
+    path_step: P5
+    steps: Все ответили на вопрос 1 → игрок 1 отправляет submit-guess ещё раз (77)
+    expected: Ответов по-прежнему ровно N; у игрока 1 хранится последнее значение 77
+    check_id: E1
+
+  - id: TC-04
+    title: Обрыв телефона и возврат по имени в ту же сцену с теми же очками
+    kind: edge
+    risk_ref: T1
+    scenario: SC-01
+    stories: [US-07]
+    path_step: P6r
+    steps: После раскрытия вопроса 1 последний игрок рвёт сокет → новый сокет шлёт reconnect-player {roomCode, playerName}
+    expected: Сервер помечает игрока connected=false; reconnect-success содержит game.status = ROUND_RESULTS, те же очки, player.id = новый сокет
+    check_id: E3
+
+  - id: TC-05
+    title: Создание комнаты с неверным паролем запрещено
+    kind: edge
+    risk_ref: S1
+    scenario: SC-02
+    stories: [US-01]
+    path_step: P1
+    steps: "create-game {password: wrong-password}"
+    expected: error «Доступ запрещён…», комната не создаётся
+    check_id: E4
+
+  - id: TC-06
+    title: Ответ после раскрытия игнорируется
+    kind: edge
+    risk_ref: T1
+    scenario: SC-01
+    stories: [US-05]
+    path_step: P5
+    steps: reveal-round → игрок шлёт submit-guess (5)
+    expected: Набор ответов не меняется, статус ROUND_RESULTS
+    check_id: E2
+
+  - id: TC-07
+    title: Результат сессии сохранён и анонимизирован
+    kind: normal
+    scenario: SC-01
+    stories: [US-08]
+    path_step: P7
+    steps: После GAME_OVER найти data/sessions/session_<ROOM>_*.jsonl
+    expected: Файл есть; в session_start имена вида Anon_N и group_name = E2E-TEST; реальных имён игроков нет нигде в файле
+    check_id: M-save
+
+  - id: TC-08
+    title: Задержка «ответ → экран ведущего» под нагрузкой 42 телефона
+    kind: normal
+    scenario: SC-01
+    stories: [US-05]
+    path_step: P5
+    steps: 42 телефона по очереди шлют submit-guess на 7 вопросах; замер до update-game у ведущего, где виден этот ответ (рассылка на 43 сокета)
+    expected: p95 < 250 мс (бюджет RAT-PoC), 0 потерянных ответов
+    check_id: answer_to_host_p95
+
+  - id: TC-09
+    title: Битый или неизвестный набор вопросов отклоняется
+    kind: edge
+    risk_ref: B2
+    scenario: SC-01
+    stories: [US-02]
+    path_step: P2
+    steps: "(а) юнит — checkPack на 10 вопросах, проценте 140, ничьей в паре, пустом тексте, null; (б) сокет — create-game {preset: no-such-pack}"
+    expected: (а) ошибки с причиной, поставляемые наборы — без ошибок; (б) error «набор … не найден», комната не создаётся
+    check_id: [unit, E5]
+
+  - id: TC-10
+    title: API исследователя закрыто паролем и отдаёт аналитику
+    kind: normal
+    scenario: SC-02
+    stories: [US-13, US-18]
+    steps: GET /api/research/analytics без пароля; GET /api/research/files и /analytics с x-research-password
+    expected: 401 без пароля; 200 и success=true с паролем
+
+  - id: TC-11
+    title: Фазовые гейты — повторные/ранние команды не перематывают матч
+    kind: edge
+    risk_ref: T1
+    scenario: SC-01
+    stories: [US-04, US-05, US-06, US-07]
+    steps: scripts/check-game-flow.ts — старт пустого лобби, второй start-game, ответ до question-live, вход посреди матча, двойной next-question / advance, ушедший игрок не блокирует «все ответили»
+    expected: Все assert проходят
+
+runs:
+  - id: RUN-00
+    date: 2026-12-05
+    build: 3ae4f20
+    env: "macOS, Node 24.21, npx jiti (без сервера)"
+    cases: [TC-09, TC-11]
+    status: pass
+    evidence: evidence/unit-check-game-flow.log
+
+  - id: RUN-01
+    date: 2026-12-05
+    build: 3ae4f20
+    env: "nuxt build → node .output/server/index.mjs, localhost:3000, macOS, Node 24.21; тестовый скрипт — scripts/e2e/play-match.mjs из коммита с docs"
+    dataset: DS-A
+    room: GRFL
+    cases: [TC-01, TC-02, TC-03, TC-04, TC-05, TC-06, TC-07, TC-09]
+    status: pass
+    metrics: {create_room_ms: 1, join_ack_max_ms: 1, answer_to_host_p50_ms: 1, answer_to_host_p95_ms: 4, samples: 14, match_duration_ms: 5080}
+    evidence: [evidence/run-A.log, evidence/run-A.json, evidence/session-A.jsonl.txt]
+
+  - id: RUN-02
+    date: 2026-12-05
+    build: 3ae4f20
+    env: "nuxt build → node .output/server/index.mjs, localhost:3000, macOS, Node 24.21; тестовый скрипт — scripts/e2e/play-match.mjs из коммита с docs"
+    dataset: DS-B
+    room: KUCA
+    cases: [TC-01, TC-02, TC-03, TC-04, TC-05, TC-06, TC-07, TC-09]
+    status: pass
+    metrics: {create_room_ms: 1, join_ack_max_ms: 1, answer_to_host_p50_ms: 1, answer_to_host_p95_ms: 2, samples: 21, match_duration_ms: 5077}
+    evidence: [evidence/run-B.log, evidence/run-B.json, evidence/session-B.jsonl.txt]
+
+  - id: RUN-03
+    date: 2026-12-05
+    build: 3ae4f20
+    env: "nuxt build → node .output/server/index.mjs, localhost:3000, macOS, Node 24.21; 43 сокета (ведущий + 42 телефона) из одного процесса"
+    dataset: DS-B42
+    room: 8C6G
+    cases: [TC-01, TC-02, TC-03, TC-04, TC-06, TC-07, TC-08]
+    status: pass
+    metrics: {players: 42, answers_received: 294, answers_lost: 0, answer_to_host_p50_ms: 5, answer_to_host_p95_ms: 20, journal_records: 338}
+    evidence: [evidence/run-load42.log, evidence/run-load42.json]
+    limits: Сеть — loopback; Wi-Fi площадки здесь не моделируется (по RAT-PoC он насыщается первым). Ответы шлются по очереди, не залпом.
+
+  - id: RUN-04
+    date: 2026-12-05
+    build: "стенд play.hse.ru до автодеплоя 3ae4f20"
+    env: "https://play.hse.ru (Traefik → Docker/pm2), клиент — macOS, домашний интернет; режим --quick: только вопрос 1, без GAME_OVER и экспорта"
+    dataset: DS-B
+    room: JQ7C
+    cases: [TC-01, TC-03, TC-04, TC-05, TC-06, TC-09]
+    status: fail
+    metrics: {create_room_ms: 15, join_ack_max_ms: 100, answer_to_host_p95_ms: 29, samples: 3}
+    evidence: [evidence/run-prod-quick.log, evidence/run-prod-quick.json]
+    note: "E5 (TC-09б) не прошёл: на стенде ещё старая сборка без packCheck — неизвестный набор принимается. Остальные проверки по реальной сети — pass."
+
+  - id: RUN-05
+    date: 2026-12-05
+    build: "стенд play.hse.ru, повтор RUN-04 примерно через 15 мин после push — автодеплой ещё не подтянул 3ae4f20"
+    env: "https://play.hse.ru, клиент — macOS, домашний интернет; --quick"
+    dataset: DS-B
+    room: 9TF4
+    cases: [TC-01, TC-03, TC-04, TC-05, TC-06, TC-09]
+    status: fail
+    metrics: {create_room_ms: 15, join_ack_max_ms: 21, answer_to_host_p50_ms: 15, answer_to_host_p95_ms: 283, samples: 3}
+    evidence: [evidence/run-prod-quick-2.log, evidence/run-prod-quick-2.json]
+    note: "Снова только E5 (старая сборка). p95 по 3 замерам ненадёжен: один выброс 283 мс на домашнем канале. Для оценки реальной сети нужен прогон с --extra на стенде после деплоя."

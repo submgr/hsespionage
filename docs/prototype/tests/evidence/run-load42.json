@@ -1,0 +1,71 @@
+{
+  "dataset": "B",
+  "url": "http://localhost:3000",
+  "room": "8C6G",
+  "preset": "control-trivia",
+  "condition": "control",
+  "players": 42,
+  "finished_at": "2026-12-04T21:41:32.757Z",
+  "duration_ms": 7924,
+  "latency_ms": {
+    "create_room": 1,
+    "join_max": 1,
+    "answer_to_host_p50": 5,
+    "answer_to_host_p95": 20,
+    "answer_samples": 294
+  },
+  "session_file": "session_8C6G_2026-12-04T21-41-31-832Z_control_E2E-TEST.jsonl",
+  "checks": [
+    {
+      "id": "E4",
+      "ok": true,
+      "detail": "wrong password refused: Доступ запрещён: требуется пароль исследователя/ведущего"
+    },
+    {
+      "id": "E5",
+      "ok": true,
+      "detail": "unknown pack refused: Набор вопросов не прошёл проверку: набор «no-such-pack» не найден"
+    },
+    {
+      "id": "M-room",
+      "ok": true,
+      "detail": "room 8C6G created in 1 ms, status LOBBY"
+    },
+    {
+      "id": "M-join",
+      "ok": true,
+      "detail": "42/42 players in lobby, join ack 1 ms max"
+    },
+    {
+      "id": "E1",
+      "ok": true,
+      "detail": "repeat answer → answers=42 (players 42), stored 77"
+    },
+    {
+      "id": "E2",
+      "ok": true,
+      "detail": "answer after reveal ignored (status ROUND_RESULTS)"
+    },
+    {
+      "id": "E3",
+      "ok": true,
+      "detail": "dropped (connected=false) → reconnect-success in 2 ms, scene ROUND_RESULTS, score 0 (was 0)"
+    },
+    {
+      "id": "M-match",
+      "ok": true,
+      "detail": "match reached GAME_OVER after 7 questions"
+    },
+    {
+      "id": "M-board",
+      "ok": true,
+      "detail": "final board Агент 25:6000, Агент 22:5800, Агент 6:5200, Агент 19:5200, Агент 14:5000, Агент 33:5000, Дина:4800, Агент 28:4700, Агент 3:4600, Агент 16:4600, Агент 30:4600, Агент 11:4400, Агент 17:4400, Агент 27:4200, Агент 36:4200, Агент 38:4200, Агент 9:4000, Агент 8:3800, Агент 13:3800, Агент 35:3600, Агент 10:3300, Агент 37:3200, Агент 7:3100, Агент 34:3100, Агент 1:3000, Агент 4:3000, Агент 5:3000, Агент 24:3000, Агент 31:3000, Агент 32:3000, Агент 2:2500, Агент 21:2500, Агент 29:2300, Агент 18:2200, Агент 15:2100, Агент 26:2100, Вика:2000, Гоша:2000, Агент 12:2000, Агент 20:2000, Агент 23:2000, Агент 39:2000"
+    },
+    {
+      "id": "M-save",
+      "ok": true,
+      "detail": "session log session_8C6G_2026-12-04T21-41-31-832Z_control_E2E-TEST.jsonl: 338 records, names anonymized=true, group=E2E-TEST true"
+    }
+  ],
+  "status": "pass"
+}

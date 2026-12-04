@@ -1,0 +1,82 @@
+# Критический путь главного сценария через контейнеры (ID — из workspace.dsl).
+# Бюджеты — из RAT-PoC; "measured" — фактические замеры из tests/results.yaml.
+scenario: SC-01
+title: Провести матч в зале — от комнаты до сохранённого результата
+steps:
+  - id: P1
+    action: Организатор открывает /create и создаёт комнату (пароль, набор, условие)
+    story: US-01
+    container: game.researchConsole
+    via: [game.proxy, game.app]
+    event: "socket: create-game"
+    code: server/plugins/socket.io.ts
+    budget: "открыть игру ≤ 2 с"
+    measured: "create-game → код комнаты: 1 мс (локально); страница play.hse.ru/create: 0.35 с (curl)"
+  - id: P2
+    action: Сервер проверяет пароль и лимиты, берёт готовый набор (11 вопросов) и создаёт авторитетное состояние комнаты
+    story: US-02
+    container: game.app
+    event: gameManager.createGame → prepareGameQuestions
+    code: server/utils/gameState.ts
+    budget: "часть P1"
+  - id: P3
+    action: Экран ведущего показывает код и QR; игрок вводит код, выбирает аватар
+    story: US-03
+    container: game.playerApp
+    via: [game.proxy, game.app]
+    event: "socket: join-game → update-game (debounce 150 мс)"
+    code: app/pages/index.vue
+    budget: "вход ≤ 1 с"
+    measured: "ack ≤ 1 мс + 150 мс debounce лобби (локально)"
+  - id: P4
+    action: Ведущий запускает матч, вопрос становится «живым» — телефоны получают снапшот
+    story: US-04
+    container: game.hostScreen
+    via: [game.proxy, game.app]
+    event: "socket: start-game, start-round-questions, question-live → update-game"
+    code: server/utils/phaseGate.ts
+    budget: "получить вопрос p95 < 250 мс"
+  - id: P5
+    action: Игрок отвечает; сервер принимает ответ только в фазе PLAYING и только один слот на игрока
+    story: US-05
+    container: game.app
+    via: [game.playerApp, game.proxy]
+    event: "socket: submit-guess"
+    code: server/utils/gameState.ts
+    budget: "отправить ответ p95 < 250 мс"
+    measured: "см. tests/results.yaml → runs"
+    risk: T1
+    adr: ADR-04
+  - id: P6
+    action: Ведущий раскрывает ответ — сервер считает очки, экран показывает факт и таблицу
+    story: US-06
+    container: game.hostScreen
+    via: [game.proxy, game.app]
+    event: "socket: reveal-round → endRound → update-game"
+    code: server/utils/gameState.ts
+    budget: "раскрытие ≤ 500 мс"
+  - id: P6r
+    action: "(ветка) телефон оборвался — reconnect-player по имени возвращает текущий снапшот"
+    story: US-07
+    container: game.app
+    via: [game.playerApp, game.proxy]
+    event: "socket: reconnect-player → reconnect-success {player, game}"
+    code: server/utils/gameState.ts
+    risk: T1
+    adr: ADR-04
+  - id: P7
+    action: После анкеты — GAME_OVER; результат анонимизируется и пишется в журнал
+    story: US-08
+    container: game.sessionLog
+    via: [game.app]
+    event: exportSessionToS3 → uploadSessionLogToS3
+    code: server/utils/s3Service.ts
+    budget: "сохранить результат ≤ 500 мс"
+    adr: ADR-03a
+  - id: P8
+    action: Копия журнала уходит в S3 (если заданы ключи); ошибка не роняет комнату
+    story: US-08
+    container: s3
+    via: [game.app]
+    code: server/utils/s3Service.ts
+    adr: ADR-03a

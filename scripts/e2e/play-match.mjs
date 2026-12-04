@@ -107,7 +107,7 @@ host.on('update-game', (g) => { game = g; });
 const createdAt = Date.now();
 host.emit('create-game', {
   password: PASSWORD, preset: ds.preset, condition: ds.condition,
-  researchConfig: { groupName: 'E2E-TEST', groupType: 'test', facilitator: 'e2e script' },
+  groupName: 'E2E-TEST', facilitator: 'e2e script',
 });
 game = await once(host, 'update-game');
 const room = game.roomCode;
@@ -259,15 +259,17 @@ const dir = path.resolve('data/sessions');
 const file = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => f.includes(`_${room}_`)) : null;
 let savedLines = 0;
 let anonymized = false;
+let tagged = false;
 if (file) {
   const lines = fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   savedLines = lines.length;
   const start = lines.find((l) => l.type === 'session_start');
+  tagged = start?.group_name === 'E2E-TEST';
   anonymized = !!start && start.players.every((p) => /^Anon_\d+$/.test(p.name))
     && !ds.players.some((n) => JSON.stringify(lines).includes(n));
 }
-check('M-save', !!file && savedLines > 0 && anonymized,
-  file ? `session log ${file}: ${savedLines} records, names anonymized=${anonymized}` : 'no session log found (server not local?)');
+check('M-save', !!file && savedLines > 0 && anonymized && tagged,
+  file ? `session log ${file}: ${savedLines} records, names anonymized=${anonymized}, group=E2E-TEST ${tagged}` : 'no session log found (server not local?)');
 var sessionFile = file;
 }
 

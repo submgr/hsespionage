@@ -1,0 +1,61 @@
+{
+  "dataset": "B",
+  "url": "https://play.hse.ru",
+  "room": "9TF4",
+  "preset": "control-trivia",
+  "condition": "control",
+  "players": 3,
+  "finished_at": "2026-12-04T21:43:18.829Z",
+  "duration_ms": 9407,
+  "latency_ms": {
+    "create_room": 15,
+    "join_max": 21,
+    "answer_to_host_p50": 15,
+    "answer_to_host_p95": 283,
+    "answer_samples": 3
+  },
+  "session_file": null,
+  "checks": [
+    {
+      "id": "E4",
+      "ok": true,
+      "detail": "wrong password refused: Доступ запрещён: требуется пароль исследователя/ведущего"
+    },
+    {
+      "id": "E5",
+      "ok": false,
+      "detail": "unknown pack refused: null"
+    },
+    {
+      "id": "M-room",
+      "ok": true,
+      "detail": "room 9TF4 created in 15 ms, status LOBBY"
+    },
+    {
+      "id": "M-join",
+      "ok": true,
+      "detail": "3/3 players in lobby, join ack 21 ms max"
+    },
+    {
+      "id": "E1",
+      "ok": true,
+      "detail": "repeat answer → answers=3 (players 3), stored 77"
+    },
+    {
+      "id": "E2",
+      "ok": true,
+      "detail": "answer after reveal ignored (status ROUND_RESULTS)"
+    },
+    {
+      "id": "E3",
+      "ok": true,
+      "detail": "dropped (connected=false) → reconnect-success in 30 ms, scene ROUND_RESULTS, score 600 (was 600)"
+    },
+    {
+      "id": "M-quick",
+      "ok": true,
+      "detail": "stopped after question 1 at ROUND_RESULTS (no export)"
+    }
+  ],
+  "status": "fail"
+}

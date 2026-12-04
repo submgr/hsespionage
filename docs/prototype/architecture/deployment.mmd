@@ -1,0 +1,25 @@
+%% Развёртывание стенда play.hse.ru (фактическое)
+flowchart LR
+  subgraph Hall["Зал (Wi‑Fi площадки)"]
+    P["📱 Телефоны игроков<br/>мобильный браузер"]
+    H["🖥️ Ноутбук ведущего → проектор<br/>браузер, /"]
+  end
+  R["💻 Организатор<br/>/create, /admin"]
+
+  subgraph VM["Сервер университета (Linux)"]
+    T["Traefik<br/>university-gateway<br/>TLS Let's Encrypt, WS upgrade"]
+    subgraph C["Docker: hsespionage (node:24) или pm2"]
+      N["Nuxt 4 / Nitro<br/>Socket.IO + gameManager (in‑memory)<br/>REST /api/research"]
+      F[("data/sessions<br/>JSONL")]
+    end
+  end
+  S3[("Timeweb S3<br/>sessions/*.jsonl")]
+  GH["GitHub main"]
+
+  P -- "WSS /socket.io" --> T
+  H -- "WSS + HTTPS (статика, видео, аудио)" --> T
+  R -- "HTTPS" --> T
+  T -- "HTTP :3000" --> N
+  N -- "fs" --> F
+  N -- "S3 API" --> S3
+  GH -. "deploy.sh: git pull → npm ci → build → pm2 restart" .-> C

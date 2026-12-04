@@ -1,0 +1,45 @@
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["C4 L2 — ВШЭшпионаж: контейнеры фактической сборки"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    1["<div style='font-weight: bold'>Ведущий</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Создаёт комнату, выводит<br />экран на проектор, ведёт матч</div>"]
+    style 1 fill:#1f3b73,stroke:#152950,color:#ffffff
+    2["<div style='font-weight: bold'>Игрок</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Школьник в зале: входит по<br />коду со своего телефона,<br />отвечает на вопросы</div>"]
+    style 2 fill:#1f3b73,stroke:#152950,color:#ffffff
+    3["<div style='font-weight: bold'>Организатор / исследователь</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Выбирает набор вопросов и<br />условие, после сессии<br />выгружает анонимные<br />результаты</div>"]
+    style 3 fill:#1f3b73,stroke:#152950,color:#ffffff
+    4["<div style='font-weight: bold'>Объектное хранилище S3</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Timeweb Cloud S3<br />(s3.twcstorage.ru): архив<br />журналов сессий</div>"]
+    style 4 fill:#8a8a8a,stroke:#606060,color:#ffffff
+
+    subgraph 6 ["ВШЭшпионаж"]
+      style 6 fill:#ffffff,stroke:#20427d,color:#20427d
+
+      10["<div style='font-weight: bold'>Шлюз</div><div style='font-size: 70%; margin-top: 0px'>[Container: Traefik (university-gateway)]</div><div style='font-size: 80%; margin-top:10px'>TLS, HTTP→HTTPS, апгрейд<br />WebSocket</div>"]
+      style 10 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      11["<div style='font-weight: bold'>Игровой сервер</div><div style='font-size: 70%; margin-top: 0px'>[Container: Node 24, Nuxt 4 / Nitro, Socket.IO 4]</div><div style='font-size: 80%; margin-top:10px'>Модульный монолит в одном<br />Node-процессе:<br />Socket.IO-шлюз, игровой<br />движок, REST API<br />исследования, раздача статики</div>"]
+      style 11 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      17[("<div style='font-weight: bold'>Журнал сессий</div><div style='font-size: 70%; margin-top: 0px'>[Container: Файловая система (data/sessions)]</div><div style='font-size: 80%; margin-top:10px'>JSONL на диске сервера:<br />session_start, телеметрия<br />ответов, анкеты, session_end</div>")]
+      style 17 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      7["<div style='font-weight: bold'>Экран ведущего</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4, браузер на проекторе]</div><div style='font-size: 80%; margin-top:10px'>SPA-режим ведущего: сцены,<br />видео, музыка, озвучка,<br />таблица очков</div>"]
+      style 7 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      8["<div style='font-weight: bold'>Приложение игрока</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4, мобильный браузер]</div><div style='font-size: 80%; margin-top:10px'>Вход по коду/QR, аватар,<br />ответы (слайдер, выбор,<br />порядок), анкета</div>"]
+      style 8 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      9["<div style='font-weight: bold'>Кабинет исследователя</div><div style='font-size: 70%; margin-top: 0px'>[Container: Vue 3 / Nuxt 4]</div><div style='font-size: 80%; margin-top:10px'>Создание комнаты с набором и<br />условием (/create), выгрузка<br />и аналитика (/admin)</div>"]
+      style 9 fill:#4a7fd6,stroke:#335895,color:#ffffff
+    end
+
+    1-. "<div>Показывает матч в зале</div><div style='font-size: 70%'>[HTTPS]</div>" .->7
+    2-. "<div>Играет с телефона</div><div style='font-size: 70%'>[HTTPS]</div>" .->8
+    3-. "<div>Готовит комнату, выгружает<br />результаты</div><div style='font-size: 70%'>[HTTPS]</div>" .->9
+    7-. "<div>Команды ведущего, получает<br />снапшоты</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    8-. "<div>Вход, ответы, переподключение</div><div style='font-size: 70%'>[WSS / Socket.IO]</div>" .->10
+    9-. "<div>create-game с паролем; REST<br />/api/research</div><div style='font-size: 70%'>[WSS + HTTPS]</div>" .->10
+    10-. "<div>Проксирует</div><div style='font-size: 70%'>[HTTP + WebSocket]</div>" .->11
+    11-. "<div>Пишет JSONL</div><div style='font-size: 70%'>[fs]</div>" .->17
+    11-. "<div>Загружает JSONL</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+    11-. "<div>Пишет/читает журналы сессий</div><div style='font-size: 70%'>[fs]</div>" .->17
+    11-. "<div>Архивирует журналы</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+
+  end

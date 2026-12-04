@@ -1,0 +1,71 @@
+{
+  "dataset": "A",
+  "url": "http://localhost:3000",
+  "room": "GRFL",
+  "preset": "sci-belonging",
+  "condition": "treatment",
+  "players": 2,
+  "finished_at": "2026-12-04T21:41:19.588Z",
+  "duration_ms": 5080,
+  "latency_ms": {
+    "create_room": 1,
+    "join_max": 1,
+    "answer_to_host_p50": 1,
+    "answer_to_host_p95": 4,
+    "answer_samples": 14
+  },
+  "session_file": "session_GRFL_2026-12-04T21-41-18-680Z_treatment_E2E-TEST.jsonl",
+  "checks": [
+    {
+      "id": "E4",
+      "ok": true,
+      "detail": "wrong password refused: Доступ запрещён: требуется пароль исследователя/ведущего"
+    },
+    {
+      "id": "E5",
+      "ok": true,
+      "detail": "unknown pack refused: Набор вопросов не прошёл проверку: набор «no-such-pack» не найден"
+    },
+    {
+      "id": "M-room",
+      "ok": true,
+      "detail": "room GRFL created in 1 ms, status LOBBY"
+    },
+    {
+      "id": "M-join",
+      "ok": true,
+      "detail": "2/2 players in lobby, join ack 1 ms max"
+    },
+    {
+      "id": "E1",
+      "ok": true,
+      "detail": "repeat answer → answers=2 (players 2), stored 77"
+    },
+    {
+      "id": "E2",
+      "ok": true,
+      "detail": "answer after reveal ignored (status ROUND_RESULTS)"
+    },
+    {
+      "id": "E3",
+      "ok": true,
+      "detail": "dropped (connected=false) → reconnect-success in 0 ms, scene ROUND_RESULTS, score 400 (was 400)"
+    },
+    {
+      "id": "M-match",
+      "ok": true,
+      "detail": "match reached GAME_OVER after 7 questions"
+    },
+    {
+      "id": "M-board",
+      "ok": true,
+      "detail": "final board Аня:5700, Борис:2400"
+    },
+    {
+      "id": "M-save",
+      "ok": true,
+      "detail": "session log session_GRFL_2026-12-04T21-41-18-680Z_treatment_E2E-TEST.jsonl: 18 records, names anonymized=true, group=E2E-TEST true"
+    }
+  ],
+  "status": "pass"
+}

@@ -1,0 +1,26 @@
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["C4 L1 — ВШЭшпионаж: контекст"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    1["<div style='font-weight: bold'>Ведущий</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Создаёт комнату, выводит<br />экран на проектор, ведёт матч</div>"]
+    style 1 fill:#1f3b73,stroke:#152950,color:#ffffff
+    2["<div style='font-weight: bold'>Игрок</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Школьник в зале: входит по<br />коду со своего телефона,<br />отвечает на вопросы</div>"]
+    style 2 fill:#1f3b73,stroke:#152950,color:#ffffff
+    3["<div style='font-weight: bold'>Организатор / исследователь</div><div style='font-size: 70%; margin-top: 0px'>[Person]</div><div style='font-size: 80%; margin-top:10px'>Выбирает набор вопросов и<br />условие, после сессии<br />выгружает анонимные<br />результаты</div>"]
+    style 3 fill:#1f3b73,stroke:#152950,color:#ffffff
+    4["<div style='font-weight: bold'>Объектное хранилище S3</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Timeweb Cloud S3<br />(s3.twcstorage.ru): архив<br />журналов сессий</div>"]
+    style 4 fill:#8a8a8a,stroke:#606060,color:#ffffff
+    5["<div style='font-weight: bold'>ElevenLabs TTS</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Озвучка реплик ведущей.<br />Только на этапе сборки<br />контента, в рантайме не<br />вызывается</div>"]
+    style 5 fill:#8a8a8a,stroke:#606060,color:#ffffff
+    6["<div style='font-weight: bold'>ВШЭшпионаж</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Матч на 3 раунда + анкета;<br />авторитетное состояние<br />комнаты на сервере</div>"]
+    style 6 fill:#2f5fb3,stroke:#20427d,color:#ffffff
+
+    1-. "<div>Показывает матч в зале</div><div style='font-size: 70%'>[HTTPS]</div>" .->6
+    2-. "<div>Играет с телефона</div><div style='font-size: 70%'>[HTTPS]</div>" .->6
+    3-. "<div>Готовит комнату, выгружает<br />результаты</div><div style='font-size: 70%'>[HTTPS]</div>" .->6
+    6-. "<div>Загружает JSONL</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+    5-. "<div>Готовые mp3-реплики кладутся<br />в public/audio при сборке</div><div style='font-size: 70%'>[офлайн]</div>" .->6
+
+  end

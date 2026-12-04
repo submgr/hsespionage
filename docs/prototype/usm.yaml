@@ -1,0 +1,329 @@
+# User Story Map прототипа «ВШЭшпионаж».
+# Источник требований — RAT-PoC (Must/Should/Could, риски T1/T2/A1/B1/B2).
+# status: done | partial | todo;  stage: MVP | MUP | later
+# verification: ссылки на кейсы в tests/results.yaml (ID кейсов) и на код.
+product: ВШЭшпионаж
+build: 3ae4f20
+updated: 2026-12-05
+team:
+  - name: Арам Вирабян
+    roles: [разработка, гейм-дизайн, архитектура, тестирование, развёртывание]
+
+roles:
+  - id: R-ORG
+    name: Организатор / исследователь
+  - id: R-HOST
+    name: Ведущий (экран в зале)
+  - id: R-PLAYER
+    name: Игрок (телефон)
+  - id: R-SYS
+    name: Система (игровой сервер)
+
+scenarios:
+  - id: SC-01
+    title: Провести матч в зале — от комнаты до сохранённого результата
+    main: true
+    roles: [R-ORG, R-HOST, R-PLAYER, R-SYS]
+    stories: [US-01, US-02, US-03, US-04, US-05, US-06, US-07, US-08]
+    critical_path: architecture/path.yaml
+    verification:
+      cases: [TC-01, TC-02, TC-03, TC-04, TC-05, TC-06, TC-07, TC-08]
+      runs: [RUN-01, RUN-02, RUN-03]
+      result: pass
+      note: Матч проходит целиком (7 вопросов → анкета → GAME_OVER → журнал) на двух наборах данных и под нагрузкой 42 телефона.
+
+  - id: SC-02
+    title: Подготовить исследовательскую сессию и выгрузить анонимные результаты
+    main: false
+    roles: [R-ORG, R-SYS]
+    stories: [US-01, US-02, US-08, US-13, US-18]
+    verification:
+      cases: [TC-01, TC-05, TC-08]
+      runs: [RUN-01, RUN-02]
+      result: partial
+      note: Создание комнаты с набором и условием и анонимный журнал проверены автотестом. Выгрузка через /admin проверяется вручную на демо (см. docs/prototype/README.md, шаг 6).
+
+stories:
+  # ---------------- MUST ----------------
+  - id: US-01
+    scenario: SC-01
+    role: R-ORG
+    goal: выбрать готовый набор вопросов и условие (treatment / control) при создании комнаты
+    benefit: не готовить вопросы вручную перед каждой сессией (риск B2)
+    acceptance:
+      - На /create доступны наборы sci-belonging и control-trivia и поле условия
+      - Без верного пароля исследователя комната не создаётся
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: []
+    code: [app/pages/create.vue, server/data/presets.ts]
+    verification: [TC-01, TC-05]
+
+  - id: US-02
+    scenario: SC-01
+    role: R-SYS
+    goal: проверить структуру набора до создания комнаты
+    benefit: битый или неизвестный набор не превращает исследовательскую сессию в случайные вопросы
+    acceptance:
+      - Ровно 11 вопросов, у каждого текст и процент 0–100
+      - В парах (5/6, 7/8) и тройке (9–11) нет одинаковых процентов
+      - Неизвестный набор → ошибка «набор … не найден», комната не создаётся
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-01]
+    code: [server/utils/packCheck.ts, server/plugins/socket.io.ts]
+    verification: [TC-06, TC-09]
+
+  - id: US-03
+    scenario: SC-01
+    role: R-HOST
+    goal: создать комнату и вывести код (и QR) на экран
+    benefit: зал входит без регистрации и установки приложения (риск B1)
+    acceptance:
+      - Код из 4 символов появляется на экране сразу после создания
+      - Игрок, введя код, появляется в лобби у всех (≤ 1 с)
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-02]
+    code: [app/components/host/HostLobby.vue, server/plugins/socket.io.ts]
+    verification: [TC-01, TC-02]
+
+  - id: US-04
+    scenario: SC-01
+    role: R-PLAYER
+    goal: войти по коду, выбрать аватар и получить актуальную сцену
+    benefit: телефон всегда показывает то же, что экран в зале
+    acceptance:
+      - join-game по существующему коду добавляет игрока; по несуществующему — ошибка «Комната не найдена»
+      - Новый игрок не может войти в уже идущий матч
+      - Каждое изменение состояния приходит снапшотом update-game
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-03]
+    code: [app/pages/index.vue, app/components/player/PlayerSkinPicker.vue, server/utils/gameState.ts]
+    verification: [TC-02, TC-06]
+
+  - id: US-05
+    scenario: SC-01
+    role: R-PLAYER
+    goal: ответить на вопрос, а ведущему — переключать сцены
+    benefit: сервер — единственный источник правды; повтор и опоздание не ломают счёт (риск T1)
+    acceptance:
+      - Ответ принимается только в фазе PLAYING после question-live
+      - На игрока хранится один ответ; повторная отправка заменяет его, а не добавляет второй
+      - Ответ после раскрытия игнорируется
+      - Отправка ответа p95 < 250 мс
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-04]
+    code: [server/utils/gameState.ts, server/utils/phaseGate.ts]
+    verification: [TC-03, TC-04, TC-08]
+
+  - id: US-06
+    scenario: SC-01
+    role: R-HOST
+    goal: показать залу правильный ответ, очки и победителя
+    benefit: момент «вау» и соревнование — ядро игры
+    acceptance:
+      - reveal-round считает очки за раунд (слайдер, пары, порядок)
+      - После 7 вопросов и анкеты — GAME_OVER и финальная таблица
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-05]
+    code: [server/utils/gameState.ts, app/components/host/HostRoundResults.vue, app/components/game/JackboxScoreBoard.vue]
+    verification: [TC-02, TC-07]
+
+  - id: US-07
+    scenario: SC-01
+    role: R-PLAYER
+    goal: после обрыва связи вернуться в ту же сцену с теми же очками
+    benefit: обрыв Wi-Fi не выбивает игрока из матча (риск T1)
+    acceptance:
+      - reconnect-player по имени возвращает {player, game} с текущей фазой
+      - Очки и ответы переносятся на новый сокет
+      - Отключённый игрок не блокирует «все ответили»
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-04]
+    code: [server/utils/gameState.ts, server/plugins/socket.io.ts, app/utils/gameScenes.ts]
+    verification: [TC-04]
+
+  - id: US-08
+    scenario: SC-01
+    role: R-SYS
+    goal: сохранить результаты сессии
+    benefit: исследование получает данные, без персональных данных
+    acceptance:
+      - На GAME_OVER пишется JSONL (session_start, телеметрия, анкеты, session_end)
+      - Имена заменены на Anon_N; демо-комнаты не экспортируются
+      - Копия уходит в S3, если заданы ключи; ошибка S3 не роняет комнату
+    moscow: must
+    status: done
+    stage: MVP
+    depends_on: [US-06]
+    code: [server/utils/s3Service.ts, server/utils/gameState.ts]
+    verification: [TC-07]
+
+  # ---------------- SHOULD ----------------
+  - id: US-09
+    scenario: SC-02
+    role: R-ORG
+    goal: предпросмотр набора перед сессией
+    benefit: организатор видит вопросы заранее
+    acceptance: [Список 11 вопросов набора с процентами виден до создания комнаты]
+    moscow: should
+    status: todo
+    stage: MUP
+    depends_on: [US-02]
+    note: /api/research/preview — это предпросмотр журнала сессии, не набора
+
+  - id: US-10
+    scenario: SC-01
+    role: R-HOST
+    goal: пауза и перезапуск раунда
+    benefit: можно переждать сбой в зале
+    acceptance: [Ведущий может приостановить таймер и переиграть текущий вопрос]
+    moscow: should
+    status: partial
+    stage: MUP
+    depends_on: [US-06]
+    note: Ведущий сам двигает сцены (start-round-questions / reveal / next). Пошаговые ◀ ▶ есть только в демо-режиме (demo-step).
+
+  - id: US-11
+    scenario: SC-01
+    role: R-PLAYER
+    goal: вход по QR и диагностика связи
+    benefit: меньше ошибок ввода кода
+    acceptance: [QR на экране ведёт сразу в комнату; телефон показывает состояние соединения]
+    moscow: should
+    status: partial
+    stage: MVP
+    depends_on: [US-03]
+    note: QR и сканер есть (HostLobby.vue, QrJoinScanner.client.vue); отдельной диагностики связи нет — только автопереподключение.
+
+  - id: US-12
+    scenario: SC-01
+    role: R-HOST
+    goal: режим низкой нагрузки
+    benefit: слабый Wi-Fi площадки не душит матч (риск T2)
+    acceptance: [Телефоны не грузят видео и музыку; тяжёлые медиа только на экране ведущего]
+    moscow: should
+    status: partial
+    stage: MVP
+    depends_on: []
+    note: Тяжёлые медиа (видео, музыка, озвучка) грузит только экран ведущего; на телефонах аватары рисуются офлайн (DiceBear). Отдельного переключателя нет.
+
+  - id: US-13
+    scenario: SC-02
+    role: R-ORG
+    goal: отчёт по сессии
+    benefit: быстрый взгляд на результат без ручной обработки
+    acceptance: [/admin показывает список сессий, предпросмотр журнала и сводную аналитику]
+    moscow: should
+    status: done
+    stage: MVP
+    depends_on: [US-08]
+    code: [app/pages/admin.vue, server/api/research/analytics.get.ts, server/api/research/preview.get.ts]
+    verification: [TC-10]
+
+  # ---------------- COULD ----------------
+  - id: US-14
+    role: R-ORG
+    goal: редактор наборов
+    benefit: свои вопросы без программиста
+    acceptance: [Создать и сохранить набор из 11 вопросов через UI с той же проверкой US-02]
+    moscow: could
+    status: todo
+    stage: later
+    depends_on: [US-02]
+
+  - id: US-15
+    role: R-ORG
+    goal: несколько комнат одновременно
+    benefit: несколько залов на одном сервере
+    acceptance: [Независимые комнаты на одном процессе]
+    moscow: could
+    status: partial
+    stage: MVP
+    depends_on: [US-03]
+    note: Сервер держит до 50 комнат (MAX_ACTIVE_GAMES), лимит 3 новые комнаты в минуту с IP; панели управления комнатами нет.
+
+  - id: US-16
+    role: R-PLAYER
+    goal: свои аксессуары аватара
+    benefit: самовыражение, узнаваемость на экране
+    acceptance: [Шляпа / очки / наушники выбираются в лобби]
+    moscow: could
+    status: done
+    stage: MVP
+    depends_on: [US-04]
+    code: [app/components/player/PlayerSkinPicker.vue]
+
+  - id: US-17
+    role: R-HOST
+    goal: новые режимы раундов
+    benefit: реиграбельность
+    acceptance: [Новый тип раунда подключается без переписывания движка]
+    moscow: could
+    status: todo
+    stage: later
+    depends_on: [US-06]
+    note: Тип confidence заложен в движке, в матч не включён.
+
+  - id: US-18
+    scenario: SC-02
+    role: R-ORG
+    goal: экспорт аналитики
+    benefit: данные для статистики вне игры
+    acceptance: [Выгрузка журналов (JSONL / CSV) из /admin по паролю]
+    moscow: could
+    status: done
+    stage: MVP
+    depends_on: [US-08]
+    code: [server/api/research/export.get.ts, server/api/research/download.get.ts]
+
+mvp:
+  scope: [US-01, US-02, US-03, US-04, US-05, US-06, US-07, US-08]
+  definition: Главный сценарий SC-01 проходит целиком на стенде play.hse.ru с двумя наборами данных; обрыв телефона не выбивает игрока; результаты анонимны и сохранены.
+  checkpoint:
+    date: 2026-12-05
+    build: 3ae4f20
+    result: >-
+      Все 8 Must-историй done. SC-01 пройден автотестом на прод-сборке (nuxt build) на двух наборах
+      (A: sci-belonging/treatment/2 игрока, B: control-trivia/control/3 игрока) и под нагрузкой 42 телефона:
+      ответ → экран ведущего p95 = 20 мс (локально), 0 потерянных ответов, журнал записан и анонимизирован.
+      Пограничные случаи (повторный и поздний ответ, переподключение, неверный пароль, неизвестный набор) — pass.
+    evidence: tests/results.yaml
+  history:
+    - date: 2026-09-17
+      result: RAT-пилот в школах (данные RAT-PoC) — 10 сессий, 122 подключения, 89 дошли до финальной формы
+    - date: 2026-10-08
+      result: Догон сцены и переподключение игрока/ведущего (US-07)
+    - date: 2026-12-01
+      result: Фазовые гейты — повторные команды не перематывают и не пропускают сцены
+    - date: 2026-12-05
+      result: Проверка набора (US-02) + сквозной автотест SC-01
+  architecture_changes:
+    - id: AC-1
+      what: "Хранилище: PostgreSQL + Prisma (ADR-03 в RAT-PoC) → JSONL-журнал на диске + копия в S3"
+      why: Данные пишутся один раз в конце сессии и читаются только для аналитики; транзакции и схема БД в MVP не нужны, а отказ БД в зале — лишний риск (см. RAT-PoC — «при ошибке сохранения держать комнату в памяти»)
+      adr: ADR-03a
+    - id: AC-2
+      what: "Сервер: Nginx + Fastify + Socket.IO → Traefik + Nuxt 4 / Nitro с Socket.IO в том же процессе"
+      why: Один код и один деплой для экрана, телефонов, API и сокетов — модульный монолит ADR-02 в одном Node-процессе
+      adr: ADR-02
+    - id: AC-3
+      what: Авторитетное состояние комнаты — в памяти процесса (gameManager), снапшот на каждое изменение
+      why: Закрывает T1 (клиент теряет состояние); риск A1 (падение процесса = конец комнаты) принят для MVP
+      adr: ADR-04
+    - id: AC-4
+      what: Добавлена проверка набора перед созданием комнаты (packCheck)
+      why: Неизвестный preset раньше тихо подменялся случайными вопросами — опасно для исследования
+      adr: ADR-04

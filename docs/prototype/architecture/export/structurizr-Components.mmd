@@ -1,0 +1,44 @@
+graph LR
+  linkStyle default fill:#ffffff
+
+  subgraph diagram ["C4 L3 — Игровой сервер (справочно)"]
+    style diagram fill:#ffffff,stroke:#ffffff
+
+    4["<div style='font-weight: bold'>Объектное хранилище S3</div><div style='font-size: 70%; margin-top: 0px'>[Software System]</div><div style='font-size: 80%; margin-top:10px'>Timeweb Cloud S3<br />(s3.twcstorage.ru): архив<br />журналов сессий</div>"]
+    style 4 fill:#8a8a8a,stroke:#606060,color:#ffffff
+
+    subgraph 6 ["ВШЭшпионаж"]
+      style 6 fill:#ffffff,stroke:#20427d,color:#20427d
+
+      subgraph 11 ["Игровой сервер"]
+        style 11 fill:#ffffff,stroke:#335895,color:#335895
+
+        12["<div style='font-weight: bold'>Socket.IO-шлюз</div><div style='font-size: 70%; margin-top: 0px'>[Component: server/plugins/socket.io.ts]</div><div style='font-size: 80%; margin-top:10px'>События<br />create/join/start/submit/reveal/reconnect,<br />рассылка update-game в<br />комнату, лимиты (пароль, 3<br />комнаты/мин, 50 комнат)</div>"]
+        style 12 fill:#85aef0,stroke:#5d79a8,color:#000000
+        13["<div style='font-weight: bold'>Игровой движок (gameManager)</div><div style='font-size: 70%; margin-top: 0px'>[Component: server/utils/gameState.ts, server/utils/phaseGate.ts]</div><div style='font-size: 80%; margin-top:10px'>Авторитетное in-memory<br />состояние комнат, фазовые<br />гейты, подсчёт очков,<br />переподключение</div>"]
+        style 13 fill:#85aef0,stroke:#5d79a8,color:#000000
+        14["<div style='font-weight: bold'>Наборы вопросов</div><div style='font-size: 70%; margin-top: 0px'>[Component: server/data/presets.ts]</div><div style='font-size: 80%; margin-top:10px'>Готовые наборы sci-belonging<br />/ control-trivia, 11 вопросов<br />строго по порядку</div>"]
+        style 14 fill:#85aef0,stroke:#5d79a8,color:#000000
+        15["<div style='font-weight: bold'>REST API исследования</div><div style='font-size: 70%; margin-top: 0px'>[Component: server/api/research/*]</div><div style='font-size: 80%; margin-top:10px'>verify, files, export,<br />download, analytics; доступ<br />по паролю</div>"]
+        style 15 fill:#85aef0,stroke:#5d79a8,color:#000000
+        16["<div style='font-weight: bold'>Экспорт сессии</div><div style='font-size: 70%; margin-top: 0px'>[Component: server/utils/s3Service.ts]</div><div style='font-size: 80%; margin-top:10px'>Анонимизация (Anon_N) и<br />запись JSONL локально + в S3</div>"]
+        style 16 fill:#85aef0,stroke:#5d79a8,color:#000000
+      end
+
+      10["<div style='font-weight: bold'>Шлюз</div><div style='font-size: 70%; margin-top: 0px'>[Container: Traefik (university-gateway)]</div><div style='font-size: 80%; margin-top:10px'>TLS, HTTP→HTTPS, апгрейд<br />WebSocket</div>"]
+      style 10 fill:#4a7fd6,stroke:#335895,color:#ffffff
+      17[("<div style='font-weight: bold'>Журнал сессий</div><div style='font-size: 70%; margin-top: 0px'>[Container: Файловая система (data/sessions)]</div><div style='font-size: 80%; margin-top:10px'>JSONL на диске сервера:<br />session_start, телеметрия<br />ответов, анкеты, session_end</div>")]
+      style 17 fill:#4a7fd6,stroke:#335895,color:#ffffff
+    end
+
+    10-. "<div>Проксирует сокеты</div><div style='font-size: 70%'>[WebSocket]</div>" .->12
+    10-. "<div>Проксирует REST</div><div style='font-size: 70%'>[HTTP]</div>" .->15
+    12-. "<div>Вызывает переходы фаз</div><div style='font-size: 70%'>[вызов в процессе]</div>" .->13
+    13-. "<div>Берёт набор при создании<br />комнаты</div><div style='font-size: 70%'>[импорт]</div>" .->14
+    13-. "<div>GAME_OVER → экспорт (кроме<br />демо)</div><div style='font-size: 70%'>[async]</div>" .->16
+    16-. "<div>Пишет JSONL</div><div style='font-size: 70%'>[fs]</div>" .->17
+    16-. "<div>Загружает JSONL</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+    15-. "<div>Читает журналы</div><div style='font-size: 70%'>[fs]</div>" .->17
+    15-. "<div>Читает журналы</div><div style='font-size: 70%'>[HTTPS, S3 API]</div>" .->4
+
+  end
