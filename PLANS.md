@@ -6,7 +6,7 @@ Shared working notes: what's planned, what's waiting on media, and the music map
 
 | File | What | Status |
 |---|---|---|
-| `public/images/missions/r2-office.jpg` | Painted backdrop, round 2: noir office at night. Keep the bottom ~45% and the top centre empty (the desk and lamp are drawn in code). | optional; coded room works without it |
+| `public/images/missions/r2-office.jpg` | Painted backdrop, round 2: night office wall with an arched window and cork board (no desk: the dossiers are pinned to the wall in code). Original: `admin/library/r2-office-original.png`. Fills the screen anchored left, nothing pinned to it, so it can be swapped freely. | ✅ in place (2026-12-04) |
 | `public/images/missions/r3-vault.jpg` | Painted backdrop, round 3: vault room with a blank-fronted safe (dials/wheel/key drawn onto its door in code; lightning flashes in the glass roof). Original: `admin/library/r3-vault-original.png`. If the picture is replaced, re-measure the door rectangle (see `.mi-set.is-photo .mi-vault` in `HostMissionIntro.vue`). | ✅ in place (2026-12-04) |
 | `public/video/crow-r2.webm` | Crow cutscene before round 2's first question: Ворона with two dossiers, peeks into one, sits in the armchair. Ends on the first frame of `question-loop.webm`. | needed |
 | `public/video/crow-r3.webm` | Same for round 3: golden key, lowers her glasses and winks, armchair. | needed |
@@ -66,6 +66,7 @@ Scripts are in `scripts/music/analysis/`. Run them with `python3 -I`; they need 
 - `envelope.py FILE [step]`: coarse loudness over time.
 
 ## Done recently
+- Round 2 intro: Ворона drops in on a rope at the top right (`public/video/crow-rope-in|loop.webm|.mov`, green screen keyed with `scripts/video/keygreen.py`; originals in `admin/library/video/`). The descent starts at 12.9 s on the music, so she drops in on the narrator's pause and is hanging still by «шпионы»; then the swing loops until the iris closes. To key a new green-screen clip: `python3 -I scripts/video/keygreen.py IN.mp4 public/video/NAME [--from S]` → `NAME.webm` (VP9 + alpha, Chrome/Edge/Firefox) and `NAME.mov` (HEVC + alpha, Safari).
 - Rounds 2–3: the narrator reacts to how the room did, 1.1 s after the stamp / vault-open hit (`app/utils/revealReactions.ts`, lines in `scripts/voice/lines-reactions-r23.json`, 11 slots × 2 takes). It replaces the generic post-list reaction for that question. Round 1 keeps the generic one.
 - Round 1: as each row files into the list, the player's avatar arcs off the pie rim into it (`flyToRow` in `HostRoundResults.vue`).
 

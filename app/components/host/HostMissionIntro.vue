@@ -23,6 +23,8 @@ const props = defineProps<{
   facts: RoundIntroFact[]
   stage: MissionStage
   beat: number | null
+  /** Round 2: Ворона on a rope, cued on the music by the page: descends centre stage, then moves aside. */
+  crowRope?: 'off' | 'center' | 'side'
   muted: boolean
 }>()
 
@@ -75,6 +77,28 @@ const scheduleStorm = () => {
   })
 }
 onMounted(scheduleStorm)
+
+// Ворона on a rope (dossier round): the descent plays once, then the swing loops. Both clips are
+// keyed (transparent) and framed identically, so the loop takes over on the descent's last frame;
+// the descent stays up until the loop is actually playing, so there's never an empty frame.
+const ropeIn = ref<HTMLVideoElement | null>(null)
+const ropeLoop = ref<HTMLVideoElement | null>(null)
+const ropePhase = ref<'off' | 'in' | 'loop'>('off')
+watch(() => props.crowRope, (cue) => {
+  if (!cue || cue === 'off' || ropePhase.value !== 'off') return
+  const v = ropeIn.value
+  if (!v) return
+  ropePhase.value = 'in'
+  v.currentTime = 0
+  void v.play().catch(() => { ropePhase.value = 'off' })
+})
+const onRopeInEnded = () => {
+  const loop = ropeLoop.value
+  if (!loop) return
+  loop.currentTime = 0
+  void loop.play().catch(() => {})
+}
+const onRopeLoopPlaying = () => { ropePhase.value = 'loop' }
 
 // ── Sound cues ───────────────────────────────────────────────────────────
 let timers: number[] = []
@@ -150,7 +174,7 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
 <template>
   <div
     class="mi"
-    :class="[`is-${mission.kind}`, `stage-${stage}`, { 'is-docked': docked, 'has-photo': photoVault }]"
+    :class="[`is-${mission.kind}`, `stage-${stage}`, { 'is-docked': docked, 'has-photo': backdropState === 'ok' }]"
     :style="{ '--accent': theme.accentColor, '--glow': theme.glowColor }"
   >
     <div class="mi-frame">
@@ -172,7 +196,6 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
 
       <!-- ── DOSSIER: lamp, desk, two folders ───────────────────────────── -->
       <template v-if="mission.kind === 'dossier'">
-        <div class="mi-desk" aria-hidden="true" />
         <div
           class="mi-lamp"
           :class="{ 'is-searching': beat === 0, 'is-on-b': beat === 2 }"
@@ -185,6 +208,10 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
         </div>
 
         <div v-if="stageAtLeast('props')" class="mi-folders" aria-hidden="true">
+          <!-- Investigation-board string between the two suspects' pins (frame units, 100×56.25). -->
+          <svg class="mi-string" viewBox="0 0 100 56.25" preserveAspectRatio="none">
+            <path d="M 32.4 24.3 Q 46.5 29.8 60.6 24.3" />
+          </svg>
           <div
             v-for="side in ['a', 'b']"
             :key="side"
@@ -192,6 +219,7 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
             :class="`is-${side}`"
           >
             <div class="mi-folder is-ghost" :class="{ 'is-shown': reached(1) }" />
+            <span class="mi-pin" />
             <div class="mi-folder">
               <div class="mi-folder-tab">ДОСЬЕ</div>
               <div class="mi-folder-photo">
@@ -206,6 +234,37 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
             <div v-if="reached(1)" class="mi-pair-chip">ПАРА {{ side === 'a' ? '1' : '2' }}</div>
             <div v-if="side === 'b' && reached(2)" class="mi-points">+1000</div>
           </div>
+        </div>
+
+        <!-- Ворона drops in on a rope (descent once → swing loop). Safari gets HEVC-with-alpha,
+             everyone else VP9-with-alpha (video/quicktime is skipped by Chrome/Firefox). -->
+        <!-- Cold open: the room sits in heavy shadow until the lamp comes on. -->
+        <div class="mi-shroud" aria-hidden="true" />
+
+        <div class="mi-rope-crow" :class="[`is-${ropePhase}`, { 'is-center': crowRope === 'center' }]" aria-hidden="true">
+          <video
+            ref="ropeIn"
+            class="mi-rope-video is-in"
+            muted
+            playsinline
+            preload="auto"
+            @ended="onRopeInEnded"
+          >
+            <source src="/video/crow-rope-in.mov" type='video/quicktime; codecs="hvc1"'>
+            <source src="/video/crow-rope-in.webm" type="video/webm">
+          </video>
+          <video
+            ref="ropeLoop"
+            class="mi-rope-video is-loop"
+            muted
+            playsinline
+            loop
+            preload="auto"
+            @playing="onRopeLoopPlaying"
+          >
+            <source src="/video/crow-rope-loop.mov" type='video/quicktime; codecs="hvc1"'>
+            <source src="/video/crow-rope-loop.webm" type="video/webm">
+          </video>
         </div>
       </template>
 
@@ -350,18 +409,6 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
 }
 
 /* ── Dossier: desk ────────────────────────────────────────────────────── */
-.mi-desk {
-  position: absolute;
-  left: calc(-30 * var(--u));
-  right: calc(-30 * var(--u));
-  top: calc(31 * var(--u));
-  bottom: calc(-12 * var(--u));
-  background:
-    linear-gradient(180deg, rgba(255, 220, 170, 0.18) 0, rgba(255, 220, 170, 0) calc(0.6 * var(--u))),
-    repeating-linear-gradient(92deg, rgba(0, 0, 0, 0.08) 0 calc(0.3 * var(--u)), transparent calc(0.3 * var(--u)) calc(2.4 * var(--u))),
-    linear-gradient(180deg, #6b4127 0%, #4a2b19 45%, #2a180d 100%);
-  box-shadow: 0 calc(-0.4 * var(--u)) calc(1.2 * var(--u)) rgba(0, 0, 0, 0.6);
-}
 
 /* ── Dossier: lamp (pivot at the top; the cone turns with it) ─────────── */
 .mi-lamp {
@@ -464,29 +511,78 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
 
 .mi-folder-slot {
   position: absolute;
-  top: calc(25.5 * var(--u));
+  top: calc(24 * var(--u));
   width: calc(23 * var(--u));
   height: calc(15 * var(--u));
 }
 
+/* No desk: the dossiers are pinned to the wall like an investigation board, left of centre,
+   so Ворона has the right edge to herself. */
 .mi-folder-slot.is-a {
-  left: calc(19 * var(--u));
+  left: calc(21 * var(--u));
   animation: mi-slide-a 520ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
 }
 
 .mi-folder-slot.is-b {
-  right: calc(19 * var(--u));
+  left: calc(49 * var(--u));
   animation: mi-slide-b 520ms cubic-bezier(0.2, 0.9, 0.3, 1.15) 0.12s both;
 }
 
+/* Thrown in from the side, slapped onto the wall (overshoot), then they hang still. */
 @keyframes mi-slide-a {
-  from { transform: translateX(calc(-55 * var(--u))) rotate(-14deg); }
-  to { transform: translateX(0) rotate(-4deg); }
+  0% { transform: translate(calc(-55 * var(--u)), calc(-6 * var(--u))) rotate(-24deg) scale(1.1); }
+  70% { transform: translate(0, 0) rotate(-2deg) scale(0.97); }
+  100% { transform: translate(0, 0) rotate(-4deg) scale(1); }
 }
 
 @keyframes mi-slide-b {
-  from { transform: translateX(calc(55 * var(--u))) rotate(14deg); }
-  to { transform: translateX(0) rotate(3.5deg); }
+  0% { transform: translate(calc(55 * var(--u)), calc(-6 * var(--u))) rotate(24deg) scale(1.1); }
+  70% { transform: translate(0, 0) rotate(1.5deg) scale(0.97); }
+  100% { transform: translate(0, 0) rotate(3.5deg) scale(1); }
+}
+
+/* Red pushpin at the top of each dossier, pressed in after the slap. */
+.mi-pin {
+  position: absolute;
+  left: 50%;
+  top: calc(-0.6 * var(--u));
+  z-index: 3;
+  width: calc(1.6 * var(--u));
+  height: calc(1.6 * var(--u));
+  margin-left: calc(-0.8 * var(--u));
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ff8a8a 0%, #e11d48 45%, #8f0f2e 100%);
+  box-shadow: 0 calc(0.35 * var(--u)) calc(0.5 * var(--u)) rgba(0, 0, 0, 0.55);
+  animation: mi-pin-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.6) 0.5s both;
+}
+.mi-folder-slot.is-b .mi-pin { animation-delay: 0.62s; }
+@keyframes mi-pin-in {
+  from { transform: translateY(calc(-3 * var(--u))) scale(1.8); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* The string draws itself from pin А to pin Б once both are in. */
+.mi-string {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  overflow: visible;
+  pointer-events: none;
+}
+.mi-string path {
+  fill: none;
+  stroke: #e11d48;
+  stroke-width: 0.28;
+  stroke-linecap: round;
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  filter: drop-shadow(0 0.3px 0.3px rgba(0, 0, 0, 0.6));
+  animation: mi-string-draw 600ms ease-out 0.85s forwards;
+}
+@keyframes mi-string-draw {
+  to { stroke-dashoffset: 0; }
 }
 
 .mi-folder {
@@ -670,8 +766,8 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
 
 .mi-points {
   position: absolute;
-  right: calc(-9 * var(--u));
-  top: calc(3 * var(--u));
+  right: calc(-4 * var(--u));
+  top: calc(-3.4 * var(--u));
   color: #fde047;
   font-size: calc(3.4 * var(--u));
   font-weight: 900;
@@ -1111,6 +1207,72 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
     animation: none;
   }
 }
+
+/* ── Ворона on a rope (dossier round), right edge ────────────────────── */
+/* Clips are 720×1280 (9:16); the rope runs off their top edge, Ворона hangs in the lower half
+   and swings out to the right in the loop. */
+.mi-rope-crow {
+  position: absolute;
+  /* Ворона's body spans ~57–90% of the clip's height and swings out to ~89% of its width:
+     she hangs above folder Б's «+1000» and never leaves the right edge. */
+  left: calc(73.2 * var(--u)); /* hugging the right edge; the swing's kick just brushes it */
+  top: calc(-4 * var(--u)); /* head ≈19u, feet ≈45u: below the middle; the rope still runs off the top */
+  width: calc(32.4 * var(--u));
+  height: calc(57.6 * var(--u));
+  z-index: 5;
+  pointer-events: none;
+  /* Centre stage (bigger) → her spot at the right edge; origin = her rope, so she stays on it. */
+  transform-origin: 45% 0;
+  transition: transform 1.3s cubic-bezier(0.65, 0, 0.35, 1);
+  /* Warm the studio-lit clip toward the lamp-lit office. */
+  filter: brightness(0.9) sepia(0.08) drop-shadow(0 calc(1 * var(--u)) calc(1.4 * var(--u)) rgba(0, 0, 0, 0.45));
+}
+.mi-rope-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  visibility: hidden;
+}
+.mi-rope-crow.is-in .mi-rope-video.is-in,
+.mi-rope-crow.is-loop .mi-rope-video.is-loop {
+  visibility: visible;
+}
+
+/* Her right-edge spot puts her centre at ≈87.8u; centre stage is 50u (lifted a little, since the
+   1.2× scale from the rope's top pushes her down). */
+.mi-rope-crow.is-center {
+  transform: translate(calc(-37.8 * var(--u)), calc(-9.4 * var(--u))) scale(1.2);
+}
+
+/* Painted office (public/images/missions/r2-office.jpg, 16:9, wall + window only): it fills the
+   whole screen anchored left, so the window and the cork board are always in shot; the coded
+   desk stands in front of the wall. Nothing is pinned to the picture, so any aspect works. */
+.is-dossier.has-photo .mi-backdrop-img {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  object-fit: cover;
+  object-position: 0% 50%;
+  filter: brightness(0.72) saturate(0.85);
+}
+
+/* Cold open shadow: darker overall, near-black at the edges; lifts with the lamp. */
+.mi-shroud {
+  position: absolute;
+  inset: calc(-12 * var(--u)) calc(-30 * var(--u));
+  z-index: 4;
+  pointer-events: none;
+  background: radial-gradient(ellipse 26% 52% at 50% 46%, rgba(3, 4, 10, 0.42) 0%, rgba(3, 4, 10, 0.76) 55%, rgba(1, 2, 6, 0.9) 100%);
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+.stage-dark .mi-shroud { opacity: 1; }
+/* No lamp in the dark: it fades in with its light. */
+.is-dossier .mi-lamp { transition: opacity 0.5s ease; }
+.is-dossier.stage-dark .mi-lamp { opacity: 0; }
 
 /* ── The set (camera) ─────────────────────────────────────────────────── */
 .mi-set,

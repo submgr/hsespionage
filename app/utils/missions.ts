@@ -28,7 +28,17 @@ export type Mission = {
   lightsAt: number;
   propsAt: number;
   cues: MissionCue[];
+  /**
+   * Optional: Ворона on a rope (clips public/video/crow-rope-in|loop). `crowRopeAt`: music seconds
+   * the descent clip starts (centre stage, in the dark); `crowSideAt`: she glides to the right edge
+   * and swings there on a loop until the scene closes.
+   */
+  crowRopeAt?: number;
+  crowSideAt?: number;
 };
+
+/** The descent clip is trimmed to start on an empty frame; Ворона enters the picture this much later. */
+export const CROW_ROPE_ENTRY_S = 0.17;
 
 /** Music alone after each hit before the narrator speaks: the cinematic breath. */
 export const MISSION_LINE_DELAY_S = 1.0;
@@ -45,8 +55,13 @@ export const MISSIONS: Partial<Record<number, Mission>> = {
   1: {
     kind: 'dossier',
     backdrop: '/images/missions/r2-office.jpg',
-    lightsAt: 0.43,
-    propsAt: 4.86,
+    // Cold open: the room is dark (heavy vignette) and Ворона sneaks down a rope in the centre over
+    // the quiet intro. A bar before the band she glides to the side, the shadow lifts with the lamp,
+    // the folders slide in, and the title lands on the band entry (beats at 97.6 bpm from 4.86).
+    lightsAt: 7.93,
+    propsAt: 8.55,
+    crowRopeAt: 0.43 - CROW_ROPE_ENTRY_S,
+    crowSideAt: 7.32,
     cues: [
       { slot: 'r2_mission_open', beat: null, at: 9.2 },
       { slot: 'r2_mission_rule1', beat: 0, at: 21.16 },

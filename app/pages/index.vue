@@ -720,6 +720,8 @@ const missionBeat = ref<number | null>(null);
 const missionStage = ref<MissionStage>('dark');
 /** While the mission intro runs, the music dips only a little under the narrator (keeps the vibe). */
 const missionIntroActive = ref(false);
+/** Round 2: Ворона on a rope — 'center' (descends in the dark), then 'side' (swings at the right edge). */
+const missionCrowRope = ref<'off' | 'center' | 'side'>('off');
 /** Rounds 2–3: the narrator's outcome line after the reveal climax (ducks the bed gently, like the intros). */
 const outcomeReactionActive = ref(false);
 /** Question key whose outcome was already voiced, so the post-list generic reaction stays quiet. */
@@ -1049,6 +1051,7 @@ const playMissionIntro = async (isCurrent: () => boolean) => {
   stopRoundSlideCycle();
   missionBeat.value = null;
   missionStage.value = 'dark';
+  missionCrowRope.value = 'off';
   missionIntroActive.value = true;
   try {
     startTensionBed(0, MISSION_BEDS[game.value?.currentRound ?? 0]);
@@ -1063,6 +1066,13 @@ const playMissionIntro = async (isCurrent: () => boolean) => {
     const until = async (t: number) => {
       while (isCurrent() && clock() < t) await wait(Math.min(40, Math.max(8, (t - clock()) * 1000 - 8)));
     };
+
+    if (mission.crowRopeAt !== undefined) {
+      const inAt = mission.crowRopeAt;
+      const sideAt = mission.crowSideAt ?? inAt;
+      void until(inAt).then(() => { if (isCurrent()) missionCrowRope.value = 'center'; });
+      void until(sideAt).then(() => { if (isCurrent()) missionCrowRope.value = 'side'; });
+    }
 
     await until(mission.lightsAt);
     if (!isCurrent()) return;
@@ -3733,6 +3743,7 @@ watch(currentScene, (newScene) => {
   if (newScene === 'round_intro') {
     missionBeat.value = null;
     missionStage.value = 'dark';
+    missionCrowRope.value = 'off';
     if (currentMission.value && !hostRoundOnReel.value) {
       // Missions run their own sound (lamp/vault SFX, round bed) from playMissionIntro.
     } else if (!hostRoundOnReel.value) {
@@ -5233,6 +5244,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
             :facts="currentRoundFactsList"
             :stage="missionStage"
             :beat="missionBeat"
+            :crow-rope="missionCrowRope"
             :muted="isMuted"
           />
         </Transition>
