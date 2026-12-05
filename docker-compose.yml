@@ -15,6 +15,8 @@ services:
   hsespionage:
     build: .
     image: hsespionage:latest
+    # Local image, not on Docker Hub: never pull it, rebuild on every deploy (Portainer "re-pull" too).
+    pull_policy: build
     container_name: hsespionage
     restart: unless-stopped
     environment:
