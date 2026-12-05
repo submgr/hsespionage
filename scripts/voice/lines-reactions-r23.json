@@ -2,14 +2,14 @@
   "_comment": "Ведущая реагирует на исход раскрытия в раундах 2–3 (после удара штампа / открытия сейфа). Выбор слота — app/utils/revealReactions.ts. Коротко, 3–5 с. Ударение: «Воро́на». Без [whispers]. Подкалываем игроков в зале, не студентов из данных. node scripts/voice/generate.mjs --file scripts/voice/lines-reactions-r23.json",
   "r2_react_all": [
     {
-      "text": "[excited] Агент раскрыт — и раскрыли его все! [pause] [chuckles] Бедняга даже пальто снять не успел.",
+      "text": "[excited] Весь зал поставил на победителя! [pause] [chuckles] У второго вообще без шансов было.",
       "pauses": [
         0.5
       ],
       "tempo": 1.05
     },
     {
-      "text": "[impressed] Единогласно! [pause] [playfully] Шпиону сегодня явно не повезло с публикой.",
+      "text": "[impressed] Единогласно! [pause] [playfully] Тут даже судья не нужен.",
       "pauses": [
         0.5
       ],
@@ -18,14 +18,14 @@
   ],
   "r2_react_most": [
     {
-      "text": "[pleased] Большинство его вычислило! [pause] [mischievously] Остальные, кажется, сами работают под прикрытием.",
+      "text": "[pleased] Большинство угадало! [pause] [mischievously] А остальные, видимо, болели за андердога.",
       "pauses": [
         0.5
       ],
       "tempo": 1.05
     },
     {
-      "text": "[playfully] Почти весь зал его раскусил. [pause] [chuckles] Почти.",
+      "text": "[playfully] Почти весь зал угадал. [pause] [chuckles] Почти.",
       "pauses": [
         0.6
       ],
@@ -34,14 +34,14 @@
   ],
   "r2_react_split": [
     {
-      "text": "[intrigued] Зал раскололся пополам! [pause] [conspiratorially] Похоже, шпион успел поработать и среди вас.",
+      "text": "[intrigued] Зал раскололся пополам! [pause] [conspiratorially] Вот это батл — и на экране, и у вас.",
       "pauses": [
         0.5
       ],
       "tempo": 1.05
     },
     {
-      "text": "[mischievously] Половина за одно досье, половина за другое. [pause] [playfully] Вот это работа под прикрытием!",
+      "text": "[mischievously] Половина за одно досье, половина за другое. [pause] [playfully] Вот это напряжение!",
       "pauses": [
         0.5
       ],
@@ -50,14 +50,14 @@
   ],
   "r2_react_few": [
     {
-      "text": "[surprised] Раскусили его немногие! [pause] [playfully] Остальные, признавайтесь: он вам просто понравился?",
+      "text": "[surprised] Угадали немногие! [pause] [playfully] Остальные, признавайтесь, сердцем болели?",
       "pauses": [
         0.5
       ],
       "tempo": 1.05
     },
     {
-      "text": "[deadpan] Хорош агент. [pause] [chuckles] Почти весь зал обвёл вокруг пальца.",
+      "text": "[deadpan] Ну, неожиданно. [pause] [chuckles] Почти весь зал поставил не на того.",
       "pauses": [
         0.55
       ],
@@ -66,14 +66,14 @@
   ],
   "r2_react_one": [
     {
-      "text": "[dramatically] Один-единственный агент его раскусил! [pause] [warmly] Вот кто спас честь отдела.",
+      "text": "[dramatically] Угадал всего один человек! [pause] [warmly] Вот кто спас честь отдела.",
       "pauses": [
         0.5
       ],
       "tempo": 1.05
     },
     {
-      "text": "[gasps] Всего один! [pause] [excited] Одна верная догадка на весь зал — и прямо в цель.",
+      "text": "[gasps] Всего один! [pause] [excited] Одна догадка на весь зал — и прямо в цель.",
       "pauses": [
         0.5
       ],
@@ -82,14 +82,14 @@
   ],
   "r2_react_none": [
     {
-      "text": "[mock-serious] Ушёл! [pause] Двойной агент обвёл вокруг пальца весь зал. [laughs]",
+      "text": "[mock-serious] Никто! [pause] Аутсайдер взял и выиграл батл. [laughs]",
       "pauses": [
         0.55
       ],
       "tempo": 1.05
     },
     {
-      "text": "[sighs theatrically] Никто… [pause] [mischievously] А шпион уже пьёт кофе и смеётся над нами.",
+      "text": "[sighs theatrically] Никто… [pause] [mischievously] А победитель там уже празднует.",
       "pauses": [
         0.6
       ],

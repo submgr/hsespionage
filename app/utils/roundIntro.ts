@@ -30,7 +30,7 @@ export const roundTheme = (roundIdx: number) => {
     case 1:
       return {
         numberLabel: 'РАУНД 2',
-        subtitle: 'МИССИЯ: ДОСЬЕ',
+        subtitle: 'ФАКТ ПРОТИВ ФАКТА',
         gradient: 'from-amber-300 via-yellow-300 to-orange-400',
         titleColor: '#fbbf24',
         accentColor: '#f59e0b',
@@ -88,26 +88,26 @@ export const ROUND_FACTS: RoundIntroFact[][] = [
       visualType: 'scoring',
     },
   ],
-  // Round 1: higher_lower — «Двойной агент» (HostMissionIntro, kind 'dossier')
+  // Round 1: higher_lower — «Батл» (HostMissionIntro, kind 'dossier')
   [
     {
       tag: 'ЦЕЛЬ',
       badge: 'А ИЛИ Б',
-      headline: 'В каком досье процент выше? Это и есть двойной агент',
+      headline: 'Два факта выходят на батл. У кого процент выше?',
       icon: '🕵️',
       visualType: 'ab',
     },
     {
       tag: 'ФОРМАТ',
       badge: '2 ПАРЫ',
-      headline: 'Всего две пары досье — каждая ошибка на виду',
+      headline: 'Всего два батла — каждая ошибка на виду',
       icon: '📁',
       visualType: 'duel',
     },
     {
       tag: 'НАГРАДА',
       badge: '1000 ОЧКОВ',
-      headline: 'Раскрыли агента — забираете 1000 очков',
+      headline: 'Угадали победителя — забираете 1000 очков',
       icon: '⚡',
       visualType: 'scoring',
     },

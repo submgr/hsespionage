@@ -35,7 +35,7 @@ import { ROUND_FACTS, roundTheme } from '~/utils/roundIntro';
 import { roundProgressLabel, shouldReplayRoundIntro } from '~/utils/gameScenes';
 import { rankPlayersForResults, scoreDiff } from '~/utils/roundResults';
 import { RESULTS_FALL_MS, TOPIC_WHEEL_LOCK_AT_MS, TOPIC_WHEEL_OPENER_TAKE, TOPIC_WHEEL_TOTAL_MS } from '~/utils/topicWheel';
-import { CROW_CUE_GAP_S, CROW_DEFAULT_VIDEO, CROW_VIDEOS, crowCuesForRound } from '~/utils/crowCutscenes';
+import { CROW_CUE_GAP_S, CROW_DEFAULT_LOOP, CROW_DEFAULT_VIDEO, CROW_LOOPS, CROW_VIDEOS, crowCuesForRound } from '~/utils/crowCutscenes';
 import { OUTCOME_BREATH_MS, OUTCOME_TAIL_MS, outcomeReactionSlot } from '~/utils/revealReactions';
 import ScrollingName from '~/components/player/ScrollingName.vue';
 import PlayerChoiceQuestion from '~/components/player/PlayerChoiceQuestion.vue';
@@ -90,7 +90,7 @@ const readRoomFromRoute = (): string => {
 const ROUND_INFO = [
   { type: 'slider' as RoundType, name: 'Разведка боем', emoji: '🟢', description: 'Угадай процент с помощью слайдера', questionCount: 4 },
   // Display names only; the server keeps its own round names (they go into the research export).
-  { type: 'higher_lower' as RoundType, name: 'Двойной агент', emoji: '🟡', description: 'Где процент выше: А или Б?', questionCount: 2 },
+  { type: 'higher_lower' as RoundType, name: 'Батл', emoji: '🟡', description: 'Где процент выше: А или Б?', questionCount: 2 },
   { type: 'ordering' as RoundType, name: 'Шифр сейфа', emoji: '🔴', description: 'Расставь от большего процента к меньшему', questionCount: 1 },
 ];
 
@@ -1307,15 +1307,17 @@ const hostLobbyNext: Record<HostLobbyClip, HostLobbyClip> = {
 const QUESTION_ENTER_VIDEO_SRC = CROW_DEFAULT_VIDEO;
 /** Rounds whose own crow cutscene file exists (probed on mount); others reuse round 1's video. */
 const crowVideoReady = ref<Record<number, boolean>>({ 0: true });
+const isVideoFile = (src: string) =>
+  fetch(src, { method: 'HEAD' })
+    .then((res) => res.ok && (res.headers.get('content-type') ?? '').startsWith('video/'))
+    .catch(() => false);
 const probeCrowVideos = () => {
   for (const [idx, src] of Object.entries(CROW_VIDEOS)) {
-    if (!src || src === CROW_DEFAULT_VIDEO) continue;
-    void fetch(src, { method: 'HEAD' })
-      .then((res) => {
-        const type = res.headers.get('content-type') ?? '';
-        if (res.ok && type.startsWith('video/')) crowVideoReady.value = { ...crowVideoReady.value, [idx]: true };
-      })
-      .catch(() => {});
+    const loop = CROW_LOOPS[Number(idx)];
+    if (!src || !loop || src === CROW_DEFAULT_VIDEO) continue;
+    void Promise.all([isVideoFile(src), isVideoFile(loop)]).then(([enterOk, loopOk]) => {
+      if (enterOk && loopOk) crowVideoReady.value = { ...crowVideoReady.value, [idx]: true };
+    });
   }
 };
 const crowRoundUsesOwnVideo = (roundIndex: number) => crowVideoReady.value[roundIndex] === true;
@@ -1323,7 +1325,10 @@ const questionEnterSrc = computed(() => {
   const idx = game.value?.currentRound ?? 0;
   return crowRoundUsesOwnVideo(idx) ? CROW_VIDEOS[idx] ?? QUESTION_ENTER_VIDEO_SRC : QUESTION_ENTER_VIDEO_SRC;
 });
-const QUESTION_LOOP_VIDEO_SRC = '/video/question-loop.webm';
+const questionLoopSrc = computed(() => {
+  const idx = game.value?.currentRound ?? 0;
+  return crowRoundUsesOwnVideo(idx) ? CROW_LOOPS[idx] ?? CROW_DEFAULT_LOOP : CROW_DEFAULT_LOOP;
+});
 const QUESTION_ENTER_FALLBACK_MS = 23000;
 // Question video embedded audio reduced by 20% in-player (0.78 -> 0.62, 0.48 -> 0.38, 0.16 -> 0.13) without re-encoding.
 const QUESTION_ENTER_VOLUME = 0.62;
@@ -2985,7 +2990,7 @@ const startResultsScene = async () => {
   };
 
   if (roundType === 'higher_lower') {
-    // «Двойной агент»: dossiers land on two bar hits, the lamp sweeps, swings into the music's breath,
+    // «Батл»: dossiers land on two bar hits, the lamp sweeps, swings into the music's breath,
     // and the stamp comes down on the big hit.
     await runRevealSteps([
       { at: revealCues[0], fallbackMs: 2500, run: () => { hlRevealPhase.value = 'showA'; hostSfx('dossier_slide', 0.3); } },
@@ -4978,7 +4983,7 @@ const getScoreDiff = (playerId: string) => scoreDiff(game.value, playerId);
       <video
         v-if="shouldPreloadQuestionVideos"
         ref="hostQuestionLoopVideo"
-        :src="QUESTION_LOOP_VIDEO_SRC"
+        :src="questionLoopSrc"
         class="question-bg-video absolute inset-0 z-[1] w-full h-full min-w-full min-h-full object-cover object-center pointer-events-none transition-opacity duration-200"
         :class="isHostQuestionBg ? 'opacity-100' : 'opacity-0'"
         :muted="isMuted || hostQuestionClip !== 'loop'"

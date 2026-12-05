@@ -7,8 +7,8 @@ import type { RoundIntroFact, RoundTheme } from '~/utils/roundIntro'
  * Host intro for rounds 2–3 (missions). Everything is drawn in code; an optional painted
  * backdrop (room only) sits underneath when its file exists.
  *
- *   dossier («Двойной агент»): a desk lamp flickers on over two dossiers; the lamp swings between
- *     them, a second pair stacks behind, a «ДВОЙНОЙ АГЕНТ» stamp lands on one.
+ *   dossier («Батл»): a desk lamp flickers on over two dossiers; the lamp swings between
+ *     them, a second pair stacks behind, a «ВЫШЕ ↑» stamp lands on one.
  *   vault («Шифр сейфа»): the Archive's vault door; the dials spin to the code, a golden key goes
  *     in, the tumblers lock one by one and light leaks round the door.
  *
@@ -229,7 +229,7 @@ const DIAL_LABELS = ['БОЛЬШЕ', 'СРЕДНЕ', 'МЕНЬШЕ'] as const
               <div class="mi-folder-letter">{{ side === 'a' ? 'А' : 'Б' }}</div>
               <div class="mi-folder-lines"><i /><i /><i /></div>
               <div class="mi-folder-secret">СЕКРЕТНО</div>
-              <div v-if="side === 'b' && reached(2)" class="mi-agent-stamp">ДВОЙНОЙ<br>АГЕНТ</div>
+              <div v-if="side === 'b' && reached(2)" class="mi-agent-stamp">ВЫШЕ ↑</div>
             </div>
             <div v-if="reached(1)" class="mi-pair-chip">ПАРА {{ side === 'a' ? '1' : '2' }}</div>
             <div v-if="side === 'b' && reached(2)" class="mi-points">+1000</div>

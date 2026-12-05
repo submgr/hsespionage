@@ -1,30 +1,47 @@
 {
-  "_comment": "Ворона — катсцены раундов 2 и 3. НЕ ГЕНЕРИРОВАТЬ, пока нет видео (public/video/crow-r2.webm, crow-r3.webm): текст и тайминги подгоняются под то, что Ворона реально делает в кадре. Тайминги — app/utils/crowCutscenes.ts. node scripts/voice/generate.mjs --file scripts/voice/lines-crow-r23.json",
+  "_comment": "Ворона — катсцены раундов 2 и 3. r2 (столовая) — готово; r3 НЕ ГЕНЕРИРОВАТЬ, пока нет видео crow-r3.webm: текст и тайминги подгоняются под то, что Ворона реально делает в кадре. Тайминги — app/utils/crowCutscenes.ts. node scripts/voice/generate.mjs --file scripts/voice/lines-crow-r23.json",
   "crow_r2_arrive": [
     {
-      "text": "[playfully] А вот и Воро́на — и, кажется, с уликами. [pause] [conspiratorially] Два досье, и одно из них явно что-то скрывает.",
-      "pauses": [0.5],
+      "text": "[conspiratorially] Так, обеденный перерыв… [pause] [playfully] а Воро́на уже вызывает вас на батл!",
+      "pauses": [
+        0.45
+      ],
+      "tempo": 1.05
+    }
+  ],
+  "crow_r2_check": [
+    {
+      "text": "[mischievously] Ой, смотрит прямо в глаза… [pause] [chuckles] тут уже не соврёшь.",
+      "pauses": [
+        0.55
+      ],
       "tempo": 1.05
     }
   ],
   "crow_r2_post": [
     {
-      "text": "[mock-serious] Воро́на своё мнение уже составила. [pause] [mischievously] Но вам, конечно, не скажет.",
-      "pauses": [0.55],
+      "text": "[playfully] Ага, типа газету читает… [pause] [mischievously] а сама всё видит, кто на кого ставит.",
+      "pauses": [
+        0.55
+      ],
       "tempo": 1.05
     }
   ],
   "crow_r3_arrive": [
     {
       "text": "[excited] Смотрите, что у Воро́ны! [pause] [awed] Ключ от главного сейфа. Она носит его с собой только по особым случаям.",
-      "pauses": [0.45],
+      "pauses": [
+        0.45
+      ],
       "tempo": 1.05
     }
   ],
   "crow_r3_wink": [
     {
       "text": "[playfully] Она даже приподняла очки… [pause] [chuckles] Это значит — удачи, агенты.",
-      "pauses": [0.6],
+      "pauses": [
+        0.6
+      ],
       "tempo": 1.05
     }
   ]

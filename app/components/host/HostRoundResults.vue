@@ -97,7 +97,7 @@ const pinRevealed = (rankedIdx: number) => props.slammed && props.revealedPlayer
 const pinNear = (guess: number) => !props.slammed && props.arcPercent > 0.5 && Math.abs(props.arcPercent - guess) < 3.5;
 const bestPinId = computed(() => (props.slammed ? props.rankedPlayers[0]?.id ?? null : null));
 
-/** «Двойной агент»: who picked which dossier; Б's % counts up live, racing А's. */
+/** «Батл»: who picked which dossier; Б's % counts up live, racing А's. */
 const hlPct = (side: 'A' | 'B') =>
   (side === 'A' ? props.game.currentPair?.questionA : props.game.currentPair?.questionB)?.correctPercentage ?? 0;
 const votersFor = (side: 'A' | 'B') => (props.game.players ?? []).filter(p => props.game.answers?.[p.id] === side);
@@ -482,12 +482,12 @@ onBeforeUnmount(() => {
                 </div>
               </template>
 
-              <!-- HIGHER/LOWER: «Двойной агент» — two dossiers, the lamp finds the bigger % -->
+              <!-- HIGHER/LOWER: «Батл» — two dossiers, the lamp finds the bigger % -->
               <template v-if="game.currentRoundType === 'higher_lower'">
                 <div class="rs-ribbon-row is-centered mb-5">
                   <div class="rs-ribbon-shadow">
                     <div class="rs-ribbon is-lg">
-                      {{ hlRevealPhase === 'winner' ? 'Двойной агент раскрыт!' : 'Кто двойной агент?' }}
+                      {{ hlRevealPhase === 'winner' ? `Победил ${game.currentPair?.correctAnswer === 'A' ? 'А' : 'Б'}!` : 'Кто кого?' }}
                     </div>
                   </div>
                 </div>
@@ -534,7 +534,7 @@ onBeforeUnmount(() => {
                           <div
                             v-if="hlRevealPhase === 'winner' && game.currentPair?.correctAnswer === side"
                             class="rs-agent-stamp"
-                          >ДВОЙНОЙ<br>АГЕНТ</div>
+                          >ВЫШЕ ↑</div>
                         </div>
                       </div>
                     </Transition>
@@ -1395,7 +1395,7 @@ onBeforeUnmount(() => {
   color: var(--rs-white);
 }
 
-/* ---------- «Двойной агент»: dossiers under a lamp ---------- */
+/* ---------- «Батл»: dossiers under a lamp ---------- */
 .rs-dossiers {
   position: relative;
 }
@@ -1683,7 +1683,7 @@ onBeforeUnmount(() => {
   100% { transform: scale(1); }
 }
 
-/* ---------- «Двойной агент»: thrown folders, Б racing А ---------- */
+/* ---------- «Батл»: thrown folders, Б racing А ---------- */
 .rs-throw-a-enter-active { animation: rs-throw-a 0.62s cubic-bezier(0.2, 0.9, 0.3, 1.12) both; }
 .rs-throw-b-enter-active { animation: rs-throw-b 0.62s cubic-bezier(0.2, 0.9, 0.3, 1.12) both; }
 

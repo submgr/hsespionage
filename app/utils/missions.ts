@@ -1,6 +1,6 @@
 /**
  * Rounds 2–3 as missions deeper into the Archive (round 1 keeps its cloud reel):
- *   round index 1 → «Двойной агент»: two dossiers under a desk lamp, one hides the bigger %.
+ *   round index 1 → «Батл»: two facts face off under a desk lamp; the bigger % wins.
  *   round index 2 → «Шифр сейфа»: the Archive's main vault; the order of three facts is the code.
  *
  * The intro (HostMissionIntro.vue) runs on the round's music clock (seconds in the bed file,
